@@ -187,9 +187,9 @@ fn sidebar_yolo_button_opens_warning_and_disables_directly_when_on() {
     let (ctx, mut state) = test_ctx_and_state();
     run_pass(&ctx, &mut state, Vec::new());
 
-    // Bottom-left footer button next to restart/self-update (fifth from right edge of sidebar).
+    // Footer button left of restart/self-update (sixth from right edge of sidebar).
     let sidebar_w = state.left_sidebar_width - 1.0;
-    let yolo_center = Pos2::new(sidebar_w - 8.0 - 12.0 - 4.0 * 25.0, 820.0 - 20.0);
+    let yolo_center = Pos2::new(sidebar_w - 8.0 - 14.0 - 4.0 * 26.0 - 33.0, 820.0 - 22.0);
 
     click_at(&ctx, &mut state, yolo_center);
     assert!(state.yolo_confirm_open, "clicking the bottom-left YOLO button should show the warning");

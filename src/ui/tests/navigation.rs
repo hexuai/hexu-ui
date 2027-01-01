@@ -507,6 +507,8 @@ fn builtin_schedule_view_runs_with_plugin_ui_disabled_and_failed_pause_restores_
 fn compact_sidebar_density_tightens_nav_rows_and_project_gaps() {
     let (ctx, mut state) = test_ctx_and_state();
     state.tools_open = true;
+    // Leaves the list room for both projects.
+    state.sidebar_navigation_height = Some(260.0);
     let snap2 = AgentSnapshot {
         id: "agent-1".into(),
         provider: "claude".into(),

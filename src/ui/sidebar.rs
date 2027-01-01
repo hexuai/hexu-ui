@@ -1,3 +1,4 @@
+mod footer;
 mod themes;
 pub(super) mod tools;
 
@@ -199,8 +200,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let list_gap = if compact { 0.0 } else { 2.0 };
         let nav_row = ui_row(density.sidebar_nav_row_height());
         let list_well = if p.win2k || p.winxp || p.macos9 || p.nextstep { 4.0 } else { 0.0 };
+        let search_height = ui_row(CONTROL_HEIGHT) + search_extra + 2.0 * search_gap;
         let workspace_min = 2.0 * section_gap + 1.0
-            + ui_row(CONTROL_HEIGHT) + search_extra + search_gap
+            + search_height
             + nav_row + list_gap + list_well + 2.0 * ui_row(density.sidebar_row_height())
             + density.sidebar_row_spacing();
         let available = ui.available_height();
@@ -257,8 +259,22 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.request_repaint();
         }
         ui.add_space(section_gap);
-        pane::row(ui, part("search"), |ui| {
+        // Pinned above the host bar. Painted before the list so that typing filters in the same frame.
+        let bottom = ui.max_rect().bottom() - footer_height;
+        let search = Rect::from_min_max(
+            Pos2::new(ui.max_rect().left(), (bottom - search_height).max(ui.cursor().top())),
+            Pos2::new(ui.max_rect().right(), bottom),
+        );
+        // A child of its own, which leaves the cursor above the list.
+        let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(search));
+        pane::area(&mut field_ui, Part { place: search, ..part("search") }, |ui| {
+            ui.add_space(search_gap);
             inset(ui, |ui| {
+                // Above the field, so that the field stays in place while it is typed in.
+                if search_extra > 0.0 {
+                    show_tab_filter(ui, state, &p);
+                    ui.add_space(4.0);
+                }
                 let width = ui.available_width();
                 let hint = "Filter workspaces";
                 let filter = &mut state.sidebar_filter;
@@ -267,14 +283,12 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 if field.changed() {
                     tree.mark_dirty();
                 }
-                if !state.sidebar_filter.trim().is_empty() {
-                    ui.add_space(4.0);
-                    show_tab_filter(ui, state, &p);
-                }
             });
-            0.0
         });
-        ui.add_space(search_gap);
+        // The tab filter gets its room in the next frame.
+        if (search_extra > 0.0) == state.sidebar_filter.trim().is_empty() {
+            ui.request_repaint();
+        }
         // Header displays match count and grouping toggle.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         pane::row(ui, part("list_header"), |ui| {
@@ -288,7 +302,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.cursor().min,
             Pos2::new(
                 ui.max_rect().right(),
-                (ui.max_rect().bottom() - footer_height).max(ui.cursor().top()),
+                search.top().max(ui.cursor().top()),
             ),
         );
         state.update_toast.sidebar = Some(list);
@@ -4400,7 +4414,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     let mut extra_gap = if compact_row { 4.0 } else { 7.0 };
     let mut x = bar.right() - ROW_INSET_X - util_pad;
     let utility_group = Rect::from_min_max(
-        Pos2::new(x - 3.0 * button_step - util_pad, cy - 14.0),
+        Pos2::new(x - 4.0 * button_step - util_pad, cy - 14.0),
         Pos2::new(x + util_pad, cy + 14.0),
     );
     ui.painter().rect(
@@ -4411,22 +4425,15 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         StrokeKind::Inside,
     );
 
-    help::show_button(
-        ui,
-        state,
-        p,
-        Pos2::new(bar.left() + ROW_INSET_X + 12.0, cy),
-    );
+    let help = help::show_button(ui, state, p, Pos2::new(x, cy));
+    footer::help_menu(&help, state, p);
+    x -= button_step;
 
     let gear = IconButton::new(Icon::Settings, "Settings")
         .small()
         .active(state.active_view == ActiveView::Settings);
     let gear = gear.show_at(ui, p, Pos2::new(x, cy), id.with("settings"));
-    context_menu(&gear, |ui| {
-        if configure_sidebar_row(ui, p) {
-            apply_tool_menu_action(ui.ctx(), state, ToolMenuAction::ConfigureSidebar);
-        }
-    });
+    footer::settings_menu(&gear, state, p);
     if gear.clicked() {
         state.active_view = if state.active_view == ActiveView::Settings {
             ActiveView::Conversation
@@ -4441,12 +4448,13 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         .shortcut(&theme_key)
         .show_at(ui, p, Pos2::new(x, cy), id.with("theme"));
     themes::show(&palette, bar.right() - ROW_INSET_X, state, p);
+    footer::theme_menu(&palette, state, p);
     x -= button_step;
-    if IconButton::new(Icon::RefreshCw, "Refresh")
+    let refresh = IconButton::new(Icon::RefreshCw, "Refresh")
         .small()
-        .show_at(ui, p, Pos2::new(x, cy), id.with("refresh"))
-        .clicked()
-    {
+        .show_at(ui, p, Pos2::new(x, cy), id.with("refresh"));
+    footer::refresh_menu(&refresh, state, p);
+    if refresh.clicked() {
         state.refresh();
     }
     x -= button_step;
@@ -4455,11 +4463,12 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     } else {
         "Restart. No newer build is installed."
     };
-    state.restart_requested |= IconButton::new(Icon::CircleArrowUp, tip)
+    let restart = IconButton::new(Icon::CircleArrowUp, tip)
         .small()
         .accent(state.update_ready)
-        .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
-        .clicked();
+        .show_at(ui, p, Pos2::new(x, cy), id.with("restart"));
+    footer::restart_menu(&restart, state, p);
+    state.restart_requested |= restart.clicked();
     if has_yolo {
         x -= button_step + extra_gap;
         extra_gap = 0.0;
@@ -4479,13 +4488,13 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         } else {
             "YOLO mode. Auto-approve agent approval requests.".to_owned()
         };
-        if IconButton::new(Icon::Zap, &yolo_tip)
+        let yolo = IconButton::new(Icon::Zap, &yolo_tip)
             .small()
             .warning(state.yolo_mode)
             .pulse(state.yolo_mode)
-            .show_at(ui, p, Pos2::new(x, cy), id.with("yolo"))
-            .clicked()
-        {
+            .show_at(ui, p, Pos2::new(x, cy), id.with("yolo"));
+        footer::yolo_menu(&yolo, state, p);
+        if yolo.clicked() {
             state.request_toggle_yolo_mode();
         }
     }
@@ -4515,16 +4524,17 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     };
     let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
     state.zen_panels.record_home(ZenControl::Zen, Pos2::new(x + home_dx, cy));
-    if controls
-        && zen
-        .shortcut(&zen_key)
-        .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
-        .clicked()
-    {
-        let ctx = ui.ctx().clone();
-        state.toggle_zen_mode(&ctx);
+    if controls {
+        let zen = zen.shortcut(&zen_key).show_at(ui, p, Pos2::new(x, cy), id.with("zen"));
+        footer::zen_menu(&zen, state, p);
+        if zen.clicked() {
+            let ctx = ui.ctx().clone();
+            state.toggle_zen_mode(&ctx);
+        }
     }
-    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
+    // Beside the connection status, plugin icons leave room for its badge.
+    let status_room = if separate_status { 0.0 } else { 100.0 };
+    let first_icon = bar.left() + ROW_INSET_X + 12.0 + status_room;
     let mut plugin_event = None;
     if state.config.experimental_aot_plugins {
         let plugins = state.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| state.lists_compiled(plugin_id));
@@ -4551,7 +4561,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         Rect::from_x_y_ranges(columns, middle - ui_row(11.0)..=middle + ui_row(11.0))
     } else {
         Rect::from_min_max(
-            Pos2::new(bar.left() + ROW_INSET_X + 32.0, cy - 12.0),
+            Pos2::new(bar.left() + ROW_INSET_X, cy - 12.0),
             Pos2::new(x - 17.0, cy + 12.0),
         )
     };
@@ -4567,19 +4577,14 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         };
         let next = mode.next();
         let tooltip = format!("Notifications · {}. Click for {}.", mode.label(), next.label());
-        if IconButton::new(icon, &tooltip)
+        let bell = IconButton::new(icon, &tooltip)
             .small()
             .accent(mode == AlertMode::NeedsInput)
             .active(mode == AlertMode::Quiet)
-            .show_at(ui, p, Pos2::new(alert_x, host_y), id.with("notifications"))
-            .clicked()
-        {
-            state.config.set_alert_mode(next);
-            state.config.save();
-            crate::config::AppConfig::flush_saves();
-            if state.toast_undo.is_none() {
-                state.show_toast(Toast::done(format!("Notifications: {}", next.label())));
-            }
+            .show_at(ui, p, Pos2::new(alert_x, host_y), id.with("notifications"));
+        footer::alerts_menu(&bell, state, p);
+        if bell.clicked() {
+            footer::set_alert_mode(state, next);
         }
     }
 
@@ -4596,13 +4601,13 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             .summary_text(&state.config.clipboard_sync, Some(true));
         let (is_paused, hint) = if paused { (" is paused", "Click to resume.") } else { ("", "Click to pause.") };
         let tooltip = format!("Clipboard sync{is_paused}. {summary}. {hint}");
-        if IconButton::new(Icon::ClipboardPaste, &tooltip)
+        let clip = IconButton::new(Icon::ClipboardPaste, &tooltip)
             .small()
             .accent(!paused)
             .active(paused)
-            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"))
-            .clicked()
-        {
+            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"));
+        footer::clipboard_menu(&clip, state, p);
+        if clip.clicked() {
             state.toggle_clipboard_sync_paused();
         }
         host_right = clip_x - 16.0;
@@ -6502,5 +6507,185 @@ mod tests {
         for expected in ["Collapse group", "Expand all groups", "Collapse all groups", "Configure sidebar…"] {
             assert!(menu_texts.iter().any(|(text, _)| text == expected), "missing {expected:?} on group header menu");
         }
+    }
+
+    /// One frame of the app, with the rectangles of its accessible names and of its texts.
+    fn footer_frame(
+        ctx: &egui::Context,
+        state: &mut AppState,
+        time: &mut f64,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, Rect)>, Vec<(String, Rect)>) {
+        state.changes.everything();
+        *time += 1.0 / 60.0;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+            time: Some(*time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.take().expect("accessible names").nodes;
+        let named = nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let bounds = node.bounds()?;
+                let min = Pos2::new(bounds.x0 as f32, bounds.y0 as f32);
+                let max = Pos2::new(bounds.x1 as f32, bounds.y1 as f32);
+                Some((node.label()?.to_owned(), Rect::from_min_max(min, max)))
+            })
+            .collect();
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        (named, texts)
+    }
+
+    fn footer_button(named: &[(String, Rect)], prefix: &str) -> Rect {
+        let exact = matches!(prefix, "Refresh" | "Theme" | "Settings");
+        let matches = |label: &str| if exact { label == prefix } else { label.starts_with(prefix) };
+        named
+            .iter()
+            .find_map(|(label, rect)| (matches(label) && rect.top() > 700.0).then_some(*rect))
+            .unwrap_or_else(|| panic!("no footer button {prefix:?}"))
+    }
+
+    #[test]
+    fn the_filter_is_pinned_below_the_list_and_help_ends_the_footer() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        let mut time = 0.0;
+        let layout = |state: &mut AppState, time: &mut f64| {
+            footer_frame(&ctx, state, time, Vec::new());
+            let (named, _) = footer_frame(&ctx, state, time, Vec::new());
+            let field = ctx.read_response(filter_field(&ctx).expect("filter field")).expect("drawn").rect;
+            (field, state.update_toast.sidebar.expect("workspace list"), named)
+        };
+
+        let (field, list, named) = layout(&mut state, &mut time);
+        let bell = footer_button(&named, "Notifications");
+        assert!(list.bottom() <= field.top(), "list {list:?} above filter {field:?}");
+        assert!(field.bottom() <= bell.top(), "filter {field:?} above host row {bell:?}");
+        assert!(bell.top() - field.bottom() < 24.0, "nothing between filter {field:?} and host row {bell:?}");
+
+        let help = footer_button(&named, "Help and diagnostics");
+        let settings = footer_button(&named, "Settings");
+        assert!(help.left() >= settings.right() - 0.5, "help {help:?} right of settings {settings:?}");
+        assert!(state.left_sidebar_width - help.right() < 24.0, "help {help:?} ends the footer");
+
+        state.sidebar_filter = "run".into();
+        let (filtered, list, named) = layout(&mut state, &mut time);
+        // Its text area narrows for the clear button.
+        assert_eq!(filtered.left_top(), field.left_top(), "the field stays in place while it is typed in");
+        let tabs = named
+            .iter()
+            .find_map(|(label, rect)| label.starts_with("Matching tabs only").then_some(*rect))
+            .expect("tab filter");
+        assert!(list.bottom() <= tabs.top() && tabs.bottom() <= filtered.top(), "{list:?} {tabs:?}");
+    }
+
+    #[test]
+    fn every_footer_button_has_a_context_menu_that_acts() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        state.connection = ConnectionState::Connected(
+            serde_json::from_value(serde_json::json!({ "features": { "clipboardSync": true } }))
+                .expect("server info"),
+        );
+        state.config.clipboard_sync.enabled = true;
+        let mut time = 0.0;
+
+        // Right-clicks the footer button and clicks `pick`, after checking the rows.
+        let mut choose = |state: &mut AppState, button: &str, rows: &[&str], pick: &str| {
+            state.active_view = ActiveView::Conversation;
+            footer_frame(&ctx, state, &mut time, Vec::new());
+            let (named, _) = footer_frame(&ctx, state, &mut time, Vec::new());
+            let at = footer_button(&named, button).center();
+            for event in pointer_click(at, egui::PointerButton::Secondary) {
+                footer_frame(&ctx, state, &mut time, vec![event]);
+            }
+            time += 1.0;
+            let (_, texts) = footer_frame(&ctx, state, &mut time, Vec::new());
+            let find = |row: &str| {
+                texts
+                    .iter()
+                    .rev()
+                    .find_map(|(text, rect)| (text == row).then_some(rect.center()))
+                    .unwrap_or_else(|| panic!("{button:?} menu misses {row:?}"))
+            };
+            for row in rows {
+                find(row);
+            }
+            let diagnostics = texts.iter().any(|(text, _)| text == "Copy diagnostics");
+            assert!(!diagnostics, "{button:?} menu opened the Help panel too");
+            let row = find(pick);
+            for event in pointer_click(row, egui::PointerButton::Primary) {
+                footer_frame(&ctx, state, &mut time, vec![event]);
+            }
+            footer_frame(&ctx, state, &mut time, Vec::new());
+            assert!(!egui::Popup::is_any_open(&ctx), "{button:?} menu stayed open after {pick:?}");
+        };
+
+        choose(
+            &mut state,
+            "Help and diagnostics",
+            &["Keyboard shortcuts", "Feature tour", "Report a bug", "Copy version info"],
+            "Keyboard shortcuts",
+        );
+        assert_eq!(state.active_view, ActiveView::Settings);
+
+        choose(
+            &mut state,
+            "Settings",
+            &["Open Settings", "Appearance", "Shortcuts", "Connections", "Plugins", "Configure sidebar…"],
+            "Appearance",
+        );
+        assert_eq!(state.active_view, ActiveView::Settings);
+
+        let theme = state.theme;
+        choose(&mut state, "Theme", &["Appearance settings"], "Next theme");
+        assert_eq!(state.theme, theme.next());
+
+        choose(
+            &mut state,
+            "Refresh",
+            &["Refresh workspaces and agents", "Reconnect to daemon"],
+            "Connection settings",
+        );
+        assert_eq!(state.active_view, ActiveView::Settings);
+
+        choose(&mut state, "Restart", &["Update settings"], "Restart UI");
+        assert!(std::mem::take(&mut state.restart_requested));
+
+        choose(
+            &mut state,
+            "YOLO mode",
+            &["Turn on YOLO mode…", "Turn on for 15 minutes…", "Open YOLO mode"],
+            "Turn on for 1 hour…",
+        );
+        assert!(state.yolo_confirm_open && !state.yolo_mode, "the warning comes first");
+        assert_eq!(crate::session::recall::<Option<u32>>("yolo/minutes"), Some(Some(60)));
+        state.yolo_confirm_open = false;
+
+        choose(&mut state, "Notifications", &["Notification settings"], "Quiet");
+        assert_eq!(state.config.alert_mode(), AlertMode::Quiet);
+
+        choose(&mut state, "Clipboard sync", &["Clipboard sync settings"], "Pause clipboard sync");
+        assert!(state.clipboard_sync.paused);
+
+        choose(&mut state, "Vibe Mode", &[], "Start Vibe Mode");
+        assert!(state.vibe.active);
+        state.exit_vibe_mode(&ctx);
+
+        choose(&mut state, "Zen Mode", &["Zen Mode settings"], "Enter Zen Mode");
+        assert!(state.config.zen_mode);
     }
 }
