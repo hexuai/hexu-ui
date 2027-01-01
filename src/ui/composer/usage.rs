@@ -11,17 +11,28 @@ use egui::{
     StrokeKind, Ui, Vec2,
 };
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 
 pub(crate) const USAGE_PANEL_WIDTH: f32 = 272.0;
 
-pub(super) fn api_session_metrics(metrics: &[crate::protocol::AgentMetric]) -> [(&'static str, Option<&str>); 2] {
+pub(super) fn api_session_metrics(
+    metrics: &[crate::protocol::AgentMetric],
+) -> [(&'static str, Option<Cow<'_, str>>); 2] {
     let value = |label| {
         metrics.iter().find(|metric| metric.label == label).map(|metric| metric.value.as_str())
     };
-    [
-        ("Tokens", value("Total tokens").or_else(|| value("Tokens"))),
-        ("Cost", value("Cost")),
-    ]
+    let tokens = value("Total tokens").or_else(|| value("Tokens")).map(|raw| {
+        raw.trim().parse::<u64>().ok().map_or(Cow::Borrowed(raw), |count| {
+            Cow::Owned(crate::display::format_tokens(count))
+        })
+    });
+    let cost = value("Cost").map(|raw| {
+        raw.trim().strip_prefix('$')
+            .and_then(|number| number.parse::<f64>().ok())
+            .filter(|amount| amount.is_finite())
+            .map_or(Cow::Borrowed(raw), |amount| Cow::Owned(crate::display::format_cost(amount)))
+    });
+    [("Tokens", tokens), ("Cost", cost)]
 }
 
 pub(super) fn show_api_session_summary(
@@ -69,7 +80,7 @@ pub(super) fn show_api_session_summary(
             label, ui_font(Weight::Regular, 11.0), p.foreground_muted,
         );
         paint_truncated_text(
-            painter, x, card.top() + ui_row(51.0), cell_width - 6.0, value,
+            painter, x, card.top() + ui_row(51.0), cell_width - 6.0, value.as_ref(),
             ui_mono(14.0), p.foreground,
         );
     }
@@ -535,7 +546,7 @@ fn account_details(account: &SubscriptionAccount, separator: &str) -> String {
             detail.push_str(&format!("{separator}{problem}"));
         }
         if let Some(spent) = account.spent {
-            let cost = crate::ui::timeline_tasks::format_cost(spent);
+            let cost = crate::display::format_cost(spent);
             detail.push_str(&format!("{separator}{cost} est. this billing cycle"));
         }
         return detail;
@@ -606,6 +617,21 @@ pub fn usage_tone(used_percent: f64) -> Option<Tone> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn api_session_metrics_share_number_formatting_and_keep_qualified_values() {
+        let mut metrics: Vec<crate::protocol::AgentMetric> = serde_json::from_value(json!([
+            {"label": "Total tokens", "value": "12400"},
+            {"label": "Cost", "value": "$0.004"}
+        ])).unwrap();
+        let [(_, tokens), (_, cost)] = api_session_metrics(&metrics);
+        assert_eq!(tokens.as_deref(), Some("12.4k"));
+        assert_eq!(cost.as_deref(), Some("<$0.01"));
+
+        metrics[0].label = "Tokens".into();
+        metrics[0].value = "2k in · 1k out".into();
+        assert_eq!(api_session_metrics(&metrics)[0].1.as_deref(), Some("2k in · 1k out"));
+    }
 
     #[test]
     fn provider_accounts_share_quota_copy_and_thresholds() {

@@ -274,7 +274,7 @@ fn show_sections(
         let tone = usage_tone(f64::from(compaction::fullness(agent).unwrap_or(share)) * 100.0);
         let color = tone.map_or(p.meter(), |tone| tone.fill(p));
         let bar = meter(ui, p, share, color);
-        let tokens = crate::ui::timeline_tasks::format_tokens;
+        let tokens = crate::display::format_tokens;
         let mut tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
         if let Some(at) = compaction::mark(agent) {
             paint_meter_mark(ui.painter(), p, bar, at);

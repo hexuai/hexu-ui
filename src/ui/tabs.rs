@@ -2202,7 +2202,7 @@ fn paint_tab_preview_card(
         let full = compaction::fullness(&entry.snapshot).unwrap_or(share);
         let fill_color = usage_tone(f64::from(full) * 100.0)
             .map_or(p.meter(), |tone| tone.fill(p));
-        let tokens = crate::ui::timeline_tasks::format_tokens;
+        let tokens = crate::display::format_tokens;
         let label = format!("{}% used · {} / {}", (share * 100.0).round() as u32, tokens(used), tokens(most));
         painter.text(
             Pos2::new(x0, y + 5.0),

@@ -168,7 +168,7 @@ fn api_month(a: &SubscriptionAccount) -> Option<Month> {
 }
 
 fn monthly_lines(month: Month, lines: &mut Vec<(Tone, String)>) {
-    use crate::ui::timeline_tasks::format_tokens;
+    use crate::display::{format_cost, format_tokens};
     if month.input > 0 || month.output > 0 {
         lines.push((
             Tone::Neutral,
@@ -184,7 +184,7 @@ fn monthly_lines(month: Month, lines: &mut Vec<(Tone, String)>) {
         lines.push((Tone::Neutral, "No tokens counted this month".into()));
     }
     if let Some(cost) = month.cost {
-        lines.push((Tone::Info, format!("Estimated this month · ${cost:.2}")));
+        lines.push((Tone::Info, format!("Estimated this month · {}", format_cost(cost))));
     }
     if month.partial {
         lines.push((Tone::Warning, "Missing prices · add rates for all models".into()));
