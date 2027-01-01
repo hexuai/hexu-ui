@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statisticsResult } from "../shared/surface";
@@ -386,6 +386,14 @@ describe("queryStatistics", () => {
       } finally {
         chmodSync(dbPath, 0o600);
       }
+    }
+  });
+
+  test("no server file imports a Bun module, which the daemon's plugin compiler cannot resolve", () => {
+    const sources = readdirSync(import.meta.dir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
+    expect(sources).toContain("statistics.ts");
+    for (const name of sources) {
+      expect(readFileSync(join(import.meta.dir, name), "utf8"), name).not.toMatch(/["']bun(:[a-z]+)?["']/);
     }
   });
 
