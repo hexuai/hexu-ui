@@ -241,6 +241,10 @@ impl Step {
                 "Explore hexu",
                 "What the app can do. Try its themes, or continue with your settings.",
             ),
+            Self::Daemon if cfg!(target_arch = "wasm32") => (
+                "Connect to your server",
+                "Use an address or pairing link from a running hexu server.",
+            ),
             Self::Daemon => (
                 "Where should your agents run?",
                 "Run coding tools here or connect to a computer that already has them.",

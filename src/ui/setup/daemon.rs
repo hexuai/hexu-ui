@@ -156,7 +156,7 @@ impl Daemon {
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context, state: &mut AppState) {
-        if self.survey.is_none() && self.worker.is_none() && self.error.is_none() {
+        if !cfg!(target_arch = "wasm32") && self.survey.is_none() && self.worker.is_none() && self.error.is_none() {
             self.spawn(ctx, |send| send(Event::Found(probe())));
         }
         while let Some(rx) = &self.worker {
@@ -245,7 +245,7 @@ impl Daemon {
         if self.remote {
             return Some(Action::Remote);
         }
-        if self.remote_connected && self.selected.is_none() {
+        if cfg!(target_arch = "wasm32") || self.remote_connected && self.selected.is_none() {
             return None;
         }
         let chosen = self.chosen();
@@ -423,11 +423,23 @@ impl Daemon {
                     self.error = None;
                 }
                 row_rule(ui, p);
-                if choose(ui, "Use this computer") {
+                let back = if cfg!(target_arch = "wasm32") { "Back to connection options" } else { "Use this computer" };
+                if choose(ui, back) {
                     self.remote = false;
                     if self.remote_connected {
                         self.selected = self.survey.as_ref().map(Survey::preferred);
                     }
+                    self.error = None;
+                }
+            } else if cfg!(target_arch = "wasm32") {
+                if self.connected.is_some() || self.remote_connected {
+                    setting_row(ui, p, "Current connection", "Continue using your connected server.", |ui| {
+                        badge(ui, p, Tone::Success, "Connected");
+                    });
+                    row_rule(ui, p);
+                }
+                if choose(ui, "Enter a server address or pairing link") {
+                    self.remote = true;
                     self.error = None;
                 }
             } else {
