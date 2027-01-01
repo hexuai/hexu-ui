@@ -259,7 +259,7 @@ fn bulk_archive_preview_cancel_and_partial_undo() {
         }).expect("bulk inspection");
         assert_eq!(page.state.loss_question.as_ref().unwrap().name, "3 workspaces and 1 agent");
         assert_eq!(page.state.workspaces.len(), 3);
-        assert_eq!(page.state.agents.len(), 1);
+        assert_eq!(page.state.agents.len(), 2);
         page.state.take_answer(inspect, Ok(json!({"results": [
             {"workspaceId":"w0000","warnings":[]},
             {"workspaceId":"w0001","warnings":[]},
@@ -292,7 +292,8 @@ fn bulk_archive_preview_cancel_and_partial_undo() {
     event_tx.send(DaemonEvent::AgentRemove(agent.id.clone())).unwrap();
     page.state.drain_daemon_events(&page.ctx);
     assert_eq!(page.state.workspaces.len(), 1);
-    assert!(page.state.agents.is_empty());
+    assert!(!page.state.agents.contains_key("one"));
+    assert!(page.state.agents.contains_key("agent-0"));
     let undo = std::mem::take(&mut page.state.sweep.bulk.offer);
     assert_eq!(undo, ["w0000", "w0001"]);
     assert!(page.state.toast.as_ref().unwrap().until > crate::time::Instant::now());

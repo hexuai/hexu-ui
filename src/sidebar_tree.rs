@@ -2066,6 +2066,34 @@ mod tests {
     }
 
     #[test]
+    fn same_name_rows_reuse_path_suffixes_until_workspace_inputs_change() {
+        let mut state = make_workspace_state();
+        state.config.bundle_workspaces = false;
+        state.config.workspace_names = WorkspaceNames::Title;
+        for (id, directory) in [("ws_main", "/one/fix"), ("ws_wt", "/two/fix")] {
+            let ws = state.workspaces.get_mut(id).unwrap();
+            ws.title = Some("Fix".into());
+            ws.workspace_directory = Some(directory.into());
+        }
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        assert_eq!(tree.path_suffixes["ws_main"], "one/fix");
+        assert_eq!(tree.path_suffixes["ws_wt"], "two/fix");
+        assert!(tree.rows().iter().any(|row| matches!(&row.kind,
+            SidebarRowKind::Workspace { title, .. } if title.ends_with(" · one/fix")
+        )));
+
+        // A rebuild replaces the suffix map, so a test entry survives only a cache hit.
+        tree.path_suffixes.insert("test-entry".into(), "cached".into());
+        tree.ensure_fresh(&state, true);
+        assert_eq!(tree.path_suffixes["test-entry"], "cached");
+
+        state.config.workspace_names = WorkspaceNames::Branch;
+        tree.ensure_fresh(&state, true);
+        assert!(tree.path_suffixes.is_empty());
+    }
+
+    #[test]
     fn workspaces_go_by_their_branch_if_the_user_wants_that() {
         let mut state = make_workspace_state();
         let ws = state.workspaces.get_mut("ws_wt").unwrap();
