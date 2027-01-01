@@ -393,6 +393,7 @@ struct Shown<'a> {
     /// Whether the additions are there now, and not only once the plugin runs.
     live: bool,
     problem: Option<UiProblem>,
+    can_compile: bool,
     loaded: Option<AotPluginStatusView>,
     theme: Option<&'a AotPluginTheme>,
 }
@@ -414,11 +415,9 @@ impl<'a> Shown<'a> {
             }
             PluginUiMode::Plugin if entry.has_code && entry.runs() => {
                 let status = view.aot.status_view(entry.id);
-                let problem = compiled_ui_problem(
-                    config.experimental_aot_plugins,
-                    view.aot.can_compile(),
-                    status.as_ref(),
-                );
+                let can_compile = view.aot.can_compile();
+                let problem =
+                    compiled_ui_problem(config.experimental_aot_plugins, can_compile, status.as_ref());
                 let loaded = status
                     .filter(|status| problem.is_none() && status.status == AotLoadStatus::Loaded);
                 let own = || view.aot.output_for(entry.id).into_iter().flat_map(|out| &out.themes);
@@ -427,6 +426,7 @@ impl<'a> Shown<'a> {
                     adds: loaded.as_ref().map(compiled_adds).unwrap_or_default(),
                     live: loaded.is_some(),
                     problem,
+                    can_compile,
                     theme: loaded.as_ref().and_then(|_| used.or_else(|| own().next())),
                     loaded,
                 }
@@ -1525,7 +1525,7 @@ fn show_buttons(
             let restart = PluginAction::Reload(entry.id.to_owned());
             button(ui, kind(), Icon::RotateCcw, "Restart", restart);
         }
-        if shown.loaded.is_some() && view.aot.can_compile() {
+        if shown.loaded.is_some() && shown.can_compile {
             let compile = PluginAction::CompileAot(entry.id.to_owned());
             button(ui, kind(), Icon::Wrench, "Recompile", compile);
         }
