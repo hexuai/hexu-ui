@@ -10,6 +10,7 @@
 //! threads of their own. What the page wants done goes through [`BugReports::act`].
 
 pub mod github;
+pub mod log_health;
 pub mod needs;
 pub mod prompts;
 pub mod sandbox;
@@ -141,7 +142,10 @@ pub struct Settings {
     pub sandbox: bool,
     /// Whether daemon crashes and ugit failures count too.
     pub daemon: bool,
+    pub scan_logs: bool,
     pub repository: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_override: Option<String>,
     /// Where checkouts go. Empty for a folder in the home folder.
     pub folder: String,
     pub drafts: bool,
@@ -173,7 +177,9 @@ impl Default for Settings {
             mode: None,
             sandbox: true,
             daemon: true,
+            scan_logs: true,
             repository: HOME_REPOSITORY.into(),
+            repository_override: None,
             folder: String::new(),
             drafts: true,
             remove_personal: true,
@@ -188,6 +194,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn repository_override(&self) -> Option<&str> {
+        self.repository_override.as_deref().filter(|name| github::is_repository_name(name))
+            .or_else(|| (self.repository != HOME_REPOSITORY && github::is_repository_name(&self.repository)).then_some(self.repository.as_str()))
+    }
+
+    pub fn set_repository_override(&mut self, name: Option<String>) {
+        self.repository_override = name;
+        self.repository = HOME_REPOSITORY.into();
+    }
+
     /// Repairs what a file can hold and the page cannot.
     pub fn clamp(&mut self) {
         if self.cause == Consent::Off {
@@ -360,6 +376,7 @@ pub struct Case {
     /// It was started without the user.
     pub alone: bool,
     repository: String,
+    source_repository: String,
     attempt: u32,
     /// The attempt that has the diagnosis.
     diagnosis: u32,
@@ -513,13 +530,28 @@ impl Case {
     pub fn repository<'a>(&'a self, settings: &'a Settings) -> &'a str {
         if !self.repository.is_empty() {
             &self.repository
-        } else if settings.repository != HOME_REPOSITORY {
-            // The user chose one place for everything.
-            &settings.repository
         } else {
-            self.component.repository(&self.plugin)
+            settings.repository_override().unwrap_or_else(|| self.automatic_repository())
         }
     }
+
+    pub fn automatic_repository(&self) -> &str {
+        if self.source_repository.is_empty() {
+            self.component.repository(&self.plugin)
+        } else {
+            &self.source_repository
+        }
+    }
+
+    pub fn can_change_repository(&self) -> bool {
+        !self.is_under_way() && self.stage != Stage::Answer && self.issue_link.is_none() && self.pull_link.is_none()
+            && self.related_pulls.is_empty() && self.pushed.is_empty()
+    }
+
+    pub fn repository_change_restarts_case(&self) -> bool {
+        self.attempt > 0
+    }
+
 
     /// Merges discovered or explicitly linked pull requests as related work without altering the
     /// issue state, fix progress, or primary pull request.
@@ -608,6 +640,7 @@ pub enum Action {
     ShowChange(String),
     /// Files what is in the form.
     Report,
+    SetRepository { id: String, repository: String },
     Check,
     TestCrash,
     DeleteCheckout(String),
@@ -618,8 +651,53 @@ pub enum Action {
 #[derive(Default)]
 pub struct Form {
     pub open: bool,
+    pub component: Component,
+    pub plugin: String,
+    pub repository: String,
     pub text: String,
     pub pictures: Vec<crate::clipboard::PastedImage>,
+}
+
+impl Form {
+    pub fn for_finding(finding: &log_health::Finding) -> Self {
+        Self {
+            open: true,
+            component: finding.component,
+            plugin: finding.plugin.clone(),
+            text: finding.report_text(),
+            ..Self::default()
+        }
+    }
+
+    pub fn target(&self, settings: &Settings, plugins: &[crate::plugins::PluginListItem]) -> String {
+        if !self.repository.is_empty() {
+            return self.repository.clone();
+        }
+        settings.repository_override().map(str::to_owned)
+            .or_else(|| plugin_repository(self.component, &self.plugin, plugins))
+            .unwrap_or_else(|| self.component.repository(&self.plugin).to_owned())
+    }
+}
+
+fn plugin_repository(component: Component, plugin: &str, plugins: &[crate::plugins::PluginListItem]) -> Option<String> {
+    if component != Component::Plugin || plugin.is_empty() {
+        return None;
+    }
+    // The built-in routing table owns the IDs it recognizes. For other plugins,
+    // installed git sources can identify a GitHub repository.
+    if matches!(crate::plugins::canonical_plugin_id(plugin),
+        "alias" | "subscriptions" | "manager" | "sortie" | "shared-board" | "cua-driver"
+        | "visual-ask" | "agent-freeze" | "parquet" | "approval-advisor" | "forge" | "yolo" | "cleanup" | "daybreak")
+    {
+        return None;
+    }
+    let item = plugins.iter().find(|item| item.id == plugin)?;
+    let remote = item.remote.as_deref().or_else(|| item.installation.as_ref()?.identity.remote.as_deref())?;
+    let name = remote.strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
+    let name = name.trim_end_matches('/').trim_end_matches(".git");
+    github::is_repository_name(name).then(|| name.to_owned())
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -697,6 +775,7 @@ struct PendingLaunch {
 
 #[derive(Default)]
 pub struct BugReports {
+    pub log_health: log_health::Watch,
     /// The state folder of the app. `None` in tests and before the start is over.
     pub dir: Option<PathBuf>,
     /// Counts the changes of what is shown.
@@ -961,8 +1040,9 @@ impl Desk {
             }
             None => {
                 let title = if case.is_ugit_failure() { "ugit failure reported by the daemon" } else { "Bug that the user reported" };
-                format!("# {title}\n\nBug ID: {}\n\n{}\n\n## App\n\n{}\n",
+                format!("# {title}\n\nBug ID: {}\nRepository: {}\n\n{}\n\n## App\n\n{}\n",
                     case.id,
+                    case.repository(&self.settings),
                     github::quoted(&clean(&case.report)),
                     github::quoted(&clean(&crash::environment()))
                 )
@@ -1213,6 +1293,11 @@ impl BugReports {
 
     pub fn cases(&self) -> &[Case] {
         &self.saved.cases
+    }
+
+    pub fn can_change_repository(&self, case: &Case) -> bool {
+        case.can_change_repository() && !self.is_elsewhere() && !self.jobs.contains_key(&case.id)
+            && !self.refreshing.contains(&case.id) && !self.reading.contains(&case.id)
     }
 
     pub fn case(&self, id: &str) -> Option<&Case> {
@@ -1516,6 +1601,7 @@ impl BugReports {
                 }
                 let case = Case {
                     id: id.clone(), is_crash: true, component: log.component(), plugin: log.plugin().to_owned(), title: log.title(),
+                    source_repository: plugin_repository(log.component(), log.plugin(), &state.plugins).unwrap_or_default(),
                     created: log.last(), updated: log.last(), ..Case::default()
                 };
                 self.saved.cases.push(case);
@@ -1525,6 +1611,9 @@ impl BugReports {
             if case.repository.is_empty() {
                 case.component = log.component();
                 log.plugin().clone_into(&mut case.plugin);
+                if let Some(source) = plugin_repository(case.component, &case.plugin, &state.plugins) {
+                    case.source_repository = source;
+                }
             }
             let is_settled = match case.pull_link.as_ref().map(|link| link.state) {
                 Some(LinkState::Open) => true,
@@ -2496,6 +2585,25 @@ impl BugReports {
                 }
             }
             Action::Report => self.file_report(settings, state, ctx),
+            Action::SetRepository { id, repository } => {
+                if self.case(&id).is_none_or(|case| !self.can_change_repository(case)) {
+                    return;
+                }
+                let Some(case) = self.case_mut(&id) else { return };
+                if !github::is_repository_name(&repository) || repository.eq_ignore_ascii_case(case.repository(settings)) {
+                    return;
+                }
+                if case.repository_change_restarts_case() {
+                    restart(case);
+                    // A different target gets a separate checkout and triage workspace.
+                    case.place.clear();
+                    case.workspace_id = None;
+                }
+                case.repository = repository;
+                case.alone = false;
+                self.questions.retain(|other| *other != id);
+                self.save();
+            }
             Action::Check => self.check(settings, ctx),
             Action::TestCrash => {
                 // An earlier test must not keep the question away.
@@ -2538,11 +2646,16 @@ impl BugReports {
     }
 
     fn file_report(&mut self, settings: &Settings, state: &AppState, ctx: &egui::Context) {
-        let Form { text, pictures, .. } = std::mem::take(&mut self.form);
-        let id = format!("hexu-ui-{}", &crate::browser::new_uuid_v4().replace('-', "")[..16]);
+        let form = std::mem::take(&mut self.form);
+        let repository = form.target(settings, &state.plugins);
+        let Form { component, plugin, text, pictures, .. } = form;
+        let id = format!("{}-{}", component.name(), &crate::browser::new_uuid_v4().replace('-', "")[..16]);
         let title = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("A bug in a picture");
         let case = Case {
             id: id.clone(),
+            component,
+            plugin,
+            repository,
             title: one_line(title, 120),
             report: tools::clip(&text, MOST_TEXT * 4).to_owned(),
             pictures: pictures.len() as u32,
@@ -2647,6 +2760,8 @@ fn restart(case: &mut Case) {
         is_crash: case.is_crash,
         component: case.component,
         plugin: std::mem::take(&mut case.plugin),
+        source_repository: std::mem::take(&mut case.source_repository),
+        repository: std::mem::take(&mut case.repository),
         title: std::mem::take(&mut case.title),
         report: std::mem::take(&mut case.report),
         pictures: case.pictures,
@@ -2742,6 +2857,11 @@ fn server(state: &AppState) -> &str {
 pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     let is_on = state.config.builtin_plugin_uis.use_bug_reports();
     let reports = &mut state.bug_reports;
+    if let Some(dir) = &reports.dir
+        && reports.log_health.update(&dir.join(FOLDER), ctx, is_on && state.config.bug_reports.scan_logs && reports.lock.is_some())
+    {
+        state.changes.everything();
+    }
     if reports.dir.is_none() || (!is_on && !reports.opened) {
         return;
     }

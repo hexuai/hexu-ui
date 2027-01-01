@@ -89,7 +89,6 @@ pub struct Account {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Access {
     pub push: bool,
-    pub issues: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,8 +391,6 @@ impl Repository {
         #[derive(Deserialize)]
         struct Raw {
             #[serde(default)]
-            has_issues: bool,
-            #[serde(default)]
             archived: bool,
             #[serde(default)]
             permissions: Permissions,
@@ -407,7 +404,7 @@ impl Repository {
         if raw.archived {
             return Err(format!("{} is archived", self.name));
         }
-        Ok(Access { push: raw.permissions.push, issues: raw.has_issues })
+        Ok(Access { push: raw.permissions.push })
     }
 
     /// Where the branch goes: here, or to a fork of the account.

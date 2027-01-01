@@ -1,6 +1,6 @@
 //! What each step needs on this computer, and which agent does the work.
 
-use super::github::{Repository, account};
+use super::github::account;
 use super::tools::{find, gh, git, run};
 use super::{Settings, Step};
 use crate::arena::available;
@@ -19,7 +19,6 @@ pub enum Need {
     Folder,
     Gh,
     Account,
-    Repository,
     Rust,
     Compiler,
     /// Only for work without the user, so no step waits for it.
@@ -33,7 +32,6 @@ impl Need {
             Self::Folder => "Folder for checkouts",
             Self::Gh => "GitHub CLI",
             Self::Account => "GitHub account",
-            Self::Repository => "Repository",
             Self::Rust => "Rust",
             Self::Compiler => "C compiler",
             Self::Sandbox => "Sandbox",
@@ -44,7 +42,7 @@ impl Need {
     pub const fn step(self) -> Step {
         match self {
             Self::Git | Self::Folder | Self::Sandbox => Step::Cause,
-            Self::Gh | Self::Account | Self::Repository => Step::Issue,
+            Self::Gh | Self::Account => Step::Issue,
             Self::Rust | Self::Compiler => Step::Fix,
         }
     }
@@ -142,17 +140,6 @@ fn check_github(settings: &Settings) -> Vec<Check> {
             return checks;
         }
     }
-    let access = Repository::new(&settings.repository, Path::new("")).and_then(|repository| repository.access());
-    checks.push(match access {
-        Ok(access) if !access.issues && settings.issue != super::Consent::Off => {
-            Check::missing(Need::Repository, format!("{} takes no issues. Turn that step off", settings.repository), None)
-        }
-        Ok(access) => {
-            let how = if access.push { "you can push" } else { "pull requests come from a fork" };
-            Check::met(Need::Repository, format!("{}, {how}", settings.repository))
-        }
-        Err(error) => Check::missing(Need::Repository, error, None),
-    });
     checks
 }
 

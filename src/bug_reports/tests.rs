@@ -1701,6 +1701,9 @@ fn each_crash_goes_to_the_repository_of_its_component() {
         (crash(crash::Component::HexuPaseo, None), "hexuai/hexu-paseo"),
         (crash(crash::Component::Plugin, None), "hexuai/hexu"),
         (crash(crash::Component::Plugin, Some("alias")), "maci0/paseo-alias"),
+        (crash(crash::Component::Plugin, Some("paseo-subscriptions")), "maci0/paseo-subscriptions"),
+        (crash(crash::Component::Plugin, Some("cleanup")), "hexuai/hexu"),
+        (crash(crash::Component::Installer, None), "hexuai/hexu"),
     ] {
         let mut app = App::new(Level::Pull);
         let id = format!("{}-1", log.component().name());
@@ -1728,7 +1731,7 @@ fn crashes_of_the_background_service_follow_its_setting() {
     app.reports.take_crashes(Component::ALL.map(of).into(), &settings, &app.state, &app.ctx);
     let mut components: Vec<_> = app.reports.saved.cases.iter().map(|case| case.component.name()).collect();
     components.sort_unstable();
-    assert_eq!(components, ["hexu-cli", "hexu-ui"]);
+    assert_eq!(components, ["hexu-cli", "hexu-ui", "installer"]);
 }
 
 #[test]
@@ -1768,4 +1771,47 @@ fn a_saved_case_gets_the_component_of_its_crash_until_work_begins() {
         app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
         assert_eq!(app.case().component, expected);
     }
+}
+
+#[test]
+fn manual_targets_follow_components_plugin_sources_and_explicit_overrides() {
+    let mut settings = Settings::default();
+    for component in Component::ALL {
+        let form = Form { component, ..Form::default() };
+        assert_eq!(form.target(&settings, &[]), component.repository(""));
+    }
+    let plugins = [
+        crate::plugins::PluginListItem { id: "custom".into(), remote: Some("git@github.com:example/custom.git".into()), ..Default::default() },
+        crate::plugins::PluginListItem { id: "manager".into(), remote: Some("git@github.com:example/wrong.git".into()), ..Default::default() },
+    ];
+    let mut form = Form { component: Component::Plugin, plugin: "custom".into(), ..Form::default() };
+    assert_eq!(form.target(&settings, &plugins), "example/custom");
+    form.plugin = "manager".into();
+    assert_eq!(form.target(&settings, &plugins), "hexuai/hexu");
+    settings.set_repository_override(Some("hexuai/hexu-ui".into()));
+    assert_eq!(form.target(&settings, &plugins), "hexuai/hexu-ui");
+    form.repository = "example/fork".into();
+    assert_eq!(form.target(&settings, &plugins), "example/fork");
+    settings.set_repository_override(None);
+    assert_eq!(Case { component: Component::Installer, ..Case::default() }.repository(&settings), "hexuai/hexu");
+}
+
+#[test]
+fn a_case_can_retarget_before_publication_and_keeps_its_repo_on_restart() {
+    let mut app = App::new(Level::Triage);
+    app.reports.saved.cases.push(Case {
+        id: ID.into(), component: Component::HexuServer, stage: Stage::Ready, attempt: 1,
+        repository: "hexuai/hexu-server".into(), report: "Log evidence".into(), ..Case::default()
+    });
+    let action = || Action::SetRepository { id: ID.into(), repository: "example/server".into() };
+    app.reports.perform(action(), &app.settings, &app.state, &app.ctx);
+    assert_eq!(app.case().repository(&app.settings), "example/server");
+    assert_eq!(app.case().stage, Stage::New);
+    assert_eq!(app.case().report, "Log evidence");
+    let case = app.reports.case_mut(ID).unwrap();
+    restart(case);
+    assert_eq!(case.repository(&app.settings), "example/server");
+    case.pushed = "a".repeat(40);
+    app.reports.perform(Action::SetRepository { id: ID.into(), repository: "example/other".into() }, &app.settings, &app.state, &app.ctx);
+    assert_eq!(app.case().repository(&app.settings), "example/server");
 }

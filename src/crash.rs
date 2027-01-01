@@ -108,11 +108,13 @@ pub enum Component {
     HexuPaseo,
     #[serde(rename = "plugin", alias = "plugin-compiler")]
     Plugin,
+    #[serde(rename = "installer", alias = "hexu-installer", alias = "desktop-package")]
+    Installer,
 }
 
 impl Component {
     #[cfg(test)]
-    pub const ALL: [Self; 5] = [Self::HexuUi, Self::HexuCli, Self::HexuServer, Self::HexuPaseo, Self::Plugin];
+    pub const ALL: [Self; 6] = [Self::HexuUi, Self::HexuCli, Self::HexuServer, Self::HexuPaseo, Self::Plugin, Self::Installer];
 
     /// What the screen shows.
     pub const fn label(self) -> &'static str {
@@ -122,6 +124,7 @@ impl Component {
             Self::HexuServer => "hexu-server",
             Self::HexuPaseo => "hexu-paseo",
             Self::Plugin => "Plugin",
+            Self::Installer => "Installer",
         }
     }
 
@@ -133,6 +136,7 @@ impl Component {
             Self::HexuServer => "hexu-server",
             Self::HexuPaseo => "hexu-paseo",
             Self::Plugin => "plugin",
+            Self::Installer => "installer",
         }
     }
 
@@ -144,6 +148,7 @@ impl Component {
             Self::HexuServer => "hexu-server",
             Self::HexuPaseo => "the daemon",
             Self::Plugin => "the plugin",
+            Self::Installer => "the installer",
         }
     }
 
@@ -154,13 +159,12 @@ impl Component {
             (Self::HexuCli, _) => "hexuai/hexu-cli",
             (Self::HexuServer, _) => "hexuai/hexu-server",
             (Self::HexuPaseo, _) => "hexuai/hexu-paseo",
-            // hexuai/hexu has these as submodules.
-            (Self::Plugin, "alias") => "maci0/paseo-alias",
-            (Self::Plugin, "subscriptions") => "maci0/paseo-subscriptions",
-            (Self::Plugin, "cleanup") => "maci0/paseo-cleanup",
-            (Self::Plugin, "daybreak") => "maci0/paseo-daybreak",
-            (Self::Plugin, "yolo") => "maci0/paseo-yolo",
-            (Self::Plugin, _) => "hexuai/hexu",
+            (Self::Plugin, "alias" | "paseo-alias") => "maci0/paseo-alias",
+            (Self::Plugin, "subscriptions" | "paseo-subscriptions") => "maci0/paseo-subscriptions",
+            (Self::Plugin, "paseo-cleanup") => "maci0/paseo-cleanup",
+            (Self::Plugin, "paseo-daybreak") => "maci0/paseo-daybreak",
+            (Self::Plugin, "paseo-yolo") => "maci0/paseo-yolo",
+            (Self::Plugin | Self::Installer, _) => "hexuai/hexu",
         }
     }
 
@@ -186,7 +190,7 @@ fn known_component<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 
 /// Whether `id` can be a Bug ID. It becomes the name of files and folders.
 pub fn is_id(id: &str) -> bool {
-    let starts = ["hexu-", "paseo-", "plugin-", "terminal-worker-", "speech-worker-"];
+    let starts = ["hexu-", "paseo-", "plugin-", "terminal-worker-", "speech-worker-", "installer-"];
     starts.iter().any(|start| id.starts_with(start)) && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 

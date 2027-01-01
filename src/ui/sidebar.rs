@@ -2252,7 +2252,14 @@ fn page_detail(state: &AppState, page: Page, trailing: usize) -> (NavFigure, &'s
         Page::Map => (count(0), "Browse all workspaces by project"),
         Page::Sweep => (count(0), "Review quiet workspaces for archiving"),
         Page::ImportSessions => (count(0), "Resume sessions from the command line"),
-        Page::BugReports => (count(state.bug_reports.waiting()), "Review bug reports · Pending reports"),
+        Page::BugReports => {
+            let log = state.bug_reports.log_health.snapshot.badge;
+            if state.config.sidebar.show_badges && log.errors + log.warnings > 0 {
+                (NavFigure::Log(log), "Review bug reports")
+            } else {
+                (count(state.bug_reports.waiting()), "Review bug reports · Pending reports")
+            }
+        }
         Page::VisualAsk => (count(state.visual_ask.pending_queue.len()), "Interactive visual prompts · Pending visual asks"),
         Page::AgentGraph => (count(0), "Explore agents, projects and messages in 2D or 3D"),
         Page::Processes => {
@@ -2374,6 +2381,7 @@ fn show_nav(
 #[derive(Clone, Copy)]
 enum NavFigure {
     Count(usize),
+    Log(crate::bug_reports::log_health::Badge),
     Cpu { cpu: f32, cores: usize },
 }
 
@@ -2417,7 +2425,11 @@ impl<'a> NavRow<'a> {
             _ => ui.scope_id().with(("nav", self.label)),
         };
         let slot = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height())));
-        let part = Part { live: self.active || ui.rect_contains_pointer(slot), ..Part::new(Pane::Sidebar, id) };
+        let key = match self.figure {
+            NavFigure::Log(log) => 1 + (log.errors as u64) * 256 + log.warnings as u64,
+            _ => 0,
+        };
+        let part = Part { key, live: self.active || ui.rect_contains_pointer(slot), ..Part::new(Pane::Sidebar, id) };
         let mut hovered = false;
         let mut action = None;
         let clicked = pane::row(ui, part, |ui| {
@@ -2476,6 +2488,11 @@ impl<'a> NavRow<'a> {
                 let badge_slot = slot.with_max_x(right + TRAILING_X);
                 right -= paint_trailing_text(ui, p, badge_slot, cy, &count.to_string()) + 8.0;
             }
+            NavFigure::Log(log) => {
+                if let Some(text) = log.text() {
+                    right = super::command_center::paint_inline_pill(ui, p, right, cy, super::bug_reports::log_tone(log.severity()), &text);
+                }
+            }
             NavFigure::Cpu { cpu, cores } if cpu > 0.0 => {
                 right -= paint_cpu_use(ui, p, right, cy, cpu, cores) + 8.0;
             }
@@ -2484,6 +2501,9 @@ impl<'a> NavRow<'a> {
         let left = slot.left() + indent + TEXT_COLUMN_X;
         fit::paint_text(ui.painter(), left, cy, right - left, label, ui_font(Weight::Regular, 13.0), tint);
         resp.widget_info(|| {
+            if let NavFigure::Log(log) = figure {
+                return egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, format!("{label}, {}", log.tooltip()));
+            }
             if let NavFigure::Count(count) = figure
                 && count > 0
                 && let Some((_, meaning)) = hint.split_once(" · ")
@@ -2493,7 +2513,9 @@ impl<'a> NavRow<'a> {
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
         });
         let action = show_nav_menu(&resp, p, menu, menu_state);
-        if !menu_open {
+        if !menu_open && let NavFigure::Log(log) = figure {
+            super::widgets::side_tooltip(resp.clone(), p, &log.tooltip());
+        } else if !menu_open {
             let hint = if matches!(figure, NavFigure::Count(0)) {
                 hint.split_once(" · ").map_or(hint, |(description, _)| description)
             } else {

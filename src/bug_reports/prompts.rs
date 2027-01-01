@@ -31,6 +31,7 @@ impl Verdict {
                 Component::HexuServer => "A bug in hexu-server",
                 Component::HexuPaseo => "A bug in the daemon",
                 Component::Plugin => "A bug in the plugin",
+                Component::Installer => "A bug in the installer",
             },
             Self::AlreadyFixed => "Already fixed",
             Self::Duplicate => "Already known",
@@ -40,6 +41,7 @@ impl Verdict {
                 Component::HexuServer => "Not caused by hexu-server",
                 Component::HexuPaseo => "Not caused by the daemon",
                 Component::Plugin => "Not caused by the plugin",
+                Component::Installer => "Not caused by the installer",
             },
             Self::NoBug => "Not a bug",
             Self::Unclear => "Cause not clear",
@@ -232,6 +234,7 @@ pub fn triage_prompt(facts: &Facts) -> String {
         (true, Component::HexuServer) => "a crash of hexu-server",
         (true, Component::HexuPaseo) => "a crash of the daemon (hexu-paseo)",
         (true, Component::Plugin) => "a crash of a plugin",
+        (true, Component::Installer) => "a crash of the installer",
         (false, _) => "a user-reported hexu bug",
     };
     let mut text = format!(
@@ -298,6 +301,7 @@ fn add_component_source(text: &mut String, component: Component, plugin: &str, r
              `packages/server/src/a/b.ts`. Workers: `scripts/supervisor.ts`, `src/server/daemon-worker.ts`, `src/terminal/`, `src/server/speech/`.\n"
         }
         Component::Plugin if own == "hexuai/hexu" => "- Plugin source: `source/plugins/ID/`, with the ID from the report.\n",
+        Component::Installer => "- Installer and package source: `source/install/` and `source/scripts/`.\n",
         Component::Plugin => "- Plugin source: `source/`.\n",
     };
     text.push_str(source);
