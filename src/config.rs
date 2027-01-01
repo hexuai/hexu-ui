@@ -1979,7 +1979,9 @@ impl AppConfig {
             .unwrap_or_else(|| {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
-            if cfg!(target_os = "linux") && crate::plugin_aot::find_compiler_script().is_some() {
+            if cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows"))
+                && crate::plugin_aot::find_compiler_script().is_some()
+            {
                 imported.experimental_aot_plugins = true;
                 imported.builtin_plugin_uis.subscriptions = false;
                 imported.builtin_plugin_uis.aliases = false;

@@ -1,5 +1,6 @@
-//! Experimental Porffor AOT plugin host: loads precompiled `.so` plugin bundles via `dlopen`
-//! (zero embedded JS engine) and renders their declarative UI trees natively in `egui`.
+//! Porffor AOT plugin host: loads precompiled shared library plugin bundles (`.so`, `.dll`,
+//! `.dylib`) dynamically with zero embedded JS engine and renders their declarative UI trees
+//! natively in `egui`.
 
 #![allow(dead_code)]
 
@@ -3280,7 +3281,7 @@ fn paint_own_button_styled(
 }
 
 /// Escapes non-ASCII JSON characters because plugins read input bytes as Latin-1.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn ascii_json(json: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(json.len());
@@ -3296,47 +3297,86 @@ fn ascii_json(json: &str) -> String {
     out
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 type EvalFn = unsafe extern "C" fn(*const c_char, *mut *mut c_char, *mut usize) -> c_int;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 type FreeFn = unsafe extern "C" fn(*mut c_char);
 
-/// A Porffor-precompiled plugin shared library loaded into the process via `dlopen`.
-#[cfg(target_os = "linux")]
+/// A Porffor-precompiled plugin shared library loaded into the process dynamically.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub struct AotPlugin {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     handle: *mut c_void,
+    #[cfg(target_os = "windows")]
+    handle: windows_sys::Win32::Foundation::HMODULE,
     eval_fn: EvalFn,
     free_fn: FreeFn,
 }
 
 // SAFETY: the library keeps its state in globals of its own, and only the plugin thread runs it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 unsafe impl Send for AotPlugin {}
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 unsafe impl Sync for AotPlugin {}
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl AotPlugin {
-    pub fn load(so_path: &Path) -> Result<Self, String> {
-        let c_path = CString::new(so_path.to_string_lossy().as_bytes())
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn load(lib_path: &Path) -> Result<Self, String> {
+        let c_path = CString::new(lib_path.to_string_lossy().as_bytes())
             .map_err(|_| "invalid library path".to_owned())?;
         // RTLD_LOCAL isolates per-plugin symbols.
         let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if handle.is_null() {
-            return Err(last_dlerror(so_path, "dlopen failed"));
+            return Err(last_dlerror(lib_path, "dlopen failed"));
         }
         let eval_sym = unsafe { libc::dlsym(handle, c"paseo_plugin_eval".as_ptr()) };
         if eval_sym.is_null() {
-            let err = last_dlerror(so_path, "missing symbol paseo_plugin_eval");
+            let err = last_dlerror(lib_path, "missing symbol paseo_plugin_eval");
             unsafe { libc::dlclose(handle) };
             return Err(err);
         }
         let free_sym = unsafe { libc::dlsym(handle, c"paseo_plugin_free".as_ptr()) };
         if free_sym.is_null() {
-            let err = last_dlerror(so_path, "missing symbol paseo_plugin_free");
+            let err = last_dlerror(lib_path, "missing symbol paseo_plugin_free");
             unsafe { libc::dlclose(handle) };
             return Err(err);
         }
+        let eval_fn: EvalFn = unsafe { std::mem::transmute(eval_sym) };
+        let free_fn: FreeFn = unsafe { std::mem::transmute(free_sym) };
+        Ok(Self {
+            handle,
+            eval_fn,
+            free_fn,
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn load(lib_path: &Path) -> Result<Self, String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{FreeLibrary, GetLastError};
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+        let wide: Vec<u16> = lib_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if handle.is_null() {
+            let code = unsafe { GetLastError() };
+            return Err(format!("LoadLibraryW failed (error {code})"));
+        }
+        let Some(eval_sym) = (unsafe { GetProcAddress(handle, c"paseo_plugin_eval".as_ptr().cast()) }) else {
+            let code = unsafe { GetLastError() };
+            unsafe { FreeLibrary(handle) };
+            return Err(format!("missing symbol paseo_plugin_eval (error {code})"));
+        };
+        let Some(free_sym) = (unsafe { GetProcAddress(handle, c"paseo_plugin_free".as_ptr().cast()) }) else {
+            let code = unsafe { GetLastError() };
+            unsafe { FreeLibrary(handle) };
+            return Err(format!("missing symbol paseo_plugin_free (error {code})"));
+        };
         let eval_fn: EvalFn = unsafe { std::mem::transmute(eval_sym) };
         let free_fn: FreeFn = unsafe { std::mem::transmute(free_sym) };
         Ok(Self {
@@ -3377,7 +3417,7 @@ impl AotPlugin {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for AotPlugin {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -3386,7 +3426,16 @@ impl Drop for AotPlugin {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "windows")]
+impl Drop for AotPlugin {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { windows_sys::Win32::Foundation::FreeLibrary(self.handle) };
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn last_dlerror(so_path: &Path, fallback: &str) -> String {
     let ptr = unsafe { libc::dlerror() };
     if ptr.is_null() {
@@ -3425,7 +3474,7 @@ pub struct AotPluginStatusView {
 }
 
 struct AotPluginEntry {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     plugin: Option<Arc<AotPlugin>>,
     so_path: Option<PathBuf>,
     status: AotLoadStatus,
@@ -3453,7 +3502,7 @@ struct AotPluginEntry {
 impl Default for AotPluginEntry {
     fn default() -> Self {
         Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             plugin: None,
             so_path: None,
             status: AotLoadStatus::Idle,
@@ -3475,7 +3524,7 @@ impl Default for AotPluginEntry {
 impl AotPluginEntry {
     /// Unloads the library and pending runs but keeps the last output for the title.
     fn drop_library(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             self.plugin = None;
         }
@@ -3516,10 +3565,10 @@ const MAX_REST: Duration = Duration::from_secs(60);
 /// How often a plugin that nobody looks at gets the answers to its requests right away.
 const QUICK_ANSWERS: u8 = 8;
 /// Plugin thread stack size (large Porffor plugins recurse deeply).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 const PLUGIN_STACK: usize = 64 * 1024 * 1024;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 struct RunJob {
     plugin_id: String,
     epoch: u64,
@@ -3541,22 +3590,22 @@ struct CompileResult {
     result: Result<Option<LoadedPlugin>, String>,
 }
 
-/// Manages background Porffor `.tsx` -> `.so` compilation and loaded `dlopen` plugin instances.
+/// Manages background Porffor plugin loading and compilation across Linux, macOS, and Windows.
 pub struct AotPluginHost {
     entries: BTreeMap<String, AotPluginEntry>,
     compile_tx: Sender<CompileResult>,
     compile_rx: Receiver<CompileResult>,
     compiling: usize,
     /// To the plugin thread, which starts with the first run.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     job_tx: Option<Sender<RunJob>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     runner: Option<std::thread::JoinHandle<()>>,
     done_tx: Sender<RunResult>,
     done_rx: Receiver<RunResult>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl Drop for AotPluginHost {
     /// Waits for active run before unloading library.
     fn drop(&mut self) {
@@ -3579,9 +3628,9 @@ impl Default for AotPluginHost {
             compile_tx,
             compile_rx,
             compiling: 0,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             job_tx: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             runner: None,
             done_tx,
             done_rx,
@@ -3676,27 +3725,33 @@ fn hash_str(s: &str) -> u64 {
 
 struct LoadedPlugin {
     path: PathBuf,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     plugin: AotPlugin,
     built: bool,
 }
 
 fn load_library(path: PathBuf, built: bool) -> Result<LoadedPlugin, String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         let plugin = AotPlugin::load(&path)?;
         Ok(LoadedPlugin { path, plugin, built })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (path, built);
-        Err("compiled plugins only load on Linux".into())
+        Err("compiled plugins are only supported on desktop platforms".into())
     }
 }
 
 // Bump with the client ABI in scripts/precompile-bundled-plugins.ts.
 fn library_name(id: &str, digest: &str) -> String {
-    format!("{}.v1-{}-{}-{digest}.so", sanitize_id(id), std::env::consts::OS, std::env::consts::ARCH)
+    format!(
+        "{}.v1-{}-{}-{digest}.{}",
+        sanitize_id(id),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::consts::DLL_EXTENSION,
+    )
 }
 
 fn library_hash(path: &Path) -> std::io::Result<String> {
@@ -3723,12 +3778,75 @@ fn verified_library(root: &Path, name: &str) -> Option<LoadedPlugin> {
     load_library(path, false).ok()
 }
 
-// Only load release code beside the installed executable, never from a plugin directory.
-fn release_libraries() -> Option<PathBuf> {
-    let exe = crate::host::appimage().or_else(|| std::env::current_exe().ok())?;
-    let exe = exe.canonicalize().ok()?;
-    let root = exe.parent()?;
-    root.join(".hexu-tag").is_file().then(|| root.join("aot-plugins"))
+fn managed_current_release_dir(opt: &Path) -> Option<PathBuf> {
+    let current = opt.join("current");
+    if current.is_dir() {
+        return current.canonicalize().ok();
+    }
+    if current.is_file() {
+        let raw = std::fs::read_to_string(&current).ok()?;
+        let name = raw.trim();
+        let mut components = Path::new(name).components();
+        let Some(std::path::Component::Normal(_)) = components.next() else {
+            return None;
+        };
+        if components.next().is_some() {
+            return None;
+        }
+        let target = opt.join(name);
+        return target.is_dir().then(|| target.canonicalize().ok()).flatten();
+    }
+    None
+}
+
+// Only load release code from trusted hexu release installations carrying `.hexu-tag`,
+// never from an untrusted plugin directory.
+fn release_library_dirs_from(
+    exe: Option<&Path>,
+    hexu_prefix: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_release = |root: PathBuf| {
+        if root.join(".hexu-tag").is_file() {
+            let candidate = root.join("aot-plugins");
+            if !dirs.contains(&candidate) {
+                dirs.push(candidate);
+            }
+        }
+    };
+    if let Some(root) = exe
+        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| path.parent().map(Path::to_owned))
+    {
+        push_release(root);
+    }
+    let prefix = hexu_prefix
+        .filter(|path| path.is_absolute())
+        .map(Path::to_owned)
+        .or_else(|| home.filter(|path| path.is_absolute()).map(|h| h.join(".local")));
+    if let Some(prefix) = prefix
+        && let Some(root) = managed_current_release_dir(&prefix.join("opt").join("hexu"))
+    {
+        push_release(root);
+    }
+    dirs
+}
+
+fn release_library_dirs() -> Vec<PathBuf> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let exe = crate::host::appimage().or_else(|| std::env::current_exe().ok());
+    let prefix = std::env::var_os("HEXU_PREFIX")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let home = crate::plugins::real_user_home();
+    release_library_dirs_from(
+        exe.as_deref(),
+        prefix.as_deref(),
+        (!home.as_os_str().is_empty()).then_some(home.as_path()),
+    )
 }
 
 /// Serializes plugin JSON input with `versions` for unchanged-section checks.
@@ -3770,10 +3888,11 @@ fn is_so_older_than_compiler(so_path: &Path) -> bool {
 
 fn prune_local_libraries(root: &Path, id: &str, keep: &str) {
     let prefix = format!("{}.v1-", sanitize_id(id));
+    let suffix = format!(".{}", std::env::consts::DLL_EXTENSION);
     let Ok(files) = std::fs::read_dir(root) else { return };
     for file in files.flatten() {
         let Ok(name) = file.file_name().into_string() else { continue };
-        if name != keep && name.starts_with(&prefix) && name.ends_with(".so") {
+        if name != keep && name.starts_with(&prefix) && name.ends_with(&suffix) {
             let _ = std::fs::remove_file(file.path());
             let _ = std::fs::remove_file(root.join(format!("{name}.sha256")));
         }
@@ -3783,7 +3902,7 @@ fn prune_local_libraries(root: &Path, id: &str, keep: &str) {
 fn resolve_plugin(
     id: &str,
     dir: &Path,
-    release: Option<&Path>,
+    releases: &[PathBuf],
     cache: Option<&Path>,
     automatic: bool,
     build: impl FnOnce(&Path, &Path) -> Result<(), String>,
@@ -3795,8 +3914,10 @@ fn resolve_plugin(
     let digest = crate::manager::plugin_digest(dir).ok();
     let name = library_name(id, digest.as_deref().unwrap_or("uncached"));
     if automatic && digest.is_some() {
-        if let Some(found) = release.and_then(|root| verified_library(root, &name)) {
-            return Ok(Some(found));
+        for root in releases {
+            if let Some(found) = verified_library(root, &name) {
+                return Ok(Some(found));
+            }
         }
         if let Some(root) = cache
             && !is_so_older_than_compiler(&root.join(&name))
@@ -3816,12 +3937,27 @@ fn resolve_plugin(
             return Err("plugin changed during compilation".into());
         }
         let checksum = library_hash(&tmp).map_err(|e| e.to_string())?;
-        let mut loaded = load_library(tmp.clone(), true)?;
-        std::fs::File::open(&tmp)
-            .and_then(|file| file.sync_all())
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| format!("could not publish compiled plugin: {e}"))?;
-        loaded.path = path;
+        #[cfg(target_os = "windows")]
+        let loaded = {
+            // Probe before publishing, then release the DLL handle so Windows allows rename.
+            let _probe = load_library(tmp.clone(), true)?;
+            drop(_probe);
+            std::fs::File::open(&tmp)
+                .and_then(|file| file.sync_all())
+                .and_then(|()| std::fs::rename(&tmp, &path))
+                .map_err(|e| format!("could not publish compiled plugin: {e}"))?;
+            load_library(path.clone(), true)?
+        };
+        #[cfg(not(target_os = "windows"))]
+        let loaded = {
+            let mut loaded = load_library(tmp.clone(), true)?;
+            std::fs::File::open(&tmp)
+                .and_then(|file| file.sync_all())
+                .and_then(|()| std::fs::rename(&tmp, &path))
+                .map_err(|e| format!("could not publish compiled plugin: {e}"))?;
+            loaded.path = path;
+            loaded
+        };
         crate::session::write_private(root, &format!("{name}.sha256"), checksum.as_bytes())
             .map_err(|e| e.to_string())?;
         prune_local_libraries(root, id, &name);
@@ -3835,12 +3971,14 @@ fn resolve_plugin(
 
 fn compile_client(entry: &Path, tmp: &Path) -> Result<(), String> {
     let script = find_compiler_script().ok_or("scripts/build-porffor-plugin-so.mjs was not found")?;
-    let out = Command::new("node")
-        .arg(script)
-        .arg(entry)
-        .arg(tmp)
-        .output()
-        .map_err(|e| format!("node did not start: {e}"))?;
+    let mut cmd = Command::new("node");
+    cmd.arg(script).arg(entry).arg(tmp);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("node did not start: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -4008,10 +4146,11 @@ impl AotPluginHost {
             .name(format!("aot-build-{plugin_id}"))
             .spawn(move || {
                 crate::perf::lower_worker_thread_priority();
+                let releases = release_library_dirs();
                 let result = resolve_plugin(
                     &id,
                     &plugin_dir,
-                    release_libraries().as_deref(),
+                    &releases,
                     AppConfig::aot_cache_dir_opt().as_deref(),
                     automatic,
                     compile_client,
@@ -4055,7 +4194,7 @@ impl AotPluginHost {
                     Ok(false)
                 }
                 Ok(Some(loaded)) => {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                     {
                         entry.plugin = Some(Arc::new(loaded.plugin));
                     }
@@ -4165,7 +4304,7 @@ impl AotPluginHost {
         self.start_run(plugin_id, input, ctx);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn start_run(&mut self, plugin_id: &str, input: Arc<str>, ctx: &egui::Context) {
         let Some(entry) = self.entries.get_mut(plugin_id) else {
             return;
@@ -4211,7 +4350,7 @@ impl AotPluginHost {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     fn start_run(&mut self, _plugin_id: &str, _input: Arc<str>, _ctx: &egui::Context) {}
 
     /// Drains finished runs and returns emitted plugin effects.
@@ -4284,7 +4423,7 @@ impl AotPluginHost {
 mod tests {
     use super::*;
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64"))))]
     #[test]
     fn bundled_library_matches_the_staged_tree_or_falls_back_to_a_local_build() {
         use std::fs;
@@ -4302,18 +4441,21 @@ mod tests {
         let digest = crate::manager::plugin_digest(&dir).unwrap();
         assert_eq!(digest, "1009675ab3108ce8cb260baa7eb06ee242caf2ed7e9e9d70abccbef9f83d342d");
         let name = library_name("demo", &digest);
-        assert_eq!(name, format!("demo.v1-linux-x86_64-{digest}.so"));
+        let expected_tag = format!("v1-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        assert_eq!(name, format!("demo.{expected_tag}-{digest}.{}", std::env::consts::DLL_EXTENSION));
         let library = release.join(&name);
         let checksum = release.join(format!("{name}.sha256"));
         let c = root.join("plugin.c");
         fs::write(&c, "void paseo_plugin_eval(void) {} void paseo_plugin_free(void) {}").unwrap();
         let build = |out: &Path| {
-            assert!(Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(out).arg(&c)
+            let shared_flag = if cfg!(target_os = "macos") { "-dynamiclib" } else { "-shared" };
+            assert!(Command::new("cc").args([shared_flag, "-fPIC", "-o"]).arg(out).arg(&c)
                 .status().expect("cc is required for the plugin fixture").success());
         };
         build(&library);
         fs::write(&checksum, library_hash(&library).unwrap()).unwrap();
-        let load = || resolve_plugin("demo", &dir, Some(&release), Some(&cache), true, |_, _| {
+        let releases = [release.clone()];
+        let load = || resolve_plugin("demo", &dir, &releases, Some(&cache), true, |_, _| {
             Err("compile".into())
         });
         assert_eq!(load().unwrap().unwrap().path, library);
@@ -4321,8 +4463,11 @@ mod tests {
         fs::write(&helper, "modified").unwrap();
         assert_eq!(load().err().as_deref(), Some("compile"));
         fs::write(&helper, "helper").unwrap();
-        for wrong in ["v2-linux-x86_64", "v1-linux-aarch64", "v1-windows-x86_64"] {
-            let other = name.replace("v1-linux-x86_64", wrong);
+        for wrong in ["v2-linux-x86_64", "v1-linux-aarch64", "v1-windows-x86_64", "v1-macos-aarch64"] {
+            if wrong == expected_tag {
+                continue;
+            }
+            let other = name.replace(&expected_tag, wrong);
             let sum = release.join(format!("{other}.sha256"));
             fs::rename(&library, release.join(&other)).unwrap();
             fs::rename(&checksum, &sum).unwrap();
@@ -4332,13 +4477,13 @@ mod tests {
         }
         fs::write(&checksum, "bad").unwrap();
         assert_eq!(load().err().as_deref(), Some("compile"));
-        fs::write(&library, "invalid ELF").unwrap();
+        fs::write(&library, "invalid binary").unwrap();
         fs::write(&checksum, library_hash(&library).unwrap()).unwrap();
         assert_eq!(load().err().as_deref(), Some("compile"));
         fs::remove_file(&library).unwrap();
         assert_eq!(load().err().as_deref(), Some("compile"));
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
-        let local = resolve_plugin("demo", &dir, Some(&release), Some(&cache), true, |_, tmp| {
+        let local = resolve_plugin("demo", &dir, &releases, Some(&cache), true, |_, tmp| {
             assert_eq!(tmp.parent(), Some(cache.as_path()));
             assert!(!cache.join(&name).exists());
             build(tmp);
@@ -4349,11 +4494,50 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn release_library_dirs_discovers_colocated_and_managed_current_releases() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("hexu-ui-rel-dirs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let prefix = root.join("prefix");
+        let opt = prefix.join("opt/hexu");
+        let rel = opt.join("paseo-0.23.2-porffor-windows-x64");
+        fs::create_dir_all(rel.join("aot-plugins")).unwrap();
+        fs::write(rel.join(".hexu-tag"), "hexu-server-v0.23.2-1\n").unwrap();
+
+        // Windows-style text file `current` pointing at sibling release dir.
+        fs::write(opt.join("current"), "paseo-0.23.2-porffor-windows-x64\n").unwrap();
+        let app_exe = root.join("Applications/hexu.app/Contents/MacOS/hexu-ui");
+        fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
+        fs::write(&app_exe, "").unwrap();
+
+        let found = release_library_dirs_from(Some(&app_exe), Some(&prefix), None);
+        assert_eq!(found, vec![rel.canonicalize().unwrap().join("aot-plugins")]);
+
+        // Co-located exe beside `.hexu-tag` is returned first and deduplicated.
+        let colocated_exe = rel.join("hexu-ui");
+        fs::write(&colocated_exe, "").unwrap();
+        let colocated = release_library_dirs_from(Some(&colocated_exe), Some(&prefix), None);
+        assert_eq!(colocated, vec![rel.canonicalize().unwrap().join("aot-plugins")]);
+
+        // Reject path traversal inside `current`.
+        fs::write(opt.join("current"), "../escape\n").unwrap();
+        assert!(release_library_dirs_from(Some(&app_exe), Some(&prefix), None).is_empty());
+
+        // Reject release directories missing `.hexu-tag`.
+        fs::write(opt.join("current"), "paseo-0.23.2-porffor-windows-x64\n").unwrap();
+        fs::remove_file(rel.join(".hexu-tag")).unwrap();
+        assert!(release_library_dirs_from(Some(&app_exe), Some(&prefix), None).is_empty());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
     #[ignore = "requires HEXU_UI_TEST_RELEASE pointing to the precompiled release"]
     fn load_staged_plugins_without_porffor() {
         let root = PathBuf::from(std::env::var_os("HEXU_UI_TEST_RELEASE").unwrap());
+        let releases = [root.join("aot-plugins")];
         let mut plugins = Vec::new();
         for dir in std::fs::read_dir(root.join("plugins")).unwrap() {
             let dir = dir.unwrap().path();
@@ -4361,7 +4545,7 @@ mod tests {
                 continue;
             }
             let id = dir.file_name().unwrap().to_str().unwrap();
-            let loaded = resolve_plugin(id, &dir, Some(&root.join("aot-plugins")), None, true,
+            let loaded = resolve_plugin(id, &dir, &releases, None, true,
                 |_, _| panic!("unexpected compilation of {id}")).unwrap().unwrap();
             assert!(!loaded.built);
             plugins.push((id.to_owned(), loaded.plugin));
