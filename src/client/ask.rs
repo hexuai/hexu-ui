@@ -124,6 +124,12 @@ impl Ask {
                 "query": Some(query).filter(|query| !query.is_empty()),
                 "limit": limit,
             }),
+            Self::DiscoverLiveSessions { .. } => json!({ "type": "sessions.live.discover.request" }),
+            Self::HandoffLiveSession { token, stop_external } => json!({
+                "type": "sessions.live.handoff.request",
+                "token": token,
+                "stopExternal": stop_external,
+            }),
             Self::ImportSession { provider, handle, cwd, workspace_id, .. } => json!({
                 "type": "import_agent_request",
                 "providerId": provider,
@@ -302,6 +308,16 @@ mod tests {
             sent(&ask),
             json!({ "type": "terminal.rename.request", "requestId": "r1", "terminalId": "t", "title": "Build" })
         );
+    }
+
+    #[test]
+    fn live_cli_requests_only_send_the_selected_token_and_mode() {
+        assert_eq!(sent(&Ask::DiscoverLiveSessions { generation: 3 }),
+            json!({"type":"sessions.live.discover.request", "requestId":"r1"}));
+        for stop_external in [false, true] {
+            assert_eq!(sent(&Ask::HandoffLiveSession { token: "selected".into(), stop_external }),
+                json!({"type":"sessions.live.handoff.request", "requestId":"r1","token":"selected","stopExternal":stop_external}));
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Sessions that agent CLIs kept on the daemon's host and Paseo does not list, and bringing them in.
 
+pub(crate) mod live;
 mod review;
 pub use review::{Filters, Status, Totals};
 use review::{Parsed, REVIEW_LIMIT, folder_key, reason, session_key};

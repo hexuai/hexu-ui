@@ -1539,6 +1539,8 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             | Ask::WithdrawQueued { .. }
                             | Ask::PromoteQueued { .. }
                             | Ask::StopBackgroundWork { .. }
+                            | Ask::DiscoverLiveSessions { .. }
+                            | Ask::HandoffLiveSession { .. }
                             | Ask::ImportSession { .. }
                             | Ask::SpydrWorktree { .. }
                             | Ask::BugTriageAddProject { .. }

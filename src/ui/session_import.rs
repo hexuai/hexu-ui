@@ -1,5 +1,6 @@
 //! Lists the sessions that agent CLIs kept on the daemon's host, to go on with them in Paseo.
 
+pub(super) mod live;
 use crate::display::{plural, provider_name, provider_name_cow, relative_time};
 use crate::icons::Icon;
 use crate::session_import::{Job, Session, SessionImport, Status};
@@ -46,6 +47,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     state.session_import.with_temporary = state.config.import_temporary;
     state.follow_session_import(ui.ctx());
+    state.scan_live(false);
     // Put back below. Nothing in between answers a request.
     let mut import = std::mem::take(&mut state.session_import);
     import.arrange();
@@ -65,6 +67,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 let refresh = TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw);
                 let refresh = if is_connected && import.is_loading() { refresh.busy() } else { refresh };
                 if refresh.show(ui, &p).clicked() {
+                    state.scan_live(true);
                     action = Some(Action::Refresh);
                 }
             });
@@ -73,6 +76,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             show_unconnected(ui, state, &p);
             return;
         }
+        live::show(ui, &p, state, false);
         show_filters(ui, state, &p, &mut import);
         show_failures(ui, state, &p, &import);
         show_review(ui, &p, &mut import);
@@ -787,6 +791,33 @@ mod tests {
             let asked = asks(&mut self.sent).into_iter();
             asked.filter_map(|ask| if let Ask::ImportSession { handle, .. } = ask { Some(handle) } else { None }).collect()
         }
+    }
+
+    #[test]
+    fn live_cli_panel_rescans_and_opens_the_resumed_agent() {
+        use crate::client::UiCommand;
+        let mut page = Page::new(0);
+        page.state.connection = ConnectionState::Connected(serde_json::from_value(
+            serde_json::json!({"features":{"liveCliSessions":true}})
+        ).unwrap());
+        page.frame(vec![]);
+        let scan = std::iter::from_fn(|| page.sent.try_recv().ok()).find_map(|cmd| match cmd {
+            UiCommand::Ask(ask @ Ask::DiscoverLiveSessions { .. }) => Some(ask),
+            _ => None,
+        }).unwrap();
+        page.state.take_answer(scan, Ok(serde_json::json!({"sessions":[
+            {"provider":"codex","pid":123,"token":"one","cwd":"/work","importable":true,"canClose":true}
+        ]})));
+        page.click("Import snapshot only (keep terminal open)");
+        page.click("Import & Resume Selected");
+        let ask = std::iter::from_fn(|| page.sent.try_recv().ok()).find_map(|cmd| match cmd {
+            UiCommand::Ask(ask @ Ask::HandoffLiveSession { .. }) => Some(ask),
+            _ => None,
+        }).unwrap();
+        assert!(matches!(ask, Ask::HandoffLiveSession {stop_external:false,..}));
+        page.state.take_answer(ask, Ok(serde_json::json!({"agent":{"id":"continued","cwd":"/work"}})));
+        assert_eq!(page.state.active_view, ActiveView::Conversation);
+        assert_eq!(page.state.selected_agent_id.as_deref(), Some("continued"));
     }
 
     #[test]

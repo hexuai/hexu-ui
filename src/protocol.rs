@@ -86,6 +86,8 @@ pub struct ServerFeatures {
     pub agents_survive_restart: bool,
     #[serde(default)]
     pub import_session_search: bool,
+    #[serde(default)]
+    pub live_cli_sessions: bool,
     /// Options of a provider reach it as they are, and what would ask can be refused.
     #[serde(default)]
     pub tool_policy_evaluation: bool,

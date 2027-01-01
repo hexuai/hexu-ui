@@ -398,6 +398,7 @@ pub struct AppState {
     pub workspace_map: crate::ui::workspace_map::WorkspaceMap,
     pub sweep: crate::ui::sweep::Sweep,
     pub session_import: crate::session_import::SessionImport,
+    pub(crate) live_cli: crate::session_import::live::LiveSessions,
     pub inbox_open: bool,
     pub working_open: bool,
     pub tools_open: bool,
@@ -840,6 +841,7 @@ impl AppState {
             freeze: Default::default(),
             visual_ask: crate::ui::visual_ask::VisualAskState::default(),
             session_import: Default::default(),
+            live_cli: Default::default(),
             inbox_open,
             working_open,
             tools_open,
@@ -1416,6 +1418,9 @@ impl AppState {
 
     /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
+        if view == ActiveView::ImportSessions && self.active_view != view && !self.live_cli.busy {
+            self.live_cli.reset();
+        }
         self.active_view = view;
         self.enforce_active_view_enabled();
         self.changes.pane(crate::pane::Pane::Sidebar);
@@ -1731,6 +1736,7 @@ impl AppState {
         self.cleanup_initial_scanned = false;
         self.schedules = SchedulesState::default();
         self.session_import.reset();
+        self.live_cli.reset();
         self.on_agents = OnAgents::OpenFirst;
         self.open_first_later = false;
         self.workspace_panels.clear();

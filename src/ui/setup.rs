@@ -340,7 +340,7 @@ impl Wizard {
         Step::ALL.into_iter()
             .filter(|step| match step {
                 Step::Dictation => self.step == *step || state.features().speech_settings,
-                Step::Sessions => state.config.builtin_plugin_uis.enabled,
+                Step::Sessions => state.config.builtin_plugin_uis.enabled || state.live_cli.visible(true) || self.step == *step,
                 _ => true,
             })
             .collect()
@@ -484,6 +484,17 @@ impl Wizard {
     pub(super) fn show(&mut self, ui: &mut Ui, state: &mut AppState) -> bool {
         if !self.tour_only {
             self.daemon.poll(ui.ctx(), state);
+            state.scan_live(false);
+            if let Some(id) = state.live_cli.focus.take() {
+                self.import = false;
+                self.launch_after = None;
+                self.finish(ui, state);
+                state.select_agent(id);
+                state.config.setup_pending = false;
+                state.config.save();
+                state.changes.everything();
+                return true;
+            }
             self.tools.poll(ui.ctx(), state);
         }
         // Steps are pages of controls, whose bevels need the gray of a panel in NeXTSTEP.
@@ -877,7 +888,8 @@ impl Wizard {
         close
     }
 
-    fn sessions(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
+    fn sessions(&mut self, ui: &mut Ui, p: &Palette, state: &mut AppState) {
+        super::session_import::live::show(ui, p, state, true);
         if !state.config.builtin_plugin_uis.enabled {
             ui.label(muted(p, "Built-in pages are disabled. Enable them in Settings → Plugins to use Import sessions."));
             return;
@@ -1806,6 +1818,9 @@ fn messages(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
 }
 
 #[cfg(test)]
+mod live_cli_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1990,7 +2005,7 @@ mod tests {
     }
 
     /// Clicks `name` in the wizard, as a screen reader would.
-    fn click(ctx: &egui::Context, wizard: &mut Wizard, state: &mut AppState, name: &str) {
+    pub(super) fn click(ctx: &egui::Context, wizard: &mut Wizard, state: &mut AppState, name: &str) {
         ctx.enable_accesskit();
         let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 1400.0)));
         let mut frame = |events| {
