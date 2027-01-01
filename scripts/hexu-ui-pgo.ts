@@ -38,21 +38,29 @@ rmSync(work, { recursive: true, force: true });
 for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
 
 // With `--target`, the flags stay away from build scripts and macros.
-const build = (flags: string[], env: Record<string, string> = {}) =>
-  $`${cargo} build --release --locked --target ${host} --bin hexu-ui`.env({
+async function build(phase: string, flags: string[], env: Record<string, string> = {}) {
+  const started = performance.now();
+  await $`${cargo} build --release --locked --target ${host} --bin hexu-ui`.env({
     ...process.env,
     CARGO_TARGET_DIR: target,
     CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
     HEXU_UI_PGO_BENCH: "",
     ...env,
   });
+  console.log(`PGO ${phase} build: ${((performance.now() - started) / 1000).toFixed(1)}s`);
+}
 const built = join(target, host, "release/hexu-ui");
 
 // As a feature, `bench` would give all functions other names than in the second build. `HEXU_UI_PGO_BENCH`
 // enables `cfg(feature = "bench")` in build.rs for both the lib and bin targets without changing Cargo's
 // crate metadata hash. The linker of the system, because `zig cc` refuses the options for counting.
 const linkerVariable = `CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_LINKER`;
-await build([`-Cprofile-generate=${raw}`], { [linkerVariable]: "cc", HEXU_UI_PGO_BENCH: "1" });
+await build("instrumented", [`-Cprofile-generate=${raw}`], {
+  [linkerVariable]: "cc",
+  HEXU_UI_PGO_BENCH: "1",
+  // Thin LTO only affects the Linux binary used to collect training profiles.
+  ...(process.platform === "linux" ? { CARGO_PROFILE_RELEASE_LTO: "thin" } : {}),
+});
 await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-session.ts")} ${built}`.quiet();
 await $`${built} --bench-digest`.quiet().env({
   PATH: process.env.PATH ?? "",
@@ -66,6 +74,7 @@ await $`${built} --bench-digest`.quiet().env({
 await $`${profdata} merge -o ${profile} ${raw}`;
 const linking = process.platform === "linux" ? await startLinking() : {};
 await build(
+  "optimized",
   [
     `-Cprofile-use=${profile}`,
     "-Cllvm-args=-pgo-warn-missing-function=false",
