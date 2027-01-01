@@ -390,54 +390,46 @@ pub(crate) mod win_attrs {
     }
 }
 
-/// Windows renames the file of a running program, but does not replace or delete it.
+/// Windows neither overwrites nor deletes the only name of a running program. It does replace one of
+/// several names, so the old program gets a second one first and `old` always names a whole program.
 #[cfg(windows)]
 fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
     recover_executable(old)?;
-    let ready = new.with_extension("ready.exe");
-    rename_scanned(new, &ready)?;
-    let result = swap_ready(old, &ready);
-    let _ = std::fs::remove_file(&ready);
-    result
-}
-
-#[cfg(windows)]
-fn swap_ready(old: &Path, ready: &Path) -> std::io::Result<()> {
+    // Before it has its name, so that the program is never hidden.
+    win_attrs::show_normal(new);
     if !old.try_exists()? {
-        rename_scanned(ready, old)?;
-        win_attrs::show_normal(old);
-        return Ok(());
+        return rename_scanned(new, old);
     }
     let free = set_aside(old).find(|file| !file.exists() || std::fs::remove_file(file).is_ok());
     let aside = free.ok_or_else(|| std::io::Error::other("too many old versions still run"))?;
-    win_attrs::hide_temp(ready);
-    win_attrs::hide_temp(old);
-    if let Err(error) = rename_scanned(old, &aside) {
-        win_attrs::show_normal(old);
-        return Err(error);
-    }
-    win_attrs::hide_temp(&aside);
-    match rename_scanned(ready, old) {
-        Ok(()) => {
-            win_attrs::show_normal(old);
-            Ok(())
+    if std::fs::hard_link(old, &aside).is_ok() {
+        if let Err(error) = rename_scanned(new, old) {
+            let _ = std::fs::remove_file(&aside);
+            return Err(error);
         }
-        Err(error) => {
+    } else {
+        // FAT has no second names. If this process ends between the two renames, the next start of
+        // another window or `hexu update` brings the old program back.
+        rename_scanned(old, &aside)?;
+        if let Err(error) = rename_scanned(new, old) {
             if let Err(restore_error) = rename_scanned(&aside, old) {
                 log::error!("{} is now {}: {restore_error}", old.display(), aside.display());
-            } else {
-                win_attrs::show_normal(old);
             }
-            Err(error)
+            return Err(error);
         }
     }
+    win_attrs::hide_temp(&aside);
+    Ok(())
 }
 
+/// Brings back the latest replaced program if an interrupted update left none at `program`.
 #[cfg(windows)]
 fn recover_executable(program: &Path) -> std::io::Result<()> {
-    if !program.try_exists()?
-        && let Some(backup) = set_aside(program).find(|path| path.is_file())
-    {
+    if program.try_exists()? {
+        return Ok(());
+    }
+    let latest = set_aside(program).filter_map(|old| Some((old.metadata().ok()?.modified().ok()?, old))).max();
+    if let Some((_, backup)) = latest {
         rename_scanned(&backup, program)?;
         win_attrs::show_normal(program);
     }
@@ -461,11 +453,44 @@ fn recover_and_cleanup_windows(program: &Path, state: &Path) -> std::io::Result<
     Ok(())
 }
 
+/// Undoes an interrupted `hexu update` and deletes the programs that it replaced, if `program` is a
+/// hexu-ui that `hexu` installed. `hexu` itself can only do so in its next update.
+#[cfg(windows)]
+pub(crate) fn tidy_after_hexu(program: &Path) {
+    let Some(prefix) = hexu_folder(program).and_then(|opt| opt.ancestors().nth(2)) else { return };
+    let programs = [program.to_owned(), prefix.join("bin").join("hexu.exe")];
+    let is_clean = |program: &PathBuf| !set_aside(program).any(|old| old.exists());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !programs.iter().all(is_clean) {
+        // `hexu` gives up when it finds its lock taken, so this holds it for a moment only.
+        let lock = File::options().write(true).open(prefix.join("opt").join(".hexu.lock"));
+        if lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
+            for program in &programs {
+                if let Err(err) = recover_executable(program) {
+                    log::warn!("Could not recover {}: {err}", program.display());
+                }
+                if program.is_file() {
+                    set_aside(program).for_each(|old| drop(std::fs::remove_file(old)));
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return; // another window still runs one
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// The names that replaced builds of `program` get. Each window that still runs one keeps its name.
+/// The last one is that of `hexu` up to 1.1.10.
 #[cfg(any(windows, test))]
 fn set_aside(program: &Path) -> impl Iterator<Item = PathBuf> {
     let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    (0..10).map(move |count| program.with_file_name(format!(".{name}.{count}.old")))
+    let hexu = format!("{name}.old");
+    (0..10)
+        .map(move |count| format!(".{name}.{count}.old"))
+        .chain(std::iter::once(hexu))
+        .map(move |old| program.with_file_name(old))
 }
 
 /// Removes old executables set aside beside `program`, retrying briefly when an antivirus scanner
@@ -1631,64 +1656,7 @@ impl Releases {
 }
 
 #[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn a_running_program_is_replaced_and_removed_later() {
-        let folder = std::env::temp_dir().join(format!("hexu-ui-releases-running-{}", std::process::id()));
-        std::fs::create_dir(&folder).expect("a folder");
-        let (program, new) = (folder.join("app.exe"), folder.join("new.exe"));
-        let shell = std::env::var_os("ComSpec").expect("Windows names its shell");
-        std::fs::copy(shell, &program).expect("a program");
-        let start = || {
-            let mut command = Command::new(&program);
-            command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("the program starts")
-        };
-        let olds = || set_aside(&program).filter(|file| file.exists()).count();
-        // The second update finds the first old build still running.
-        let mut running = Vec::new();
-        for count in 1..=2 {
-            running.push(start());
-            assert!(std::fs::remove_file(&program).is_err(), "a running program cannot be deleted");
-            std::fs::copy(&program, &new).expect("a new build");
-            replace(&program, &new, || Ok(())).expect("replaced");
-            assert!(program.exists() && !new.exists());
-            assert_eq!(olds(), count);
-            let prog_attrs = win_attrs::get(&program).expect("program attributes");
-            assert_eq!(
-                prog_attrs & (win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY),
-                0,
-                "replaced executable must stay visible"
-            );
-            for aside in set_aside(&program).filter(|file| file.exists()) {
-                let attrs = win_attrs::get(&aside).expect("aside attributes");
-                assert_ne!(attrs & win_attrs::FILE_ATTRIBUTE_HIDDEN, 0, "aside must be hidden");
-                assert_ne!(attrs & win_attrs::FILE_ATTRIBUTE_TEMPORARY, 0, "aside must be temporary");
-            }
-        }
-        assert!(running.iter_mut().all(|child| child.try_wait().expect("a status").is_none()));
-        // Without a new build the old one comes back.
-        assert!(swap(&program, &new).is_err());
-        assert!(program.exists());
-        let restored_attrs = win_attrs::get(&program).expect("restored program attributes");
-        assert_eq!(
-            restored_attrs & (win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY),
-            0,
-            "rolled-back executable must stay visible"
-        );
-        for mut child in running {
-            drop(child.stdin.take());
-            child.wait().expect("it ends");
-        }
-        std::fs::copy(&program, &new).expect("a new build");
-        replace(&program, &new, || Ok(())).expect("replaced");
-        assert_eq!(olds(), 2, "the names are used again");
-        cleanup_old(&program);
-        assert_eq!(olds(), 0, "cleanup removes old executables once exited");
-        std::fs::remove_dir_all(&folder).expect("nothing is in use");
-    }
-}
+mod windows_tests;
 
 #[cfg(all(test, unix))]
 pub(crate) mod tests {

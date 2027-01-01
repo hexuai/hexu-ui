@@ -150,7 +150,7 @@ impl Versions {
         Some(Self { dir, program })
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, any(unix, windows)))]
     pub fn for_test(dir: PathBuf, program: PathBuf) -> Self {
         Self { dir, program }
     }
@@ -224,11 +224,15 @@ impl Versions {
         kept.path.is_dir() == self.program.is_dir() && kept.path.extension() == self.program.extension()
     }
 
+    fn is_kept(&self, version: &str) -> bool {
+        self.kept().iter().any(|kept| kept.version == folder(version) && self.fits(kept))
+    }
+
     /// Keeps `source` as `version`, now the latest one.
     fn keep(&self, version: &str, source: &Path) -> io::Result<()> {
         let _lock = self.lock()?;
         let dest = self.dir.join(folder(version));
-        if self.kept().iter().any(|kept| kept.version == folder(version) && self.fits(kept)) {
+        if self.is_kept(version) {
             return Ok(());
         }
         let stage = self.dir.join(".new");
@@ -263,7 +267,12 @@ impl Versions {
 
     /// Call it right before the release `tag` takes the place of the running version `own`.
     pub fn expect(&self, tag: &str, own: &str) -> io::Result<()> {
-        self.keep(own, &running_program(&self.program)?)?;
+        // After an earlier update without a restart, only the kept copy is left of the running version.
+        if let Err(err) = running_program(&self.program).and_then(|source| self.keep(own, &source))
+            && !self.is_kept(own)
+        {
+            return Err(err);
+        }
         self.write(PENDING, &Pending { tag: tag.into(), previous: folder(own), pid: None })
     }
 
@@ -460,7 +469,9 @@ pub fn begin() {
             #[cfg(unix)]
             let err = std::os::unix::process::CommandExt::exec(&mut command);
             #[cfg(windows)]
-            let err = match command.env(crate::update::PREVIOUS_ENV, std::process::id().to_string()).spawn() {
+            command.env(crate::update::PREVIOUS_ENV, std::process::id().to_string());
+            #[cfg(windows)]
+            let err = match crate::update::spawn(&mut command, Instant::now() + crate::update::SCAN_TIMEOUT) {
                 Ok(_) => std::process::exit(0),
                 Err(err) => err,
             };
@@ -493,7 +504,7 @@ pub fn run_guard(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
     let versions = Versions { dir: next()?.into(), program: next()?.into() };
     let args: Vec<OsString> = args.collect();
     if versions.watch(pid, GUARD_TIME)? {
-        again(&versions.program, &args).stdin(Stdio::null()).spawn()?;
+        crate::update::spawn(again(&versions.program, &args).stdin(Stdio::null()), Instant::now() + crate::update::SCAN_TIMEOUT)?;
     }
     Ok(())
 }
@@ -775,6 +786,17 @@ mod tests {
         hexu_ui.versions.go_back("a test").expect_err("no way back");
         assert_eq!(hexu_ui.on_disk(), "hexu-ui-v1.1.0");
         assert!(hexu_ui.versions.skipped().is_none());
+    }
+
+    #[test]
+    fn a_second_update_without_a_restart_needs_the_kept_copy_only() {
+        let app = Installed::new("twice");
+        app.keep("v1", WORKS);
+        // The program was replaced, and no file of the running version is left at its path.
+        assert!(app.versions.program.metadata().is_err());
+        app.versions.expect("v3", "v1").expect("v1 is kept");
+        assert_eq!(app.versions.pending().map(|pending| pending.previous).as_deref(), Some("v1"));
+        assert!(app.versions.expect("v3", "v2").is_err(), "v2 is neither kept nor there");
     }
 
     #[test]

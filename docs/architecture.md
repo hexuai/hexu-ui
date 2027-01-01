@@ -37,6 +37,17 @@ Future backends can use the same UI and gateway endpoint by implementing the ser
 
 [`skills/`](../skills/) contains the self-contained UI skills. Desktop packages publish under `hexu-ui-v*` on the [UI release track](https://github.com/hexuai/hexu-ui/releases), independently of the CLI and the server's `hexu-server-v1.0.0` release.
 
+## Updates on Windows
+
+| Installed by | Location | Updated by |
+| --- | --- | --- |
+| Nothing (the downloaded program) | Anywhere | `src/releases.rs` |
+| The Windows installer or `hexu install` | `%USERPROFILE%\.local\opt\hexu\<release>\hexu-ui.exe` | `hexu.exe update --only hexu-ui`, which the app starts |
+
+Windows neither overwrites nor deletes a running program. `swap` in `src/releases.rs` gives it a second, hidden name (`.hexu-ui.exe.0.old`) and then renames the new program over the first, so the path always names a complete program. The app then restarts through `src/update.rs`, and the new process waits for the old one to end. It deletes the old programs, including those of `hexu`, soon after its start. If the new program ends before it shows a window, `src/known_good.rs` brings the earlier version back.
+
+`src/releases/windows_tests.rs` covers this. CI builds the tests on Linux and runs them on Windows.
+
 ## Compile-time assets (`build.rs`)
 
 - Compresses JetBrains Mono NL fonts, model pricing data, Win2k SVG icons, Rice-encoded PCM audio, and the Manager plugin snapshot (`bundled-plugins/manager/`, overridable via `HEXU_PLUGINS_DIR`) into `OUT_DIR`.

@@ -113,6 +113,23 @@ jobs:
           else
             cargo test --locked --features wasm-plugins --config 'profile.dev.package."*".opt-level=2' --no-run
           fi
+      - name: Find the Windows tests
+        if: matrix.name == 'windows'
+        shell: bash
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          # Everything is built, so this only names the program of the library tests.
+          tests=$(${{ matrix.cargo }} test --locked --features wasm-plugins --no-run --lib --target '${{ matrix.target }}' \
+            --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable')
+          mkdir -p "$RUNNER_TEMP/windows-tests"
+          cp "$tests" "$RUNNER_TEMP/windows-tests/hexu-ui-tests.exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.name == 'windows'
+        with:
+          name: windows-tests
+          path: ${{ runner.temp }}/windows-tests
+          retention-days: 1
+          if-no-files-found: error
       - name: Check out the portable counter
         if: matrix.name == 'linux'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -176,6 +193,22 @@ jobs:
         with:
           path: target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  windows-update:
+    name: Test updates on Windows
+    needs: check
+    if: ${{ !cancelled() }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-tests
+      - name: Replace, recover and restart running programs
+        shell: bash
+        run: |
+          ./hexu-ui-tests.exe --list | grep -c '^releases::windows_tests::.*: test$'
+          ./hexu-ui-tests.exe releases::windows_tests:: --nocapture
 
   mobile:
     name: Mobile crate tests
