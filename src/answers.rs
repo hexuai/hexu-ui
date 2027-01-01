@@ -71,6 +71,15 @@ pub struct PresenceReport {
     no_alerts: bool,
 }
 
+/// What the desktop notification of an agent says.
+pub struct AgentAlert {
+    reason: AttentionReason,
+    title: String,
+    body: String,
+    /// The permission requests that were pending.
+    requests: Vec<String>,
+}
+
 impl PresenceReport {
     pub(crate) fn window_focused(&self) -> bool {
         self.sent.as_ref().is_none_or(|(sent, _)| sent.focused)
@@ -897,7 +906,15 @@ impl AppState {
         });
     }
 
+    /// Whether the user has the window in front of them.
+    fn looks_here(&self) -> bool {
+        !self.manager.window_hidden && self.presence.sent.as_ref().is_some_and(|(sent, _)| sent.focused)
+    }
+
     pub(crate) fn desktop_alert(&self, mut alert: Alert) {
+        if self.looks_here() && alert.id != alerts::TEST_ID {
+            alert.sound = false;
+        }
         if self.config.alerts.hide_previews {
             alert.title = "hexu".into();
             alert.body = "Open the app to see details.".into();
@@ -923,7 +940,8 @@ impl AppState {
         if reason != AttentionReason::Permission && self.spydr.owns(&agent_id) {
             return;
         }
-        let wanted = self.wants_agent_alert(reason);
+        let wanted = self.wants_agent_alert(reason)
+            && !(reason == AttentionReason::Finished && self.looks_here());
 
         let Some(entry) = self.agents.get(&agent_id).filter(|_| wanted && alerts::SUPPORTED) else {
             return;
@@ -939,14 +957,38 @@ impl AppState {
             AttentionReason::Permission => (format!("{name} needs you"), "It waits for your answer."),
         };
         let body = if body.trim().is_empty() { fallback.to_owned() } else { body };
-        self.alerted.insert(agent_id.clone());
+        let requests: Vec<String> =
+            entry.snapshot.pending_permissions.iter().flatten().map(|request| request.id.clone()).collect();
+        // The daemon may ask again for what the desktop already shows.
+        if let Some(Some(last)) = self.alerted.get_mut(&agent_id)
+            && last.reason == reason
+            && last.title == title
+            && last.body == body
+            && (last.requests.is_empty() || requests.iter().all(|id| last.requests.contains(id)))
+        {
+            // It may also ask before it reports the request.
+            if last.requests.is_empty() {
+                last.requests = requests;
+            }
+            return;
+        }
+        let shown = AgentAlert { reason, title: title.clone(), body: body.clone(), requests };
+        self.alerted.insert(agent_id.clone(), Some(shown));
         self.desktop_alert(Alert {
             id: agent_id.clone(),
             target: AlertTarget::Agent(agent_id),
             title,
             body,
             sound: self.config.alerts.sound,
+            escalated: reason == AttentionReason::Permission,
         });
+    }
+
+    /// The agent went on, so its next alert is news even if it says the same.
+    pub(crate) fn expect_new_alert(&mut self, agent_id: &str) {
+        if let Some(last) = self.alerted.get_mut(agent_id) {
+            *last = None;
+        }
     }
 
     /// Passes on what a plugin tells the user: on the desktop while they look at another window.
@@ -962,30 +1004,30 @@ impl AppState {
 
     /// Tells the user something on the desktop, or in the window if they look at it.
     pub(crate) fn plugin_alert(&mut self, id: String, target: AlertTarget, title: String, body: String, should_notify: bool) {
-        let looks_here = self.presence.sent.as_ref().is_some_and(|(sent, _)| sent.focused);
-        if looks_here || !should_notify || !self.config.alerts.plugins
+        if self.looks_here() || !should_notify || !self.config.alerts.plugins
             || !alerts::SUPPORTED || self.config.alert_mode() != AlertMode::Standard
         {
             self.show_toast(Toast::note(title).detail(body));
             return;
         }
-        self.desktop_alert(Alert { id, target, title, body, sound: self.config.alerts.sound });
+        self.desktop_alert(Alert { id, target, title, body, sound: self.config.alerts.sound, escalated: false });
     }
 
     /// Shows a notification as the settings are now.
     pub fn test_alert(&self) {
         self.desktop_alert(Alert {
-            id: "test".to_owned(),
+            id: alerts::TEST_ID.to_owned(),
             target: AlertTarget::Window,
             title: "Notifications work".to_owned(),
             body: "Agents that need you show up like this.".to_owned(),
             sound: self.config.alerts.sound,
+            escalated: false,
         });
     }
 
     /// Takes the notification of an agent away once the user has seen what it was about.
     pub(crate) fn dismiss_alert(&mut self, agent_id: &str) {
-        if self.alerted.remove(agent_id) {
+        if self.alerted.remove(agent_id).is_some() {
             self.send_cmd(UiCommand::DismissAlert { agent_id: agent_id.to_owned() });
         }
     }
@@ -1098,13 +1140,14 @@ impl AppState {
         };
         let alert_id = format!("terminal:{terminal_id}");
         if alerts::SUPPORTED {
-            self.alerted.insert(alert_id.clone());
+            self.alerted.insert(alert_id.clone(), None);
             self.desktop_alert(Alert {
                 id: alert_id,
                 target: AlertTarget::Terminal(terminal_id.to_owned()),
                 title,
                 body,
                 sound: self.config.alerts.sound && !cfg!(test),
+                escalated: false,
             });
         } else {
             self.show_toast(Toast::note(title).detail(body));
@@ -1485,6 +1528,71 @@ mod tests {
         }
         state.drain_daemon_events(&ctx);
         assert_eq!(alerts(&mut sent).len(), 1);
+    }
+
+    #[test]
+    fn a_focused_window_gets_no_finished_alert_and_no_sound() {
+        let (mut state, mut sent, _events) = state();
+        state.config.alerts.sound = true;
+        state.report_presence(true, false);
+        state.alert("a1".into(), AttentionReason::Finished, String::new());
+        assert!(alerts(&mut sent).is_empty());
+        state.alert("a1".into(), AttentionReason::Permission, String::new());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert!(!alert.sound);
+        state.test_alert();
+        let [alert] = alerts(&mut sent).try_into().expect("the test alert");
+        assert!(alert.sound);
+
+        state.report_presence(false, false);
+        state.alert("a1".into(), AttentionReason::Finished, String::new());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert!(alert.sound && !alert.escalated);
+
+        // The last report says focused, but the window is hidden by now.
+        state.report_presence(true, false);
+        state.manager.window_hidden = true;
+        state.alert("a1".into(), AttentionReason::Finished, "Hidden".into());
+        let [alert] = alerts(&mut sent).try_into().expect("one alert");
+        assert!(alert.sound);
+    }
+
+    #[test]
+    fn a_repeated_attention_event_alerts_once() {
+        use serde_json::json;
+        let (mut state, mut sent, events) = state();
+        let ctx = egui::Context::default();
+        let attention = |reason, body: &str| DaemonEvent::AttentionRequired {
+            agent_id: "a1".into(),
+            reason,
+            body: body.into(),
+        };
+        let prompt = || attention(AttentionReason::Permission, "");
+        let finished = || attention(AttentionReason::Finished, "Done");
+        let request = |id: &str| DaemonEvent::PermissionRequested {
+            agent_id: "a1".into(),
+            request: serde_json::from_value(json!({"id": id, "kind": "tool", "name": "Bash"})).unwrap(),
+        };
+        let status = |status: &str| {
+            let snap = AgentSnapshot { id: "a1".into(), status: status.into(), ..Default::default() };
+            DaemonEvent::AgentUpsert(snap, None)
+        };
+        let mut count = |batch: Vec<DaemonEvent>| {
+            for event in batch {
+                events.send(event).unwrap();
+            }
+            state.drain_daemon_events(&ctx);
+            alerts(&mut sent).len()
+        };
+        assert_eq!(count(vec![finished(), finished(), status("idle"), finished()]), 1);
+        assert_eq!(count(vec![attention(AttentionReason::Finished, "Other")]), 1);
+        // The next turn ends with the same words.
+        assert_eq!(count(vec![status("running"), status("idle"), attention(AttentionReason::Finished, "Other")]), 1);
+
+        assert_eq!(count(vec![prompt(), request("r1"), prompt(), prompt()]), 1);
+        assert_eq!(count(vec![request("r2"), prompt(), prompt()]), 1);
+        let resolved = DaemonEvent::PermissionResolved { agent_id: "a1".into(), request_id: "r2".into() };
+        assert_eq!(count(vec![resolved, prompt(), prompt()]), 1);
     }
 
     #[test]

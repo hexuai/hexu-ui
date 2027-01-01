@@ -295,13 +295,14 @@ impl AppState {
             };
             if self.wants_agent_alert(reason) && alerts::SUPPORTED {
                 self.manager.notices.desktop = Some(target);
-                self.alerted.insert(agent.to_owned());
+                self.alerted.insert(agent.to_owned(), None);
                 self.desktop_alert(Alert {
                     id: agent.to_owned(),
                     target: AlertTarget::ManagerNotice(agent.to_owned()),
                     title: crate::ui::plain_markdown_text(&toast.title),
                     body: crate::ui::plain_markdown_text(&toast.detail),
                     sound: self.config.alerts.sound,
+                    escalated: reason == AttentionReason::Permission,
                 });
             }
         }

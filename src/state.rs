@@ -555,8 +555,8 @@ pub struct AppState {
     /// Closed tabs whose running agent was cancelled on close; cleared once the agent stops so
     /// in-flight running updates do not immediately reopen the tab.
     pub(crate) cancelling_closed_tabs: HashSet<String>,
-    /// Agents with a desktop notification.
-    pub alerted: HashSet<String>,
+    /// Agents and terminals with a desktop notification. `None`: the next one is news whatever it says.
+    pub alerted: HashMap<String, Option<crate::answers::AgentAlert>>,
     pub presence: crate::answers::PresenceReport,
     /// Slash commands of compiled plugins that were sent, for their next run.
     plugin_events: Vec<(String, crate::plugin_aot::PluginUiEvent)>,
@@ -965,7 +965,7 @@ impl AppState {
             activity_inspector: Default::default(),
             closing_tabs: HashMap::new(),
             cancelling_closed_tabs: HashSet::new(),
-            alerted: HashSet::new(),
+            alerted: HashMap::new(),
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
             toast_undo: None,

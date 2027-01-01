@@ -754,7 +754,7 @@ impl AppState {
             self.ensure_agent_controls_loaded(&id);
         }
         if old_waiting != new_waiting || old_was_running != new_is_running {
-            self.maybe_refresh_schedules_for_agent(
+            self.agent_activity_changed(
                 &id,
                 old_waiting != new_waiting,
                 old_was_running != new_is_running,
