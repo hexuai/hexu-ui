@@ -1,12 +1,13 @@
 use super::*;
 use crate::plugin_aot::{AotPluginCommand, AotPluginOutput, PluginEffect};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 // Full settings snapshots and multiline edits execute on the background
 // plugin thread. Keep the smaller preview budget for screen-only clients.
 const SETTINGS_FUEL: u64 = 12_000_000;
 
-/// Desktop only. Never pass the native client's workspace, agent list, other
+/// Never pass the client's workspace, agent list, other
 /// plugins' settings or draft to an untrusted module.
 pub(crate) struct Client {
     guest: Guest,
@@ -35,9 +36,14 @@ struct Screen {
 }
 
 impl Client {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn load(id: &str, path: &Path) -> Result<Self, String> {
+        Self::from_bytes(id, &read_module(path)?)
+    }
+
+    pub(crate) fn from_bytes(id: &str, bytes: &[u8]) -> Result<Self, String> {
         Ok(Self {
-            guest: Guest::load(&read_module(path)?)?,
+            guest: Guest::load(bytes)?,
             aliases: crate::plugins::canonical_plugin_id(id) == "alias",
             pending: None,
         })
@@ -182,7 +188,7 @@ impl Client {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::plugin_wasm::tests::measure;

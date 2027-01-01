@@ -113,5 +113,14 @@ jobs:
           node "$RUNNER_TEMP/hexu-browser/node_modules/playwright/cli.js" install --with-deps --no-shell chromium
           echo "HEXU_RELAY_MODULE=$RUNNER_TEMP/hexu-browser/node_modules/@getpaseo/relay/dist/e2ee.js" >> "$GITHUB_ENV"
           echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/hexu-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+      - name: Check out the Alias guest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/paseo-alias
+          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          persist-credentials: false
+          path: .scratch/browser-alias
       - name: Boot and render the browser app
+        env:
+          HEXU_ALIAS_PLUGIN: ${{ github.workspace }}/.scratch/browser-alias
         run: xvfb-run -a bun web/smoke.ts

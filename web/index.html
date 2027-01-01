@@ -108,7 +108,14 @@
       try {
         const { default: init, start_hexu_ui_web } = await import("./hexu_ui_web.js");
         await init();
-        const backend = await start_hexu_ui_web("hexu_ui_canvas");
+        const inventory = await fetch("./wasm-plugins.json");
+        if (!inventory.ok) throw new Error("Could not read the browser plugin inventory.");
+        const plugins = await Promise.all((await inventory.json()).map(async ([id, file]) => {
+          const response = await fetch(new URL(file, document.baseURI), { mode: "same-origin" });
+          if (!response.ok) throw new Error(`Could not load plugin ${id}.`);
+          return [id, new Uint8Array(await response.arrayBuffer())];
+        }));
+        const backend = await start_hexu_ui_web("hexu_ui_canvas", plugins);
         document.getElementById("hexu_ui_canvas").dataset.renderer = backend;
         boot.hidden = true;
         console.info("[hexu-ui-web] started with graphics backend:", backend);

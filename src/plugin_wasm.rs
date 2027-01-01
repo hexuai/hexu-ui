@@ -1,10 +1,8 @@
-//! Import-free v1 screen preview and compiled desktop plugin client.
+//! Import-free v1 screen preview and compiled plugin client.
 //! ABI v1 uses a guest-owned 16 KiB input area and a packed output pointer/length.
 
 use crate::plugin_aot::{PluginUiEvent, PluginUiNode, render_plugin_ui_tree};
-#[cfg(not(target_arch = "wasm32"))]
 mod client;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use client::Client;
 use crate::theme::{Palette, ThemeKind};
 use serde::Deserialize;

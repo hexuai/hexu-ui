@@ -18,7 +18,14 @@ const PER_FILE_DIFF_MAX_BYTES: usize = 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const MAX_LOCAL_UNTRACKED_FILES: usize = 2_000;
 
+/// A browser cannot open daemon files, even when it connects over loopback.
+#[cfg(target_arch = "wasm32")]
+pub fn is_local_daemon(_daemon_url: &str) -> bool {
+    false
+}
+
 /// Returns whether `daemon_url` points to a local daemon on this host.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_local_daemon(daemon_url: &str) -> bool {
     let trimmed = daemon_url.trim();
     if trimmed.is_empty() {

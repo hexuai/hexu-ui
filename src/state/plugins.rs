@@ -823,16 +823,19 @@ impl AppState {
             return;
         }
         self.sync_compiled_plugin_uis();
-        let enabled: Vec<(String, std::path::PathBuf)> = self
-            .plugins
-            .iter()
-            .filter(|p| p.enabled && !p.path.is_empty() && self.lists_compiled(&p.id))
-            .map(|p| (p.id.clone(), std::path::PathBuf::from(&p.path)))
-            .collect();
-        for (id, dir) in enabled {
-            if self.aot_plugins.needs_load(&id) {
-                self.compile_changed(&id);
-                let _ = self.aot_plugins.start_load(id, dir, ctx.clone(), true);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let enabled: Vec<(String, std::path::PathBuf)> = self
+                .plugins
+                .iter()
+                .filter(|p| p.enabled && !p.path.is_empty() && self.lists_compiled(&p.id))
+                .map(|p| (p.id.clone(), std::path::PathBuf::from(&p.path)))
+                .collect();
+            for (id, dir) in enabled {
+                if self.aot_plugins.needs_load(&id) {
+                    self.compile_changed(&id);
+                    let _ = self.aot_plugins.start_load(id, dir, ctx.clone(), true);
+                }
             }
         }
         let sortie_visible = self.sortie_explorer_workspace().is_some();

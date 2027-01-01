@@ -48,6 +48,22 @@ Configure your reverse proxy to serve `builds/hexu-ui-web/` (`index.html`, `hexu
 
 If the static file handler omits the `application/wasm` MIME type, the generated JavaScript loader falls back to `ArrayBuffer` instantiation.
 
+## Wasm plugins
+
+Copy the client component of a locally available ABI 1 plugin into the browser
+bundle by passing its directory. The matching server plugin must be enabled
+on the connected daemon.
+
+```sh
+bun web/build.ts --serve --daemon http://127.0.0.1:6767 --wasm-plugin ../alias
+```
+
+For Alias, try `/alias add webcheck Hello from the browser` in a workspace,
+then run `/webcheck` in an agent conversation. The browser uses the packaged
+client Wasm while the daemon reads and saves the alias settings. Use
+`--wasm-plugin` again to make another local client component available.
+The browser does not compile clients from daemon file paths.
+
 ## Verification
 
 Run host unit tests for the browser module (`url_util`, demo backend):

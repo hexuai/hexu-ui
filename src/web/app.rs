@@ -21,22 +21,61 @@ enum WebBackend {
     Live(LiveWsBackend),
 }
 
+#[derive(Clone, Default)]
+pub(super) struct WebPlugins(std::rc::Rc<std::collections::BTreeMap<String, Vec<u8>>>);
+
+impl WebPlugins {
+    pub(super) fn from_assets(assets: js_sys::Array) -> Result<Self, wasm_bindgen::JsValue> {
+        use wasm_bindgen::{JsCast, JsValue};
+        let mut plugins = std::collections::BTreeMap::new();
+        for entry in assets.iter() {
+            let entry: js_sys::Array = entry.dyn_into()?;
+            let id = entry.get(0).as_string().ok_or_else(|| JsValue::from_str("Missing plugin ID"))?;
+            let bytes: js_sys::Uint8Array = entry.get(1).dyn_into()?;
+            if bytes.length() > 512 * 1024 {
+                return Err(JsValue::from_str("Plugin exceeds 512 KiB"));
+            }
+            plugins.insert(crate::plugins::canonical_plugin_id(&id).to_owned(), bytes.to_vec());
+        }
+        Ok(Self(std::rc::Rc::new(plugins)))
+    }
+
+    fn sync(&self, state: &mut AppState, ctx: &egui::Context) {
+        #[cfg(feature = "wasm-plugins")]
+        for plugin in &state.plugins {
+            if !plugin.is_running(&plugin.id) || !state.lists_compiled(&plugin.id)
+                || !state.aot_plugins.needs_load(&plugin.id)
+            {
+                continue;
+            }
+            if let Some(bytes) = self.0.get(crate::plugins::canonical_plugin_id(&plugin.id)) {
+                state.aot_plugins.load_browser_wasm(&plugin.id, bytes);
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(not(feature = "wasm-plugins"))]
+        let _ = (state, ctx);
+    }
+}
+
 pub struct HexuUiWebApp {
     state: AppState,
     ctx: egui::Context,
     cmd_rx: Receiver<UiCommand>,
     event_tx: Sender<DaemonEvent>,
     backend: WebBackend,
+    plugins: WebPlugins,
     booted: bool,
 }
 
 impl HexuUiWebApp {
-    pub fn new(
+    pub(super) fn new(
         cc: &eframe::CreationContext<'_>,
         graphics: GraphicsBackend,
         initial_url: String,
         demo: bool,
         theme_kind: ThemeKind,
+        plugins: WebPlugins,
     ) -> Self {
         media::install_fast_image_loaders(&cc.egui_ctx);
         fastframe_icons::install::<Icon>(&cc.egui_ctx);
@@ -64,7 +103,10 @@ impl HexuUiWebApp {
         config.titlebar_style = TitlebarStyle::System;
         config.show_cpu_use = false;
         config.show_fps_hud = false;
-        config.experimental_aot_plugins = false;
+        config.experimental_aot_plugins = cfg!(feature = "wasm-plugins") && !plugins.0.is_empty();
+        for id in plugins.0.keys() {
+            config.set_plugin_ui_mode(id, crate::config::PluginUiMode::Plugin);
+        }
 
         let mut state = AppState::new(
             initial_url.clone(),
@@ -107,6 +149,7 @@ impl HexuUiWebApp {
             cmd_rx,
             event_tx,
             backend,
+            plugins,
             booted: false,
         }
     }
@@ -156,6 +199,7 @@ impl eframe::App for HexuUiWebApp {
                 .begin_frame(now, || None, previous, None);
         }
         ui::render_app(ui, &mut self.state);
+        self.plugins.sync(&mut self.state, &self.ctx);
         self.pump_backend();
     }
 }

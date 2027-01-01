@@ -58,7 +58,7 @@ impl GraphicsBackend {
 #[cfg(target_arch = "wasm32")]
 mod boot {
     use super::GraphicsBackend;
-    use super::app::HexuUiWebApp;
+    use super::app::{HexuUiWebApp, WebPlugins};
     use super::url_util::{
         RendererPreference, is_pairing_input, resolve_initial_theme, resolve_initial_ws_url,
         resolve_renderer_preference, wants_demo,
@@ -160,6 +160,7 @@ mod boot {
         initial_url: String,
         demo: bool,
         theme: ThemeKind,
+        plugins: WebPlugins,
     ) -> Result<String, JsValue> {
         let runner = eframe::WebRunner::new();
         let result = runner
@@ -173,7 +174,7 @@ mod boot {
                         .map(|rs| rs.adapter.get_info().name)
                         .filter(|name| !name.trim().is_empty());
                     let backend = GraphicsBackend::WebGpu { adapter };
-                    Ok(Box::new(HexuUiWebApp::new(cc, backend, initial_url, demo, theme)))
+                    Ok(Box::new(HexuUiWebApp::new(cc, backend, initial_url, demo, theme, plugins)))
                 }),
             )
             .await;
@@ -195,6 +196,7 @@ mod boot {
         demo: bool,
         theme: ThemeKind,
         fallback_reason: Option<String>,
+        plugins: WebPlugins,
     ) -> Result<String, JsValue> {
         let gl_renderer = configure_fast_webgl2(&canvas)?;
         let runner = eframe::WebRunner::new();
@@ -209,7 +211,7 @@ mod boot {
                 canvas,
                 make_webgl2_options(),
                 Box::new(move |cc| {
-                    Ok(Box::new(HexuUiWebApp::new(cc, backend, initial_url, demo, theme)))
+                    Ok(Box::new(HexuUiWebApp::new(cc, backend, initial_url, demo, theme, plugins)))
                 }),
             )
             .await;
@@ -228,7 +230,7 @@ mod boot {
     /// Defaults to fast opaque WebGL2 (`glow`), falling back to WebGPU if WebGL2 is unavailable.
     /// Respects `?renderer=webgpu|webgl2`, `?demo`, `?url=ws(s)://...`, and `?theme=<name>`.
     #[wasm_bindgen]
-    pub async fn start_hexu_ui_web(canvas_id: &str) -> Result<String, JsValue> {
+    pub async fn start_hexu_ui_web(canvas_id: &str, plugin_assets: js_sys::Array) -> Result<String, JsValue> {
         eframe::WebLogger::init(log::LevelFilter::Warn).ok();
 
         let window = web_sys::window().ok_or_else(|| JsValue::from_str("No browser Window"))?;
@@ -265,10 +267,11 @@ mod boot {
         let initial_theme = resolve_initial_theme(&search);
         let has_webgpu = browser_has_webgpu(&window);
 
+        let plugins = WebPlugins::from_assets(plugin_assets)?;
         let canvas = get_canvas(&document, canvas_id)?;
         if preference == RendererPreference::WebGpu {
             let reason = if has_webgpu {
-                match start_webgpu(canvas, initial_url.clone(), demo, initial_theme).await {
+                match start_webgpu(canvas, initial_url.clone(), demo, initial_theme, plugins.clone()).await {
                     Ok(label) => return Ok(label),
                     Err(err) => js_value_to_string(&err),
                 }
@@ -282,11 +285,12 @@ mod boot {
                 demo,
                 initial_theme,
                 Some(reason),
+                plugins,
             )
             .await;
         }
 
-        match start_webgl2(canvas, initial_url.clone(), demo, initial_theme, None).await {
+        match start_webgl2(canvas, initial_url.clone(), demo, initial_theme, None, plugins.clone()).await {
             Ok(label) => Ok(label),
             Err(gl_err) if has_webgpu => {
                 log::warn!(
@@ -294,7 +298,7 @@ mod boot {
                     js_value_to_string(&gl_err)
                 );
                 let fresh = recreate_canvas(&document, canvas_id)?;
-                start_webgpu(fresh, initial_url, demo, initial_theme).await
+                start_webgpu(fresh, initial_url, demo, initial_theme, plugins).await
             }
             Err(gl_err) => Err(gl_err),
         }

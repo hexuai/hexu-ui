@@ -10,7 +10,7 @@ use crate::protocol::{
     build_clear_attention, build_create_agent, build_delete_agent, build_fetch_agents, build_fetch_timeline, build_fetch_workspaces,
     build_file_explorer_list, build_get_daemon_config, build_get_providers_snapshot,
     build_set_daemon_config,
-    build_file_explorer_read, build_permission_response, build_send_message,
+    build_file_explorer_read, build_permission_response, build_plugin_list, build_plugin_rpc_invoke, build_send_message,
     build_set_mode_for_provider, build_set_model_for_provider, build_set_thinking_for_provider,
     build_set_workspace_pin, build_subscribe_timeline, build_workspace_create,
 };
@@ -243,6 +243,7 @@ mod ws_impl {
 }
 
 enum PendingReq {
+    Plugin { plugin_id: String, method: String, call: Option<u64> },
     FetchTimeline(String),
     ListFiles { cwd: String, path: String },
     ReadFile { request_id: String, cwd: String, path: String },
@@ -548,6 +549,13 @@ impl LiveWsBackend {
                     }
                 }));
             }
+            UiCommand::PluginList => self.request_plugins(),
+            UiCommand::PluginRpc { plugin_id, method, input } => {
+                self.plugin_rpc(plugin_id, method, &input, None);
+            }
+            UiCommand::PluginCall { plugin_id, method, input, call } => {
+                self.plugin_rpc(plugin_id, method, &input, Some(call));
+            }
             UiCommand::SetDaemonConfig(patch) => {
                 let request = self.next_req_id("set-config");
                 self.send_raw(&build_set_daemon_config(&request, &patch));
@@ -594,6 +602,18 @@ impl LiveWsBackend {
         self.send_json(&msg);
     }
 
+    fn request_plugins(&mut self) {
+        let request = self.next_req_id("plugins");
+        self.send_raw(&build_plugin_list(&request));
+    }
+
+    fn plugin_rpc(&mut self, plugin_id: String, method: String, input: &Value, call: Option<u64>) {
+        let request = self.next_req_id("plugin-rpc");
+        let frame = build_plugin_rpc_invoke(&request, &plugin_id, &method, input.clone());
+        self.pending.insert(request, PendingReq::Plugin { plugin_id, method, call });
+        self.send_raw(&frame);
+    }
+
     fn request_snapshots(&mut self) {
         let agents = build_fetch_agents(&self.next_req_id("agents"));
         let workspaces = build_fetch_workspaces(&self.next_req_id("workspaces"));
@@ -601,6 +621,7 @@ impl LiveWsBackend {
         for request in [agents, workspaces, providers] {
             self.send_raw(&request);
         }
+        self.request_plugins();
     }
 
     pub fn handle_inbound_json(&mut self, text: &str, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
@@ -623,6 +644,48 @@ impl LiveWsBackend {
         }
         match kind {
             "ping" => self.send_json(&json!({ "type": "pong" })),
+            "status" if msg.get("status").and_then(Value::as_str) == Some("plugin_catalog_changed") => {
+                self.request_plugins();
+            }
+            "status" if msg.get("status").and_then(Value::as_str) == Some("plugin_settings_changed") => {
+                if let (Some(plugin_id), Some(settings_id)) =
+                    (msg.get("pluginId").and_then(Value::as_str), msg.get("settingsId").and_then(Value::as_str))
+                {
+                    let _ = tx.send(DaemonEvent::PluginSettingsChanged {
+                        plugin_id: plugin_id.to_owned(),
+                        settings_id: settings_id.to_owned(),
+                    });
+                }
+            }
+            "plugin.list.response" => {
+                if let Some(plugins) = msg.get("plugins").and_then(|value|
+                    serde_json::from_value::<Vec<crate::plugins::PluginListItem>>(value.clone()).ok())
+                {
+                    if let Some(alias) = plugins.iter().find(|plugin| plugin.is_running("alias")) {
+                        self.plugin_rpc(alias.id.clone(), "settings.aliases.read".into(), &json!({}), None);
+                    }
+                    let _ = tx.send(DaemonEvent::PluginsListed(plugins));
+                }
+            }
+            "plugin.rpc.invoke.response" => {
+                if let Some(id) = msg.get("requestId").and_then(Value::as_str)
+                    && let Some(PendingReq::Plugin { plugin_id, method, call }) = self.pending.remove(id)
+                {
+                    let error = msg.get("error").and_then(Value::as_str)
+                        .or_else(|| msg.pointer("/error/message").and_then(Value::as_str));
+                    let output = if let Some(reason) = error {
+                        Err(reason.to_owned())
+                    } else {
+                        Ok(msg.get("output").cloned().unwrap_or(Value::Null))
+                    };
+                    let event = match (call, output) {
+                        (Some(call), output) => DaemonEvent::PluginCallAnswered { plugin_id, method, call, output },
+                        (None, Ok(output)) => DaemonEvent::PluginRpcResponse { plugin_id, method, refresh_usage: false, output },
+                        (None, Err(reason)) => DaemonEvent::PluginRpcFailed { plugin_id, method, refresh_usage: false, reason },
+                    };
+                    let _ = tx.send(event);
+                }
+            }
             "hello.ok" | "status" => {
                 if (kind == "hello.ok" || msg.get("status").and_then(Value::as_str) == Some("server_info"))
                     && !self.connected

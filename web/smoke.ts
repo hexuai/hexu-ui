@@ -19,6 +19,11 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
   const requests = new Map<string, { reply: Reply; requestId: string }>();
   const protocolErrors: string[] = [];
   const keyPair = generateKeyPair();
+  const aliasPlugin = process.env.HEXU_ALIAS_PLUGIN;
+  let aliasEnabled = false;
+  let aliases: Record<string, string> = {};
+  let aliasRevision = "revision-1";
+  let expanded = false;
   const receive = (reply: Reply, frame: string | ArrayBuffer) => {
     try {
       assert.equal(typeof frame, "string");
@@ -36,6 +41,33 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       assert.equal(root.type, "session");
       const message = root.message;
       assert.ok(message.type);
+      const respond = (type: string, payload: object) => reply({
+        type: "session", message: { type, payload: { requestId: message.requestId, ...payload } },
+      });
+      if (message.type === "plugin.list.request") {
+        respond("plugin.list.response", {
+          plugins: aliasEnabled ? [{ id: "alias", name: "Alias", enabled: true, status: "running" }] : [],
+        });
+      }
+      if (aliasEnabled && message.type === "plugin.rpc.invoke.request" && message.pluginId === "alias") {
+        if (message.method === "settings.aliases.write") {
+          assert.equal(message.input.revision, aliasRevision);
+          assert.equal(message.input.values.aliases.webcheck, "A prompt from browser Wasm");
+          aliases = message.input.values.aliases;
+          aliasRevision = "revision-2";
+        } else {
+          assert.equal(message.method, "settings.aliases.read");
+        }
+        respond("plugin.rpc.invoke.response", {
+          output: { status: "ok", revision: aliasRevision, values: { aliases } },
+        });
+      }
+      if (aliasEnabled && message.type === "send_agent_message_request") {
+        assert.equal(message.agentId, agent.id);
+        assert.equal(message.text, "A prompt from browser Wasm");
+        expanded = true;
+        respond("send_agent_message_response", { accepted: true });
+      }
       if (["fetch_agents_request", "fetch_workspaces_request", "get_providers_snapshot_request"].includes(message.type)) {
         assert.ok(message.requestId);
         requests.set(message.type, { reply, requestId: message.requestId });
@@ -106,6 +138,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
   const child = Bun.spawn([
     process.execPath, buildScript, "--serve", "--skip-build", "--port", "0",
     "--daemon", `http://127.0.0.1:${daemon.port}`,
+    ...(aliasPlugin ? ["--wasm-plugin", aliasPlugin] : []),
   ], { stdout: "pipe", stderr: "inherit" });
   let browser;
   try {
@@ -133,9 +166,11 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       { name: "WebGPU adapter fallback", query: "?renderer=webgpu&demo", backend: "WebGL2", noAdapter: true },
       { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true },
       { name: "protected relay", query: "?url=" + encodeURIComponent(relay), backend: "WebGL2", live: true, relay: true },
-    ];
+      { name: "Alias Wasm", query: "?renderer=webgl2", backend: "WebGL2", live: true, alias: true },
+    ].filter((test) => !test.alias || aliasPlugin);
     for (const test of cases) {
       requests.clear();
+      aliasEnabled = Boolean(test.alias);
       const page = await browser.newPage({ viewport: { width: 1100, height: 750 }, deviceScaleFactor: 1 });
       const errors: string[] = [];
       await page.addInitScript(() => {
@@ -200,6 +235,18 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
               await waitFor(async () => (await pixels(page)).signature !== before, kind + " changes the sidebar");
             }
           }
+        }
+        if (test.alias) {
+          await page.waitForTimeout(1000);
+          await page.mouse.click(460, 644);
+          await page.keyboard.insertText("/alias add webcheck A prompt from browser Wasm");
+          await page.keyboard.press("Enter");
+          await waitFor(() => aliasRevision === "revision-2", "the Wasm guest writes the new alias");
+          await page.waitForTimeout(500);
+          await page.mouse.click(460, 644);
+          await page.keyboard.insertText("/webcheck");
+          await page.keyboard.press("Enter");
+          await waitFor(() => expanded, "the Wasm command sends the expanded prompt");
         }
         if (test.relay) {
           assert.equal(new URL(page.url()).searchParams.has("url"), false);

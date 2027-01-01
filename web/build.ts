@@ -7,7 +7,7 @@
  *   bun web/build.ts --serve [--port 4173] [--host 127.0.0.1] [--daemon http://127.0.0.1:6767] [--skip-build]
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, copyFileSync, writeFileSync, lstatSync } from "node:fs";
 import path from "node:path";
 
 const WEB_DIR = path.resolve(import.meta.dir);
@@ -28,6 +28,7 @@ interface CliOptions {
   host: string;
   port: number;
   daemonUrl: string;
+  wasmPlugins: string[];
 }
 
 function parseArgs(argv: string[], root: string): CliOptions {
@@ -40,6 +41,7 @@ function parseArgs(argv: string[], root: string): CliOptions {
     host: "127.0.0.1",
     port: 4173,
     daemonUrl: "http://127.0.0.1:6767",
+    wasmPlugins: [],
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -57,6 +59,12 @@ function parseArgs(argv: string[], root: string): CliOptions {
       case "--serve":
         opts.serve = true;
         break;
+      case "--wasm-plugin": {
+        const dir = argv[++i];
+        if (!dir || dir.startsWith("--")) throw new Error("--wasm-plugin needs a plugin directory");
+        opts.wasmPlugins.push(path.resolve(dir));
+        break;
+      }
       case "--skip-build":
         opts.skipBuild = true;
         break;
@@ -88,6 +96,7 @@ function parseArgs(argv: string[], root: string): CliOptions {
             "  --debug          Build debug profile",
             "  --out <dir>      Output directory (default: builds/hexu-ui-web)",
             "  --no-opt         Skip wasm-opt even if installed",
+            "  --wasm-plugin <dir>  Load a local ABI 1 client plugin; repeat for more plugins",
             "  --serve          Serve output locally and proxy /ws to --daemon",
             "  --skip-build     Skip cargo/wasm-bindgen when using --serve",
             "  --host <host>    Bind address for --serve (default: 127.0.0.1)",
@@ -225,6 +234,32 @@ function buildBundle(opts: CliOptions, project: WebProject): void {
   console.log(`[hexu-ui-web]   hexu_ui_web_bg.wasm gzipped: ${formatBytes(gzippedBytes.byteLength)}`);
 }
 
+function bundlePlugins(opts: CliOptions): void {
+  const inventory = new Map<string, string>();
+  for (const dir of opts.wasmPlugins) {
+    const manifestFile = path.join(dir, "paseo-plugin.json");
+    if (!lstatSync(manifestFile).isFile() || statSync(manifestFile).size > 16 * 1024) {
+      throw new Error("Expected a regular plugin manifest of at most 16 KiB");
+    }
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+    const { id, wasm } = manifest;
+    if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(id)
+      || wasm?.abi !== 1 || typeof wasm.ui !== "string" || !/^[a-zA-Z0-9_-]+\.wasm$/.test(wasm.ui)) {
+      throw new Error("Expected a plugin ID and a local ABI 1 Wasm client filename");
+    }
+    if (inventory.has(id)) throw new Error(`Plugin ${id} was supplied twice`);
+    const file = path.join(dir, wasm.ui);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > 512 * 1024) {
+      throw new Error(`Plugin ${id} must be a regular Wasm file of at most 512 KiB`);
+    }
+    const asset = `plugin-${id}.wasm`;
+    copyFileSync(file, path.join(opts.outDir, asset));
+    inventory.set(id, asset);
+  }
+  writeFileSync(path.join(opts.outDir, "wasm-plugins.json"), JSON.stringify([...inventory]));
+}
+
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -354,6 +389,9 @@ export function runWeb(project: WebProject = UI_PROJECT): void {
   const options = parseArgs(process.argv.slice(2), project.root);
   if (!options.skipBuild) {
     buildBundle(options, project);
+  }
+  if (!options.skipBuild || options.wasmPlugins.length) {
+    bundlePlugins(options);
   }
   if (options.serve) {
     serveBundle(options);
