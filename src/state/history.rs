@@ -149,6 +149,12 @@ impl AppState {
     pub(super) fn request_cached_timeline(&mut self, agent_id: &str) {
         let url = self.daemon_url.clone();
         let limit = Self::timeline_fetch_limit(agent_id);
+        // A connected daemon fetches enough history to reach the saved reading position.
+        let limit = if matches!(self.connection, super::ConnectionState::Connected(_)) {
+            limit.min(crate::timeline_cache::MAX_CACHE_PREVIEW_ROWS)
+        } else {
+            limit
+        };
         if let Some(worker) = self.ensure_timeline_cache() {
             worker.request_urgent(url, agent_id.to_owned(), limit);
         }
