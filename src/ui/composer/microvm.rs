@@ -1,22 +1,22 @@
+//! The MicroVM control beside the model: a switch on the New workspace page, and in a chat the
+//! machine of its workspace.
+
+use super::Pill;
 use crate::icons::Icon;
-use crate::microvm::Settings;
 use crate::microvm::smol::{Action, Machine, Status};
 use crate::pane::Pane;
 use crate::state::{ActiveView, AppState, ConnectionState};
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::theme::{Palette, ui_row};
 use crate::toast::Toast;
-use crate::ui::widgets::{
-    MenuRow, SelectStyle, cached_no_wrap_galley, menu_caption, menu_row, menu_separator, select, submenu_row,
-};
-use egui::{Color32, Key, Modifiers, Popup, Response, Ui};
-use fastframe_fonts::Weight;
+use crate::ui::microvm::Blocked;
+use crate::ui::widgets::{MenuRow, menu_row, menu_separator, toggle_pill};
+use egui::{Popup, PopupCloseBehavior, RectAlign, Response, Ui};
 
-/// What the padding, icon and arrow take beside the label, with room for the icons of the selects after it.
-const ROOM_BESIDE_TEXT: f32 = 52.0 + 180.0;
+const LABEL: &str = "MicroVM";
 
-pub(super) fn update(ui: &Ui, state: &mut AppState, agent_id: &str) {
+/// Looks up the machine of a workspace on this computer.
+pub(super) fn update(ui: &Ui, state: &mut AppState, workspace_id: Option<&str>) {
     let local = state.is_local_host() && matches!(state.connection, ConnectionState::Connected(_));
-    let workspace_id = state.agents.get(agent_id).and_then(|agent| agent.snapshot.workspace_id.as_deref());
     let target = workspace_id.and_then(|id| {
         let folder = state.workspaces.get(id)?.directory();
         (local && !folder.is_empty()).then_some((state.daemon_url.as_str(), id, folder))
@@ -27,120 +27,175 @@ pub(super) fn update(ui: &Ui, state: &mut AppState, agent_id: &str) {
     }
 }
 
-/// Where the agent of the composer works and what state the machine of its workspace has.
-fn label(state: &AppState) -> Option<(&'static str, Icon)> {
-    let status = state.composer_microvm.current().map(|(_, machine)| &machine.status);
-    Some(match status {
-        Some(Status::Running) => ("VM running", Icon::ShieldCheck),
-        Some(Status::Suspended) => ("VM suspended", Icon::CirclePause),
-        Some(Status::Stopped) if state.config.microvm.enabled => ("VM stopped", Icon::Server),
-        _ if state.config.microvm.enabled => ("Host", Icon::Monitor),
-        _ => return None,
-    })
+fn pill(tooltip: String) -> Pill<'static> {
+    Pill { icon: Icon::Server, brand: None, text: LABEL.into(), tooltip, tint: None, gauge: None }
+}
+
+/// The control of a toolbar, lit when `on`.
+pub(super) struct Chip {
+    pub(super) on: bool,
+    clickable: bool,
+    tooltip: String,
+}
+
+impl Chip {
+    pub(in crate::ui) fn pill(&self) -> Pill<'static> {
+        pill(self.tooltip.clone())
+    }
+
+    pub(in crate::ui) fn show(&self, ui: &mut Ui, p: &Palette, pill: &Pill<'_>, width: f32) -> Response {
+        let text = if width > 0.0 { pill.text.as_ref() } else { "" };
+        toggle_pill(ui, p, pill.icon, text, width, self.on, self.clickable, &self.tooltip)
+    }
+}
+
+/// The switch of the New workspace page.
+pub(in crate::ui) struct Draft {
+    chip: Chip,
+    needs_setup: bool,
+}
+
+impl Draft {
+    pub(in crate::ui) fn pill(&self) -> Pill<'static> {
+        self.chip.pill()
+    }
+
+    pub(in crate::ui) fn show(&self, ui: &mut Ui, p: &Palette, pill: &Pill<'_>, width: f32) -> Response {
+        self.chip.show(ui, p, pill, width)
+    }
+
+    /// Switches it, or leads to the settings while smolvm is not ready.
+    pub(in crate::ui) fn click(&self, state: &mut AppState) {
+        if !self.chip.on && self.needs_setup {
+            open_settings(state);
+        } else {
+            state.new_workspace.microvm = !self.chip.on;
+            state.changes.pane(Pane::Composer);
+        }
+    }
+}
+
+/// `None` while microVMs are not enabled in the settings.
+pub(in crate::ui) fn draft(ui: &Ui, state: &mut AppState) -> Option<Draft> {
+    if !state.config.microvm.enabled {
+        return None;
+    }
+    let on = state.new_workspace.microvm;
+    let persistent = state.config.microvm.persistent;
+    if persistent {
+        let workspace = state.new_workspace.workspace_id.clone();
+        update(ui, state, workspace.as_deref());
+    }
+    let blocked = crate::ui::microvm::draft_blocked(ui.ctx(), state);
+    let mut tooltip = format!("Run in MicroVM ({})", if on { "on" } else { "off" });
+    if let Some((_, machine)) = state.composer_microvm.current().filter(|_| persistent) {
+        tooltip = format!("Run in MicroVM: {} ({})", machine.name(), status_word(&machine.status));
+    }
+    if on {
+        let cfg = &state.config.microvm;
+        let argv = serde_json::from_str::<Vec<String>>(&cfg.harness);
+        let command = argv.map_or_else(|_| cfg.harness.clone(), |argv| argv.join(" "));
+        let mode = if persistent { "Persistent" } else { "One-shot" };
+        tooltip.push_str(&format!("\n{mode} job running `{command}`\nThe provider and model do not apply"));
+    }
+    if let Some(blocked) = &blocked {
+        tooltip.push('\n');
+        tooltip.push_str(blocked.reason());
+    }
+    let needs_setup = matches!(blocked, Some(Blocked::Setup(_)));
+    if needs_setup && !on {
+        tooltip.push_str("\nClick for MicroVM settings");
+    }
+    let clickable = on || blocked.is_none() || needs_setup;
+    Some(Draft { chip: Chip { on, clickable, tooltip }, needs_setup })
+}
+
+/// The chat itself runs on the host, so a chat only has a control once its workspace has a machine.
+pub(super) fn chip(state: &AppState) -> Option<Chip> {
+    let (_, machine) = state.composer_microvm.current()?;
+    if machine.status == Status::Stopped && !state.config.microvm.enabled {
+        return None;
+    }
+    let error = state.composer_microvm.inspection_error();
+    let tooltip = hover_text(machine, error);
+    Some(Chip { on: machine.status == Status::Running, clickable: true, tooltip })
 }
 
 /// What was picked in the menu.
 #[derive(Default)]
 struct Pick {
     action: Option<Action>,
-    defaults: Option<Settings>,
     open_page: bool,
     destroy: bool,
     settings: bool,
 }
 
-pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
-    let Some((label, icon)) = label(state) else {
+/// The menu that the control of a chat opens.
+pub(super) fn menu(ui: &mut Ui, state: &mut AppState, response: Option<Response>) {
+    let Some(response) = response else {
         return;
     };
     let p = state.palette;
-    let cfg = &state.config.microvm;
-    let current = state.composer_microvm.current();
-    let machine = current.map(|(_, machine)| machine);
+    let Some((runtime, machine)) = state.composer_microvm.current() else {
+        return;
+    };
+    let ram = runtime.smol.ram;
     let available = !state.microvm.busy() && !state.composer_microvm.busy() && !state.manager_microvm_busy();
-    let ram = current.is_some_and(|(runtime, _)| runtime.smol.ram);
     let target = state.composer_microvm.target();
     let has_page = available
-        && (cfg.enabled || machine.is_some())
         && target.is_some()
         && (state.microvm.target.is_none() || state.microvm.target.as_ref() == target);
+    let id = response.id.with("menu");
+    let starts_typing = id.with("from_keys");
+    // A click without a pointer button comes from the keyboard.
+    if response.clicked() && !response.clicked_by(egui::PointerButton::Primary) {
+        ui.data_mut(|d| d.insert_temp(starts_typing, true));
+    }
     let mut pick = Pick::default();
-    let mut menu = |ui: &mut Ui, starts_typing: bool| {
-        let mut first = None;
-        if let Some(machine) = machine {
+    Popup::menu(&response)
+        .id(id)
+        .align(RectAlign::TOP_START)
+        .gap(if p.win2k { 0.0 } else { 4.0 })
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(ui_row(236.0) - egui::Frame::menu(ui.style()).total_margin().sum().x);
+            ui.spacing_mut().item_spacing.y = 0.0;
             let (label, icon, supported, action) = lifecycle(&machine.status, ram, machine.branchable);
-            let row = ui.add_enabled_ui(available && supported, |ui| item(ui, &p, icon, label)).inner;
-            if row.clicked() {
+            let first = ui.add_enabled_ui(available && supported, |ui| item(ui, &p, icon, label)).inner;
+            if first.clicked() {
                 pick.action = Some(action);
             }
-            first = row.enabled().then_some(row);
-        }
-        let page = ui.add_enabled_ui(has_page, |ui| item(ui, &p, Icon::Server, "Open microVM page")).inner;
-        pick.open_page = page.clicked();
-        let first = first.or_else(|| page.enabled().then_some(page));
-        menu_separator(ui, &p);
-        menu_caption(ui, &p, "New machines");
-        pick.defaults = defaults_menu(ui, &p, cfg);
-        menu_separator(ui, &p);
-        let settings = item(ui, &p, Icon::Settings, "MicroVM settings");
-        pick.settings = settings.clicked();
-        if machine.is_some() {
+            let page = ui.add_enabled_ui(has_page, |ui| item(ui, &p, Icon::Server, "Open microVM page")).inner;
+            pick.open_page = page.clicked();
+            menu_separator(ui, &p);
+            let settings = item(ui, &p, Icon::Settings, "MicroVM settings");
+            pick.settings = settings.clicked();
             let destroy =
                 MenuRow { label: "Destroy machine", icon: Some(Icon::Trash), danger: true, ..Default::default() };
             pick.destroy = ui.add_enabled_ui(available, |ui| menu_row(ui, &p, destroy)).inner.clicked();
-        }
-        if starts_typing {
-            first.unwrap_or(settings).request_focus();
-        }
-    };
-    let text = cached_no_wrap_galley(ui.painter(), label, ui_font(Weight::Regular, 13.0), Color32::PLACEHOLDER);
-    let has_room = ui.available_width() >= text.size().x + ROOM_BESIDE_TEXT;
-    let salt = ("composer_microvm", target.map(|(host, id, _)| (host, id)));
-    let id = ui.make_persistent_id(salt);
-    let style = SelectStyle {
-        icon: Some(icon),
-        tooltip: &hover_text(machine, cfg, state.composer_microvm.inspection_error()),
-        max_text_width: f32::INFINITY,
-        menu_width: ui_row(236.0),
-        ..Default::default()
-    };
-    let from_keys = ui.data_mut(|d| d.remove_temp::<bool>(id)).is_some();
-    let response = select(ui, &p, salt, if has_room { label } else { "" }, style, |ui| menu(ui, from_keys));
-    let by_keys = response.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F10));
-    if by_keys || response.secondary_clicked() {
-        Popup::open_id(ui.ctx(), id);
-        if by_keys {
-            ui.data_mut(|d| {
-                d.insert_temp(id, true);
-            });
-        }
-        ui.ctx().request_repaint();
-    }
+            if ui.data_mut(|d| d.remove_temp::<bool>(starts_typing)).is_some() {
+                let enabled = [first, page].into_iter().find(Response::enabled);
+                enabled.unwrap_or(settings).request_focus();
+            }
+        });
 
-    let Pick { mut action, defaults, open_page, destroy, settings } = pick;
-    if open_page || destroy || settings || action.is_some() || defaults.is_some() {
+    let name = machine.name().to_owned();
+    let Pick { mut action, open_page, destroy, settings } = pick;
+    if open_page || destroy || settings || action.is_some() {
         Popup::close_id(ui.ctx(), id);
         response.request_focus();
     }
     if destroy {
-        state.composer_microvm.confirm_destroy = machine.map(|vm| vm.name().to_owned());
+        state.composer_microvm.confirm_destroy = Some(name.clone());
     }
     if open_page {
         open_machine_page(state);
     }
     if settings {
-        crate::ui::settings::open_section_for_target("settings.microvm", &mut state.config.settings_level);
-        state.config.save();
-        state.open_view(ActiveView::Settings);
-    }
-    if let Some(cfg) = defaults {
-        state.config.microvm = cfg;
-        state.config.save();
-        state.changes.pane(Pane::Composer);
+        open_settings(state);
     }
     if state.composer_microvm.confirm_destroy.is_some()
-        && let Some(name) = state.composer_microvm.current().map(|(_, vm)| vm.name().to_owned())
-        && super::super::microvm::confirm_destroy(ui.ctx(), &p, &mut state.composer_microvm.confirm_destroy, &name)
+        && crate::ui::microvm::confirm_destroy(ui.ctx(), &p, &mut state.composer_microvm.confirm_destroy, &name)
     {
         action = Some(Action::Destroy);
     }
@@ -148,6 +203,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         state.composer_microvm.submit(ui.ctx().clone(), &state.config.microvm, action);
         state.changes.pane(Pane::Composer);
     }
+}
+
+fn open_settings(state: &mut AppState) {
+    crate::ui::settings::open_section_for_target("settings.microvm", &mut state.config.settings_level);
+    state.config.save();
+    state.open_view(ActiveView::Settings);
 }
 
 fn item(ui: &mut Ui, p: &Palette, icon: Icon, label: &str) -> Response {
@@ -162,22 +223,22 @@ fn lifecycle(status: &Status, ram: bool, branchable: bool) -> (&'static str, Ico
     }
 }
 
-fn access(writable: bool) -> &'static str {
-    if writable { "Read-write" } else { "Protect host" }
+fn status_word(status: &Status) -> &'static str {
+    match status {
+        Status::Running => "running",
+        Status::Suspended => "suspended",
+        Status::Stopped => "stopped",
+    }
 }
 
-fn network(offline: bool) -> &'static str {
-    if offline { "Offline" } else { "Allow" }
-}
-
-fn hover_text(machine: Option<&Machine>, cfg: &Settings, error: Option<&str>) -> String {
-    let (writable, offline, limits) =
-        machine.map_or((cfg.writable, cfg.offline, cfg.limits), |vm| (vm.writable(), vm.offline(), vm.limits));
-    let name = machine.map_or("New machines", Machine::name);
+fn hover_text(machine: &Machine, error: Option<&str>) -> String {
     let mut text = format!(
-        "Chat runs on the host\nsmolvm · {name}\nWorkspace access · {}\nNetwork · {}\n{limits}",
-        access(writable),
-        network(offline),
+        "MicroVM {} ({})\nThe chat runs on the host\nWorkspace access · {}\nNetwork · {}\n{}",
+        machine.name(),
+        status_word(&machine.status),
+        if machine.writable() { "Read-write" } else { "Protect host" },
+        if machine.offline() { "Offline" } else { "Allow" },
+        machine.limits,
     );
     if let Some(error) = error {
         text.push('\n');
@@ -186,52 +247,15 @@ fn hover_text(machine: Option<&Machine>, cfg: &Settings, error: Option<&str>) ->
     text
 }
 
-fn defaults_menu(ui: &mut Ui, p: &Palette, cfg: &Settings) -> Option<Settings> {
-    const PRESETS: [(u32, u32, &str); 3] =
-        [(2, 2048, "2 CPUs · 2 GB"), (4, 4096, "4 CPUs · 4 GB"), (4, 8192, "4 CPUs · 8 GB")];
-    let mut next = None;
-    submenu_row(ui, p, Icon::Network, "Network", |ui| {
-        for offline in [true, false] {
-            if choice(ui, p, network(offline), cfg.offline == offline) {
-                next = Some(Settings { offline, ..cfg.clone() });
-            }
-        }
-    });
-    submenu_row(ui, p, Icon::Folder, "Workspace access", |ui| {
-        for writable in [false, true] {
-            if choice(ui, p, access(writable), cfg.writable == writable) {
-                next = Some(Settings { writable, ..cfg.clone() });
-            }
-        }
-    });
-    submenu_row(ui, p, Icon::Cpu, "Resources", |ui| {
-        for (cpus, memory_mib, label) in PRESETS {
-            let selected = cfg.limits.cpus == cpus && cfg.limits.memory_mib == memory_mib;
-            if choice(ui, p, label, selected) {
-                let mut settings = cfg.clone();
-                settings.limits.cpus = cpus;
-                settings.limits.memory_mib = memory_mib;
-                next = Some(settings);
-            }
-        }
-    });
-    next.filter(|next| next != cfg)
-}
-
-fn choice(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
-    menu_row(ui, p, MenuRow { label, selected, ..Default::default() }).clicked()
-}
-
 fn open_machine_page(state: &mut AppState) {
     let Some(target) = state.composer_microvm.target().cloned() else {
         return;
     };
-    let persistent = state.composer_microvm.current().is_some() || state.config.microvm.persistent;
     state.open_new_agent_in_workspace(Some(target.1.clone()));
     if state.microvm.target.is_none() {
         state.microvm.starts_typing = true;
         state.microvm.target = Some(target);
-        state.microvm.persistent = persistent;
+        state.microvm.persistent = true;
     }
     state.microvm.return_to_chat = true;
     state.composer_microvm.refresh();
@@ -240,38 +264,79 @@ fn open_machine_page(state: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Context, Event, Pos2, RawInput, Rect, Shape, Vec2};
+    use crate::client::{DaemonClientHandle, UiCommand};
+    use crate::microvm::Runtime;
+    use crate::theme::ThemeKind;
+    use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
+
+    #[derive(Clone, Copy)]
+    enum Page {
+        New,
+        Chat,
+        Switch,
+    }
 
     struct Harness {
         ctx: Context,
         state: AppState,
+        sent: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        page: Page,
         time: f64,
         labels: Vec<(String, Pos2)>,
     }
 
     impl Harness {
-        fn new(status: Option<Status>) -> Self {
+        fn new(page: Page, status: Option<Status>) -> Self {
             let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+            let (_, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+            state.connection = ConnectionState::Connected(Default::default());
             state.config.microvm.enabled = true;
+            let workspace = serde_json::json!({"id": "work", "name": "Work", "workspaceDirectory": "/repo"});
+            state.workspaces.insert("work".into(), serde_json::from_value(workspace).unwrap());
+            let provider = serde_json::json!({"provider": "claude", "enabled": true,
+                "models": [{"id": "opus", "label": "Opus", "isDefault": true}]});
+            state.providers = vec![serde_json::from_value(provider).unwrap()];
+            state.agents.get_mut("agent-0").unwrap().snapshot.workspace_id = Some("work".into());
+            state.new_workspace.workspace_id = Some("work".into());
+            state.new_workspace.provider = "claude".into();
             if let Some(status) = status {
                 state.composer_microvm.fixture((state.daemon_url.clone(), "work".into(), "/repo".into()), status);
             }
-            Self { ctx, state, time: 0.0, labels: Vec::new() }
+            Self { ctx, state, sent, page, time: 0.0, labels: Vec::new() }
+        }
+
+        fn ready(self) -> Self {
+            crate::ui::microvm::set_inventory(&self.ctx, Ok(Runtime::fixture()));
+            self
         }
 
         fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.12;
             let input = RawInput {
                 time: Some(self.time),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(950.0, 650.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 700.0))),
                 events,
                 ..Default::default()
             };
-            let mut output = self.ctx.run_ui(input, |ui| {
-                ui.add_space(180.0);
-                ui.push_id("microvm-test", |ui| {
-                    show(ui, &mut self.state);
-                });
+            let (state, page) = (&mut self.state, self.page);
+            let mut output = self.ctx.run_ui(input, |ui| match page {
+                Page::New => {
+                    crate::ui::new_workspace::show_new_workspace(ui, state);
+                }
+                Page::Chat => {
+                    ui.add_space(300.0);
+                    super::super::show_composer(ui, state);
+                }
+                Page::Switch => {
+                    let p = state.palette;
+                    if let Some(switch) = draft(ui, state)
+                        && switch.show(ui, &p, &switch.pill(), 100.0).clicked()
+                    {
+                        switch.click(state);
+                    }
+                }
             });
             output.textures_delta.clear();
             self.labels = output
@@ -284,144 +349,194 @@ mod tests {
                 .collect();
         }
 
-        fn position(&self, label: &str) -> Pos2 {
-            self.labels
-                .iter()
-                .find(|(text, _)| text == label)
-                .unwrap_or_else(|| panic!("Missing {label:?} in {:?}", self.labels))
-                .1
+        fn find(&self, label: &str) -> Option<Pos2> {
+            self.labels.iter().find(|(text, _)| text == label).map(|(_, at)| *at)
         }
 
-        fn click(&mut self, label: &str, button: egui::PointerButton) {
-            let at = self.position(label);
-            self.frame(vec![Event::PointerMoved(at)]);
+        fn position(&self, label: &str) -> Pos2 {
+            self.find(label).unwrap_or_else(|| panic!("Missing {label:?} in {:?}", self.labels))
+        }
+
+        fn click(&mut self, label: &str) {
+            // The panels of a page take their height from the frame before.
+            self.frame(vec![]);
+            let pos = self.position(label);
+            self.frame(vec![Event::PointerMoved(pos)]);
             for pressed in [true, false] {
-                self.frame(vec![Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }]);
+                let button = PointerButton::Primary;
+                self.frame(vec![Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
             }
             // A menu is measured in its first frame.
             self.frame(vec![]);
             self.frame(vec![]);
         }
 
-        fn primary(&mut self, label: &str) {
-            self.click(label, egui::PointerButton::Primary);
-        }
-
-        fn shift_f10(&mut self) {
-            let event = Event::Key {
-                key: Key::F10,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::SHIFT,
-            };
-            self.frame(vec![event]);
-            self.frame(vec![]);
+        fn key(&mut self, key: Key) {
+            self.frame(crate::ui::tests::key_press(key));
             self.frame(vec![]);
         }
 
+        /// A submitted action fails in tests, and the composer reports it under the action's name.
         fn take_action(&mut self) -> Option<String> {
-            let target = self.state.composer_microvm.target().cloned().unwrap();
-            self.state.composer_microvm.update(&self.ctx, Some((&target.0, &target.1, &target.2)), true)
+            self.state.toast.take().map(|toast| toast.title)
+        }
+
+        fn creates_an_agent(&mut self) -> bool {
+            std::iter::from_fn(|| self.sent.try_recv().ok()).any(|c| matches!(c, UiCommand::CreateAgent(_)))
+        }
+
+        fn send(&mut self) {
+            self.state.new_workspace.prompt = "Fix the build".into();
+            self.state.creating = false;
+            self.state.create_new_agent(&self.ctx.clone());
         }
     }
 
     #[test]
-    fn composer_microvm_pill_visibility_and_labels() {
-        let mut host = Harness::new(None);
-        host.state.config.microvm.enabled = false;
-        host.frame(vec![]);
-        assert!(host.labels.is_empty());
-        host.state.config.microvm.enabled = true;
-        host.frame(vec![]);
-        host.position("Host");
-        for (status, label) in [
-            (Status::Running, "VM running"),
-            (Status::Suspended, "VM suspended"),
-            (Status::Stopped, "VM stopped"),
-        ] {
-            let active = status != Status::Stopped;
-            let mut harness = Harness::new(Some(status));
-            harness.frame(vec![]);
-            harness.position(label);
-            let (_, machine) = harness.state.composer_microvm.current().unwrap();
-            let tip = hover_text(Some(machine), &harness.state.config.microvm, None);
-            assert!(tip.contains("hexu-test") && tip.contains("Protect host") && tip.contains("Offline"));
-            assert!(tip.contains("2 CPUs · 2 GB memory · 10 GB disk"));
-            harness.state.config.microvm.enabled = false;
-            harness.frame(vec![]);
-            if active {
-                harness.position(label);
-            } else {
-                assert!(harness.labels.is_empty());
+    fn switch_sits_beside_the_model_and_replaces_the_entrance_button() {
+        let mut page = Harness::new(Page::New, None).ready();
+        page.frame(vec![]);
+        page.frame(vec![]);
+        let (model, switch) = (page.position("Opus"), page.position("MicroVM"));
+        let [provider, _] = crate::ui::new_workspace::agent_pills(&page.state.providers, "claude", None);
+        let provider = page.position(&provider.text);
+        assert!(provider.x < model.x && model.x < switch.x);
+        assert!((model.y - switch.y).abs() < 2.0);
+        assert!(page.find("New microVM agent").is_none());
+
+        page.state.config.microvm.enabled = false;
+        page.frame(vec![]);
+        assert!(page.find("MicroVM").is_none());
+    }
+
+    #[test]
+    fn switch_turns_on_and_off_by_mouse_and_keyboard() {
+        let mut page = Harness::new(Page::New, None).ready();
+        page.frame(vec![]);
+        assert!(!page.state.new_workspace.microvm);
+        page.click("MicroVM");
+        assert!(page.state.runs_in_microvm());
+        page.click("MicroVM");
+        assert!(!page.state.runs_in_microvm());
+
+        let mut switch = Harness::new(Page::Switch, None).ready();
+        switch.frame(vec![]);
+        switch.key(Key::Tab);
+        switch.key(Key::Space);
+        assert!(switch.state.new_workspace.microvm);
+        switch.key(Key::Enter);
+        assert!(!switch.state.new_workspace.microvm);
+    }
+
+    #[test]
+    fn switch_leads_to_the_settings_while_smolvm_is_not_ready() {
+        // Probes are disabled in tests, so nothing is ready.
+        let mut page = Harness::new(Page::New, None);
+        page.frame(vec![]);
+        page.click("MicroVM");
+        assert!(!page.state.new_workspace.microvm);
+        assert!(page.state.active_view == ActiveView::Settings);
+    }
+
+    #[test]
+    fn sending_follows_the_switch_and_never_falls_back_to_the_host() {
+        let mut page = Harness::new(Page::New, None).ready();
+        page.send();
+        assert!(page.creates_an_agent(), "off by default");
+
+        page.state.new_workspace.microvm = true;
+        page.send();
+        assert!(!page.creates_an_agent());
+        assert!(page.state.microvm.result.is_some() && !page.state.microvm.persistent);
+        assert_eq!(page.state.microvm.prompt, "Fix the build");
+        assert!(page.state.new_workspace.prompt.is_empty());
+
+        page.state.microvm = Default::default();
+        page.state.config.microvm.persistent = true;
+        page.send();
+        assert!(page.state.microvm.run_when_ready && page.state.microvm.persistent);
+        assert!(page.state.microvm.result.is_none());
+
+        // A machine that cannot run keeps the message.
+        page.state.microvm = Default::default();
+        crate::ui::microvm::set_inventory(&page.ctx, Err("smolvm is missing".into()));
+        page.send();
+        assert!(!page.creates_an_agent());
+        assert!(page.state.microvm.target.is_none());
+        assert_eq!(page.state.new_workspace.prompt, "Fix the build");
+
+        page.state.config.microvm.enabled = false;
+        page.send();
+        assert!(page.creates_an_agent(), "the switch does not count while disabled");
+    }
+
+    #[test]
+    fn switch_and_chat_control_draw_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let mut page = Harness::new(Page::New, None).ready();
+            page.state.palette = Palette::for_theme(kind);
+            for on in [false, true] {
+                page.state.new_workspace.microvm = on;
+                page.frame(vec![]);
+                page.position("MicroVM");
             }
+            let mut chat = Harness::new(Page::Chat, Some(Status::Running));
+            chat.state.palette = Palette::for_theme(kind);
+            chat.frame(vec![]);
+            chat.position("MicroVM");
         }
     }
 
     #[test]
-    fn composer_microvm_menu_mouse_and_keyboard_lifecycle() {
-        let mut running = Harness::new(Some(Status::Running));
-        running.frame(vec![]);
-        running.primary("VM running");
-        running.primary("Suspend machine");
-        assert_eq!(running.take_action().as_deref(), Some("Suspend"));
+    fn chat_has_a_control_only_for_a_workspace_with_a_machine() {
+        let mut chat = Harness::new(Page::Chat, None);
+        chat.frame(vec![]);
+        assert!(chat.find("MicroVM").is_none() && chat.find("Host").is_none());
 
-        let mut paused = Harness::new(Some(Status::Suspended));
-        paused.frame(vec![]);
-        paused.click("VM suspended", egui::PointerButton::Secondary);
-        paused.primary("Resume machine");
-        assert_eq!(paused.take_action().as_deref(), Some("Resume"));
-
-        let mut stopped = Harness::new(Some(Status::Stopped));
-        stopped.frame(vec![]);
-        stopped.frame(crate::ui::tests::key_press(Key::Tab));
-        assert!(stopped.ctx.memory(|mem| mem.focused()).is_some());
-        stopped.shift_f10();
-        stopped.primary("Start machine");
-        assert_eq!(stopped.take_action().as_deref(), Some("Start"));
-    }
-
-    #[test]
-    fn composer_microvm_menu_defaults_and_presets() {
-        let mut host = Harness::new(None);
-        host.frame(vec![]);
-        for (submenu, choice) in
-            [("Network", "Offline"), ("Workspace access", "Read-write"), ("Resources", "4 CPUs · 8 GB")]
-        {
-            host.primary("Host");
-            host.primary(submenu);
-            host.primary(choice);
+        for (status, on) in [(Status::Running, true), (Status::Suspended, false), (Status::Stopped, false)] {
+            let stopped = status == Status::Stopped;
+            let mut chat = Harness::new(Page::Chat, Some(status));
+            chat.frame(vec![]);
+            chat.position("MicroVM");
+            let control = super::chip(&chat.state).unwrap();
+            assert_eq!(control.on, on);
+            assert!(control.tooltip.contains("hexu-test") && control.tooltip.contains("runs on the host"));
+            chat.state.config.microvm.enabled = false;
+            chat.frame(vec![]);
+            assert_eq!(chat.find("MicroVM").is_none(), stopped);
         }
-        let cfg = &host.state.config.microvm;
-        assert!(cfg.writable && cfg.offline);
-        assert_eq!((cfg.limits.cpus, cfg.limits.memory_mib, cfg.limits.disk_gib), (4, 8192, 10));
-        host.primary("Host");
-        host.primary("Network");
-        host.primary("Allow");
-        host.primary("Host");
-        host.primary("Workspace access");
-        host.primary("Protect host");
-        assert!(!host.state.config.microvm.offline && !host.state.config.microvm.writable);
     }
 
     #[test]
-    fn composer_microvm_destroy_only_submits_after_confirmation() {
-        let mut harness = Harness::new(Some(Status::Running));
-        harness.frame(vec![]);
-        harness.primary("VM running");
-        harness.primary("Destroy machine");
-        harness.position("Destroy machine");
-        assert!(harness.take_action().is_none());
-        assert_eq!(harness.state.composer_microvm.confirm_destroy.as_deref(), Some("hexu-test"));
-        assert!(harness.state.composer_microvm.current().is_some());
-        harness.frame(crate::ui::tests::key_press(Key::Escape));
-        assert!(harness.state.composer_microvm.confirm_destroy.is_none());
-        assert!(harness.take_action().is_none());
-        assert!(harness.state.composer_microvm.current().is_some());
-        harness.primary("VM running");
-        harness.primary("Destroy machine");
-        harness.time += 1.0;
-        harness.primary("Destroy machine");
-        assert_eq!(harness.take_action().as_deref(), Some("Destroy"));
+    fn chat_menu_suspends_resumes_and_starts() {
+        for (status, row, action) in [
+            (Status::Running, "Suspend machine", "Suspend"),
+            (Status::Suspended, "Resume machine", "Resume"),
+            (Status::Stopped, "Start machine", "Start"),
+        ] {
+            let mut chat = Harness::new(Page::Chat, Some(status));
+            chat.frame(vec![]);
+            chat.click("MicroVM");
+            chat.click(row);
+            assert_eq!(chat.take_action().as_deref(), Some(action));
+        }
+    }
+
+    #[test]
+    fn chat_menu_destroys_only_after_confirmation() {
+        let mut chat = Harness::new(Page::Chat, Some(Status::Running));
+        chat.frame(vec![]);
+        chat.click("MicroVM");
+        chat.click("Destroy machine");
+        assert!(chat.take_action().is_none());
+        assert_eq!(chat.state.composer_microvm.confirm_destroy.as_deref(), Some("hexu-test"));
+        chat.key(Key::Escape);
+        assert!(chat.state.composer_microvm.confirm_destroy.is_none());
+        assert!(chat.take_action().is_none());
+        chat.click("MicroVM");
+        chat.click("Destroy machine");
+        chat.time += 1.0;
+        chat.click("Destroy machine");
+        assert_eq!(chat.take_action().as_deref(), Some("Destroy"));
     }
 }

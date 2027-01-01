@@ -64,7 +64,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let Some(agent_id) = state.selected_agent_id.clone() else {
         return;
     };
-    super::microvm::update(ui, state, &agent_id);
+    let workspace_id = state.agents.get(&agent_id).and_then(|agent| agent.snapshot.workspace_id.clone());
+    super::microvm::update(ui, state, workspace_id.as_deref());
     let p = state.palette;
     let pad_v = state.config.density.composer_pad_v();
 
@@ -344,7 +345,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             .layout(egui::Layout::left_to_right(Align::Center)),
                     );
                     toolbar.spacing_mut().item_spacing.x = 2.0;
-                    super::microvm::show(&mut toolbar, state);
                     let entry = state.providers.iter().find(|e| e.provider == provider);
                     let staged_cloud_account = staged_switch
                         .as_ref()
@@ -377,7 +377,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     let daybreak = (!is_staged && provider == "codex")
                         .then(|| state.chat_daybreak(&agent_id))
                         .flatten();
-                    show_agent_settings(
+                    let microvm = super::microvm::chip(state);
+                    let microvm_button = show_agent_settings(
                         &mut toolbar,
                         &p,
                         &AgentSettings {
@@ -408,6 +409,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             },
                             daybreak,
                             aot_selects: &aot_selects,
+                            microvm,
                         },
                         state.supports_profiles().then_some((&*state, &mut picked_profile)),
                         &mut new_provider,
@@ -420,6 +422,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut refresh_usage,
                         &mut aot_event,
                     );
+                    super::microvm::menu(&mut toolbar, state, microvm_button);
                 });
             let status = state.agent_status(&agent_id);
             let edge = frame.response.rect;

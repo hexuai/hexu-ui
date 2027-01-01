@@ -174,6 +174,8 @@ pub struct Panel {
     pub return_to_chat: bool,
     pub result: Option<Job<String>>,
     pub persistent: bool,
+    /// Runs the task once the first look at the machine finds it running.
+    pub run_when_ready: bool,
     /// The last question to the machine of the workspace.
     pub session: Option<Job<smol::Session>>,
     /// What that question does, for the reader.

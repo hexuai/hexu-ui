@@ -53,6 +53,7 @@ pub(super) struct AgentSettings<'a> {
     pub(super) follows_default: bool,
     pub(super) daybreak: Option<DaybreakState<'a>>,
     pub(super) aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
+    pub(super) microvm: Option<super::microvm::Chip>,
 }
 
 /// Provider switch menu with cloud providers listed below normal ones.
@@ -166,7 +167,7 @@ pub(super) fn show_agent_settings(
     toggle_daybreak: &mut Option<bool>,
     refresh_usage: &mut bool,
     aot_event: &mut Option<(String, crate::plugin_aot::PluginUiEvent)>,
-) {
+) -> Option<egui::Response> {
     let models = agent.entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
     let model = match agent.model {
         Some(id) => models.iter().find(|m| m.id == id),
@@ -227,6 +228,11 @@ pub(super) fn show_agent_settings(
         });
         pills.len() - 1
     };
+
+    let microvm_at = agent.microvm.as_ref().map(|chip| {
+        pills.push(chip.pill());
+        pills.len() - 1
+    });
 
     let thinking = model
         .and_then(|m| m.thinking_options.as_deref())
@@ -393,6 +399,7 @@ pub(super) fn show_agent_settings(
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
         }
     });
+    let microvm = microvm_at.zip(agent.microvm.as_ref()).map(|(i, chip)| chip.show(ui, p, &pills[i], widths[i]));
     if let Some(i) = thinking_at {
         let mut thinking_style = style(i);
         thinking_style.menu_width = crate::ui::widgets::thinking_menu_width();
@@ -682,6 +689,7 @@ pub(super) fn show_agent_settings(
     {
         *toggle_daybreak = Some(!db.requested);
     }
+    microvm
 }
 
 /// Renders the Mode picker menu rows, adding an interactive Daybreak toggle for eligible Codex
@@ -775,6 +783,7 @@ mod tests {
                 follows_default: true,
                 daybreak,
                 aot_selects: &[],
+                microvm: None,
             };
             let mut toggle = None;
             let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -851,6 +860,7 @@ mod tests {
                 follows_default: true,
                 daybreak: Some(db),
                 aot_selects: &[],
+                microvm: None,
             };
             let mut toggle = None;
             let mut row_center = Pos2::ZERO;
@@ -981,6 +991,7 @@ mod tests {
                 follows_default: true,
                 daybreak: Some(db),
                 aot_selects: &[],
+                microvm: None,
             };
             // First pass measures layout and finds the Daybreak row center.
             let mut toggle = None;
@@ -1103,6 +1114,7 @@ mod tests {
                 follows_default: true,
                 daybreak,
                 aot_selects: &[],
+                microvm: None,
             };
             let mut new_provider = None;
             let mut new_model = None;
@@ -1211,6 +1223,7 @@ mod tests {
             follows_default: false,
             daybreak: None,
             aot_selects: &[],
+            microvm: None,
         };
         let mut output = ctx.run_ui(Default::default(), |ui| {
             composer_provider_menu(ui, &state.palette, &settings);

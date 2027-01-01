@@ -2911,6 +2911,64 @@ pub fn select(
     }
 }
 
+/// A borderless pill like [`select`]'s that switches instead of opening a menu. It is filled while
+/// `on`, and only hoverable when not `clickable`. Pass an empty `text` to show the icon alone.
+#[allow(clippy::too_many_arguments)]
+pub fn toggle_pill(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: Icon,
+    text: &str,
+    max_text_width: f32,
+    on: bool,
+    clickable: bool,
+    tip: &str,
+) -> Response {
+    const PAD: f32 = 8.0;
+    let galley = truncated_galley(ui.painter(), text, ui_font(Weight::Regular, 13.0), Color32::PLACEHOLDER, max_text_width);
+    let width = if text.is_empty() { 2.0 * PAD + 14.0 } else { (2.0 * PAD + 20.0 + galley.size().x).ceil() };
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ui_row(CONTROL_HEIGHT)), sense);
+    let hot = clickable && (resp.hovered() || resp.has_focus());
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    if p.macos9 {
+        macos9::button(ui.painter(), rect, &resp, false, on);
+    } else if p.nextstep {
+        nextstep::button(ui.painter(), rect, &resp, false, on);
+    } else if p.win2k {
+        paint_tool_button(ui, rect, hot, on, false);
+    } else if p.winxp {
+        winxp::paint_button(ui.painter(), rect, XpButtonKind::Toolbar, hot, on, resp.has_focus(), on);
+    } else {
+        if on {
+            ui.painter().rect(
+                rect,
+                radius,
+                p.accent_bright.gamma_multiply(0.16),
+                Stroke::new(1.0, p.accent_bright),
+                StrokeKind::Inside,
+            );
+        }
+        paint_hover(ui, p, resp.id, rect, radius, hot);
+    }
+    let color = if on || hot || p.win2k || p.nextstep {
+        p.foreground
+    } else if clickable {
+        p.foreground_muted
+    } else {
+        p.foreground_extra_muted
+    };
+    let x = rect.left() + PAD;
+    let cy = rect.center().y;
+    paint_icon(ui, icon, Pos2::new(x + 7.0, cy), 14.0, color);
+    if !text.is_empty() {
+        let pos = Pos2::new(x + 20.0, row_galley_top(ui.painter(), cy, &galley));
+        ui.painter().galley_with_override_text_color(pos, galley, color);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, clickable && ui.is_enabled(), on, tip));
+    tooltip(resp, p, tip, None)
+}
+
 /// Gives the scroll bar of a menu room of its own, as a floating one would cover check marks.
 fn menu_scroll_bar(ui: &mut Ui, p: &Palette) {
     let scroll = &mut ui.spacing_mut().scroll;
