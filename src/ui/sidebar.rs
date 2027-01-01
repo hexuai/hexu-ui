@@ -6066,6 +6066,7 @@ mod tests {
             Default::default(),
         );
         state.connection = ConnectionState::Connected(Default::default());
+        state.plugins_listed = true;
         state.plugins.push(crate::plugins::PluginListItem {
             id: crate::manager::PLUGIN.into(),
             name: Some("hexu Manager".into()),

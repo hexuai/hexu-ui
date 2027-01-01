@@ -4147,6 +4147,7 @@ mod tests {
         }
         state.open_tabs = vec!["a".to_owned()];
         state.selected_agent_id = Some("a".to_owned());
+        state.plugins_listed = true;
         state.plugins.push(crate::plugins::PluginListItem {
             id: crate::manager::PLUGIN.into(),
             enabled: true,

@@ -4132,6 +4132,7 @@ mod tests {
     fn left_tabs_rail_pins_manager_at_top_outside_scroll_even_with_zero_tabs() {
         let (ctx, mut state) = state_with_workspaces(0);
         state.connection = crate::state::ConnectionState::Connected(Default::default());
+        state.plugins_listed = true;
         state.plugins.push(crate::plugins::PluginListItem {
             id: crate::manager::PLUGIN.into(),
             name: Some("hexu Manager".into()),

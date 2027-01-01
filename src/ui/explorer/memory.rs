@@ -831,6 +831,7 @@ mod tests {
             event_rx: ev_rx,
         });
         state.connection = ConnectionState::Connected(Default::default());
+        state.plugins_listed = true;
         state.plugins.push(PluginListItem {
             id: crate::manager::PLUGIN.into(),
             name: Some("hexu Manager".into()),

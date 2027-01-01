@@ -2195,6 +2195,7 @@ mod tests {
             }
 
             fn enable_manager(&mut self) {
+                self.state.plugins_listed = true;
                 let manager = json!({ "id": crate::manager::PLUGIN, "name": "Manager", "path": "/m", "enabled": true, "status": "running" });
                 self.state.plugins.push(serde_json::from_value(manager).unwrap());
                 let mut info = crate::protocol::ServerInfo::default();

@@ -2286,6 +2286,7 @@ mod tests {
         info.features.plugin_subscriptions = true;
         state.connection = ConnectionState::Connected(info);
         state.active_view = crate::state::ActiveView::Schedules;
+        state.plugins_listed = true;
         state.plugins.push(crate::plugins::PluginListItem {
             id: crate::manager::PLUGIN.into(),
             enabled: true,
