@@ -563,6 +563,16 @@ fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool, isolated
         "checking" => Some((Tone::Warning, "Checking")),
         "expired" => Some((Tone::Danger, "Expired")),
         "auth_needed" => Some((Tone::Danger, "Auth needed")),
+        "ready" => {
+            let used = crate::ui::composer::current_usage(a);
+            match used {
+                Some(percent) if percent >= 100.0 => Some((Tone::Danger, "Exhausted")),
+                Some(percent) if usage_tone(percent).is_some() => {
+                    Some((usage_tone(percent).unwrap_or(Tone::Warning), "Low"))
+                }
+                _ => Some((Tone::Success, "Active")),
+            }
+        }
         _ => None,
     };
     if let Some((tone, text)) = state {
@@ -730,13 +740,8 @@ fn card(
                 if let Some(project) = a.vertex.as_ref().and_then(|v| v["project"].as_str()) {
                     info.push(project);
                 }
-                if let Some(api) = &a.api {
-                    let url = api["baseUrl"].as_str().map(|url| url.trim_start_matches("https://"));
-                    info.push(url.unwrap_or(if a.family == "codex" {
-                        "OpenAI API"
-                    } else {
-                        "Anthropic API"
-                    }));
+                if let Some(url) = a.api.as_ref().and_then(|api| api["baseUrl"].as_str()) {
+                    info.push(url.trim_start_matches("https://"));
                 }
                 if info.is_empty() {
                     info.push(if a.kind == "main" {
@@ -1180,6 +1185,9 @@ mod tests {
         for (fields, state, usage) in [
             (json!({"disabled":true}), "Disabled", ""),
             (json!({"status":"signed_out"}), "Signed out", ""),
+            (json!({"status":"expired"}), "Expired", ""),
+            (json!({"status":"auth_needed"}), "Auth needed", ""),
+            (json!({}), "Exhausted", "Weekly 0% left"),
             (json!({"status":"limited","limitedUntil":"2099-01-01T00:00:00Z"}), "Limit reached", "Weekly 0% left"),
             (json!({"ceilingHit":true}), "Quota maximum", "Weekly 0% left"),
         ] {
