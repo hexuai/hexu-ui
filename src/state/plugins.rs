@@ -8,10 +8,11 @@ use crate::display::plural;
 use crate::plugin_facts;
 use crate::plugins::{AliasChange, AliasCompressSummary, AliasCompression, StuckAgent, SubscriptionsStateView};
 use crate::protocol::{AgentSnapshot, AgentStatus, ProjectDescriptor, WorkspaceDescriptor};
-use crate::plugin_aot::{InputWriter, RunInput};
+use crate::plugin_aot::{EncodedSection, InputWriter, RunInput};
 use crate::toast::Toast;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 use std::sync::Arc;
 use crate::time::{Duration, Instant};
@@ -22,27 +23,67 @@ pub(super) const ALIAS_COMPRESSION_SUB_START: u64 = 1 << 62;
 /// One immutable revision of a section. Only the plugin runner encodes it on native.
 struct Section<T> {
     data: T,
-    encoded: OnceLock<Vec<crate::plugin_aot::EncodedSection>>,
+    encoded: OnceLock<Vec<EncodedSection>>,
 }
 
 impl<T> Section<T> {
     fn refresh(
         slot: &mut Option<Arc<Self>>,
         unchanged: impl FnOnce(&T) -> bool,
-        snapshot: impl FnOnce() -> T,
+        snapshot: impl FnOnce(Option<&T>) -> T,
     ) -> bool {
         if slot.as_ref().is_some_and(|section| unchanged(&section.data)) {
             return false;
         }
-        *slot = Some(Arc::new(Self { data: snapshot(), encoded: OnceLock::new() }));
+        *slot = Some(Arc::new(Self { data: snapshot(slot.as_ref().map(|section| &section.data)), encoded: OnceLock::new() }));
         true
     }
 }
 
-type Workspaces = Vec<(String, WorkspaceDescriptor, AgentStatus)>;
-type Agents = Vec<(String, AgentSnapshot)>;
+type Workspaces = Vec<(String, Arc<(WorkspaceDescriptor, AgentStatus)>)>;
+type Agents = Vec<(String, Arc<AgentSnapshot>)>;
 type Settings = BTreeMap<String, (String, Value)>;
 type Aliases = (String, BTreeMap<String, String>);
+
+#[derive(PartialEq)]
+struct ViewFacts<'a> {
+    workspace: Option<Cow<'a, str>>,
+    agent: Option<Cow<'a, str>>,
+    composer: Cow<'a, str>,
+    minute: i64,
+    width: f32,
+    screen: Option<Cow<'a, str>>,
+    explorer: Option<(Cow<'a, str>, f32)>,
+}
+
+impl ViewFacts<'_> {
+    fn owned(self) -> ViewFacts<'static> {
+        ViewFacts {
+            workspace: self.workspace.map(|s| Cow::Owned(s.into_owned())),
+            agent: self.agent.map(|s| Cow::Owned(s.into_owned())),
+            composer: Cow::Owned(self.composer.into_owned()),
+            minute: self.minute,
+            width: self.width,
+            screen: self.screen.map(|s| Cow::Owned(s.into_owned())),
+            explorer: self.explorer.map(|(s, width)| (Cow::Owned(s.into_owned()), width)),
+        }
+    }
+
+    fn encode(&self) -> Vec<EncodedSection> {
+        let explorer = self.explorer.as_ref().map(|(id, width)| json!({"workspaceId": id, "width": width}));
+        vec![
+            EncodedSection::new("workspaceId", &self.workspace),
+            EncodedSection::new("agentId", &self.agent),
+            EncodedSection::new("composerText", &self.composer),
+            EncodedSection::new("minute", &self.minute),
+            EncodedSection::new("layout", &json!({"width": self.width, "compact": self.width < 620.0})),
+            EncodedSection::new("openScreen", &self.screen),
+            EncodedSection::new("sortieExplorer", &explorer),
+        ]
+    }
+}
+
+type ThemeColors = [(&'static str, egui::Color32); 12];
 
 /// The snapshot stays current even during a plugin's cooldown. Encoding is deferred until a run.
 #[derive(Default)]
@@ -52,7 +93,9 @@ pub(super) struct AotFeed {
     agents_revision: Option<u64>,
     projects: Option<Arc<Section<Vec<ProjectDescriptor>>>>,
     settings: Option<Arc<Section<(Settings, Option<Aliases>)>>>,
-    context: Option<Arc<Section<Value>>>,
+    view: Option<Arc<Section<ViewFacts<'static>>>>,
+    theme: Option<Arc<Section<ThemeColors>>>,
+    hosts: Option<Arc<Section<(Value, Vec<Value>)>>>,
     input: Option<RunInput>,
     urgent: bool,
 }
@@ -63,14 +106,26 @@ impl AotFeed {
         let agents = self.agents.as_ref().unwrap().clone();
         let projects = self.projects.as_ref().unwrap().clone();
         let settings = self.settings.as_ref().unwrap().clone();
-        let context = self.context.as_ref().unwrap().clone();
+        let view = self.view.as_ref().unwrap().clone();
+        let theme = self.theme.as_ref().unwrap().clone();
+        let hosts = self.hosts.as_ref().unwrap().clone();
         RunInput::new(move || {
             let mut input = InputWriter::new();
             for sections in [
-                context.encoded.get_or_init(|| context.data.as_object().unwrap().iter()
-                    .map(|(key, value)| crate::plugin_aot::EncodedSection::new(key, value)).collect()),
+                view.encoded.get_or_init(|| view.data.encode()),
+                theme.encoded.get_or_init(|| {
+                    let colors: serde_json::Map<_, _> = theme.data.iter().map(|(name, color)| {
+                        ((*name).into(), json!(format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())))
+                    }).collect();
+                    vec![EncodedSection::new("theme", &json!({"colors": colors}))]
+                }),
+                hosts.encoded.get_or_init(|| vec![
+                    EncodedSection::new("host", &hosts.data.0),
+                    EncodedSection::new("hosts", &hosts.data.1),
+                ]),
                 workspaces.encoded.get_or_init(|| {
-                    let rows: serde_json::Map<_, _> = workspaces.data.iter().map(|(id, ws, status)| {
+                    let rows: serde_json::Map<_, _> = workspaces.data.iter().map(|(id, row)| {
+                        let (ws, status) = row.as_ref();
                         let status = match status {
                             AgentStatus::NeedsInput => "needs_input",
                             AgentStatus::Failed => "failed",
@@ -81,17 +136,17 @@ impl AotFeed {
                         };
                         (id.clone(), plugin_facts::workspace(ws, status))
                     }).collect();
-                    vec![crate::plugin_aot::EncodedSection::new("workspaces", &rows)]
+                    vec![EncodedSection::new("workspaces", &rows)]
                 }),
                 agents.encoded.get_or_init(|| {
                     let rows: serde_json::Map<_, _> = agents.data.iter().map(|(id, agent)| {
                         (id.clone(), plugin_facts::agent(agent))
                     }).collect();
-                    vec![crate::plugin_aot::EncodedSection::new("agents", &rows)]
+                    vec![EncodedSection::new("agents", &rows)]
                 }),
                 projects.encoded.get_or_init(|| {
                     let list: Vec<_> = projects.data.iter().map(plugin_facts::project).collect();
-                    vec![crate::plugin_aot::EncodedSection::new("projects", &list)]
+                    vec![EncodedSection::new("projects", &list)]
                 }),
                 settings.encoded.get_or_init(|| {
                     let (settings, aliases) = &settings.data;
@@ -102,8 +157,8 @@ impl AotFeed {
                         revisions.insert("aliases".into(), json!(revision));
                     }
                     vec![
-                        crate::plugin_aot::EncodedSection::new("settings", &values),
-                        crate::plugin_aot::EncodedSection::new("settingsRevisions", &revisions),
+                        EncodedSection::new("settings", &values),
+                        EncodedSection::new("settingsRevisions", &revisions),
                     ]
                 }),
             ] {
@@ -111,9 +166,9 @@ impl AotFeed {
                     input.push(section);
                 }
             }
-            input.push(&crate::plugin_aot::EncodedSection::new("answers", &answers));
+            input.push(&EncodedSection::new("answers", &answers));
             if let Some(event) = event {
-                input.push(&crate::plugin_aot::EncodedSection::new("event", &event));
+                input.push(&EncodedSection::new("event", &event));
             }
             input.finish()
         })
@@ -472,21 +527,35 @@ impl AppState {
     /// Capture only changed sections. State comparisons use the same projections as the encoder.
     fn refresh_aot_input(&self, feed: &mut AotFeed) {
         let mut changed = Section::refresh(&mut feed.workspaces, |old| {
-            old.len() == self.workspaces.len() && old.iter().all(|(id, previous, status)| {
+            old.len() == self.workspaces.len() && old.iter().all(|(id, row)| {
+                let (previous, status) = row.as_ref();
                 self.workspaces.get(id).is_some_and(|ws| {
                     *status == self.workspace_status(id) && plugin_facts::same_workspace(previous, ws)
                 })
             })
-        }, || self.workspaces.iter().map(|(id, ws)| {
-            (id.clone(), ws.clone(), self.workspace_status(id))
-        }).collect());
+        }, |old| {
+            let previous: HashMap<_, _> = old.into_iter().flatten().map(|(id, row)| (id, row)).collect();
+            self.workspaces.iter().map(|(id, ws)| {
+                let status = self.workspace_status(id);
+                let row = previous.get(id).copied().filter(|row| {
+                    row.1 == status && plugin_facts::same_workspace(&row.0, ws)
+                });
+                (id.clone(), row.cloned().unwrap_or_else(|| Arc::new((ws.clone(), status))))
+            }).collect()
+        });
         let revision = self.agents.revision();
         if feed.agents_revision != Some(revision) {
             changed |= Section::refresh(&mut feed.agents, |old| {
                 old.len() == self.agents.len() && old.iter().all(|(id, previous)| {
                     self.agents.get(id).is_some_and(|entry| plugin_facts::same_agent(previous, &entry.snapshot))
                 })
-            }, || self.agents.iter().map(|(id, entry)| (id.clone(), entry.snapshot.clone())).collect());
+            }, |old| {
+                let previous: HashMap<_, _> = old.into_iter().flatten().map(|(id, row)| (id, row)).collect();
+                self.agents.iter().map(|(id, entry)| {
+                    let row = previous.get(id).copied().filter(|row| plugin_facts::same_agent(row, &entry.snapshot));
+                    (id.clone(), row.cloned().unwrap_or_else(|| Arc::new(entry.snapshot.clone())))
+                }).collect()
+            });
             feed.agents_revision = Some(revision);
         }
         let projects = || {
@@ -497,23 +566,30 @@ impl AppState {
             let mut current = projects();
             old.iter().all(|project| current.next().is_some_and(|other| plugin_facts::same_project(project, other)))
                 && current.next().is_none()
-        }, || projects().cloned().collect());
+        }, |_| projects().cloned().collect());
         let fallback = (!self.plugin_settings_cache.contains_key("aliases"))
             .then_some((&self.aliases.revision, &self.aliases.aliases));
         changed |= Section::refresh(&mut feed.settings, |(settings, aliases)| {
             *settings == self.plugin_settings_cache
                 && aliases.as_ref().map(|(rev, values)| (rev, values)) == fallback
-        }, || (self.plugin_settings_cache.clone(), fallback.map(|(rev, values)| (rev.clone(), values.clone()))));
+        }, |_| (self.plugin_settings_cache.clone(), fallback.map(|(rev, values)| (rev.clone(), values.clone()))));
 
-        let context = self.aot_context();
-        feed.urgent |= feed.context.as_ref().is_none_or(|previous| {
-            ["workspaceId", "agentId", "layout", "openScreen", "sortieExplorer", "theme"]
-                .iter().any(|&key| previous.data[key] != context[key])
+        let view = self.aot_view_facts();
+        feed.urgent |= feed.view.as_ref().is_none_or(|previous| {
+            let old = &previous.data;
+            old.workspace != view.workspace || old.agent != view.agent || old.width != view.width
+                || old.screen != view.screen || old.explorer != view.explorer
         });
-        if feed.context.as_ref().is_none_or(|previous| previous.data != context) {
-            feed.context = Some(Arc::new(Section { data: context, encoded: OnceLock::new() }));
+        if feed.view.as_ref().is_none_or(|previous| previous.data != view) {
+            feed.view = Some(Arc::new(Section { data: view.owned(), encoded: OnceLock::new() }));
             changed = true;
         }
+        let colors = self.aot_theme_colors();
+        let theme_changed = Section::refresh(&mut feed.theme, |old| *old == colors, |_| colors);
+        changed |= theme_changed;
+        feed.urgent |= theme_changed;
+        changed |= Section::refresh(&mut feed.hosts, |(host, hosts)| self.aot_hosts_match(host, hosts), |_| self.aot_hosts());
+
         if changed {
             feed.input = Some(feed.input(None, Vec::new()));
         }
@@ -525,30 +601,90 @@ impl AppState {
         self.aot_feed = feed;
     }
 
-    fn aot_context(&self) -> Value {
+    fn aot_view_facts(&self) -> ViewFacts<'_> {
+        let draft = self.active_view == ActiveView::NewWorkspace;
+        let workspace = if draft { &self.new_workspace.workspace_id } else { &self.selected_workspace_id };
+        let composer = if draft { &self.new_workspace.prompt } else { &self.composer_text };
+        ViewFacts {
+            workspace: workspace.as_deref().map(Cow::Borrowed),
+            agent: self.selected_agent_id.as_deref().filter(|_| !draft).map(Cow::Borrowed),
+            composer: Cow::Borrowed(composer),
+            // Plugins also update relative times such as "2m ago".
+            minute: self.frame_now_secs / 60,
+            width: self.aot_viewport_width.max(320.0),
+            screen: self.open_aot_screen_id().map(|(_, id)| Cow::Borrowed(id)),
+            explorer: self.sortie_explorer_workspace().map(|id| (Cow::Borrowed(id), self.sortie_explorer_width())),
+        }
+    }
+
+    fn aot_theme_colors(&self) -> ThemeColors {
         let p = &self.palette;
-        let hex = |c: egui::Color32| {
-            let c = crate::plugin_aot::opaque(p, c);
-            format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
-        };
-        let now_secs = self.frame_now_secs;
-        let connection = match self.connection {
+        [
+            ("surface0", p.surface0),
+            ("surface1", p.surface1),
+            ("surface2", p.surface2),
+            ("border", p.border),
+            ("foreground", p.foreground),
+            ("foregroundMuted", p.foreground_muted),
+            ("foregroundExtraMuted", p.foreground_extra_muted),
+            ("accent", p.accent),
+            ("accentForeground", p.accent_foreground),
+            ("statusSuccess", p.status_success),
+            ("statusWarning", p.status_warning),
+            ("statusDanger", p.status_danger),
+        ].map(|(name, color)| (name, crate::plugin_aot::opaque(p, color)))
+    }
+
+    fn aot_connection_status(&self) -> &'static str {
+        match self.connection {
             ConnectionState::Connected(_) => "online",
             ConnectionState::Connecting(_) => "connecting",
             ConnectionState::Disconnected(_) => "offline",
-        };
+        }
+    }
+
+    fn aot_saved_host_status<'a>(&self, host: &'a crate::config::SavedHost, current: bool) -> &'a str {
+        if current {
+            self.aot_connection_status()
+        } else if host.status.is_empty() {
+            "saved"
+        } else {
+            &host.status
+        }
+    }
+
+    fn aot_hosts_match(&self, host: &Value, hosts: &[Value]) -> bool {
+        if hosts.len() != self.config.hosts.len() {
+            return false;
+        }
+        let mut current_host = None;
+        for (saved, previous) in self.config.hosts.iter().zip(hosts) {
+            let current = saved.is_at(&self.daemon_url);
+            if current && current_host.is_none() {
+                current_host = Some(previous);
+            }
+            if previous["id"] != saved.id || previous["label"] != saved.label
+                || previous["status"] != self.aot_saved_host_status(saved, current)
+            {
+                return false;
+            }
+        }
+        match current_host {
+            Some(current) => host == current,
+            None => host["serverId"].is_null() && host["id"] == self.daemon_url
+                && host["label"] == self.last_connected_hostname.as_ref().unwrap_or(&self.daemon_url).as_str()
+                && host["status"] == self.aot_connection_status(),
+        }
+    }
+
+    fn aot_hosts(&self) -> (Value, Vec<Value>) {
+        let connection = self.aot_connection_status();
         let hosts_list: Vec<serde_json::Value> = self
             .config
             .hosts
             .iter()
             .map(|h| {
-                let status = if h.is_at(&self.daemon_url) {
-                    connection
-                } else if h.status.is_empty() {
-                    "saved"
-                } else {
-                    h.status.as_str()
-                };
+                let status = self.aot_saved_host_status(h, h.is_at(&self.daemon_url));
                 json!({
                     "serverId": h.id,
                     "id": h.id,
@@ -565,56 +701,24 @@ impl AppState {
             },
             |at| hosts_list[at].clone(),
         );
-        let viewport_w = self.aot_viewport_width.max(320.0);
-        let draft = self.active_view == ActiveView::NewWorkspace;
-        json!({
-            "workspaceId": if draft { &self.new_workspace.workspace_id } else { &self.selected_workspace_id },
-            "agentId": self.selected_agent_id.as_deref().filter(|_| !draft),
-            "composerText": if draft { &self.new_workspace.prompt } else { &self.composer_text },
-            // Runs the plugins again for texts such as "2m ago".
-            "minute": now_secs / 60,
-            "layout": {
-                "width": viewport_w,
-                "compact": viewport_w < 620.0,
-            },
-            "host": host,
-            "hosts": hosts_list,
-            "theme": {
-                "colors": {
-                    "surface0": hex(p.surface0),
-                    "surface1": hex(p.surface1),
-                    "surface2": hex(p.surface2),
-                    "border": hex(p.border),
-                    "foreground": hex(p.foreground),
-                    "foregroundMuted": hex(p.foreground_muted),
-                    "foregroundExtraMuted": hex(p.foreground_extra_muted),
-                    "accent": hex(p.accent),
-                    "accentForeground": hex(p.accent_foreground),
-                    "statusSuccess": hex(p.status_success),
-                    "statusWarning": hex(p.status_warning),
-                    "statusDanger": hex(p.status_danger),
-                },
-            },
-            "openScreen": self.open_aot_screen_id().map(|(_, screen_id)| screen_id),
-            "sortieExplorer": self.sortie_explorer_input(),
-        })
+        (host, hosts_list)
     }
 
     fn aot_event(run: u64, ev: &crate::plugin_aot::PluginUiEvent) -> Value {
         match ev {
-                crate::plugin_aot::PluginUiEvent::Press(id) => {
-                    json!({ "kind": "press", "id": id, "gen": run })
-                }
-                crate::plugin_aot::PluginUiEvent::InputChanged { id, value } => {
-                    json!({ "kind": "input", "id": id, "value": value, "gen": run })
-                }
-                crate::plugin_aot::PluginUiEvent::Describe { call } => json!({ "kind": "describe", "call": call }),
-                crate::plugin_aot::PluginUiEvent::Act { id, input, call } => {
-                    json!({ "kind": "act", "id": id, "input": input, "call": call })
-                }
-                crate::plugin_aot::PluginUiEvent::Command { id, args } => {
-                    json!({ "kind": "command", "id": id, "value": args, "gen": run })
-                }
+            crate::plugin_aot::PluginUiEvent::Press(id) => {
+                json!({ "kind": "press", "id": id, "gen": run })
+            }
+            crate::plugin_aot::PluginUiEvent::InputChanged { id, value } => {
+                json!({ "kind": "input", "id": id, "value": value, "gen": run })
+            }
+            crate::plugin_aot::PluginUiEvent::Describe { call } => json!({ "kind": "describe", "call": call }),
+            crate::plugin_aot::PluginUiEvent::Act { id, input, call } => {
+                json!({ "kind": "act", "id": id, "input": input, "call": call })
+            }
+            crate::plugin_aot::PluginUiEvent::Command { id, args } => {
+                json!({ "kind": "command", "id": id, "value": args, "gen": run })
+            }
         }
     }
 
@@ -1238,12 +1342,6 @@ impl AppState {
 
     fn sortie_explorer_width(&self) -> f32 {
         (self.right_explorer_width / 16.0).floor() * 16.0
-    }
-
-    fn sortie_explorer_input(&self) -> Option<serde_json::Value> {
-        self.sortie_explorer_workspace().map(|id| {
-            json!({ "workspaceId": id, "width": self.sortie_explorer_width() })
-        })
     }
 
     pub(super) fn refresh_subscriptions(&mut self) {
