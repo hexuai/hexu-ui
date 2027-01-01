@@ -543,6 +543,13 @@ pub fn tick(now: f64, on: bool) {
     tick_effects(now, on, AnimationEffects::default());
 }
 
+#[cfg(test)]
+pub(crate) fn test_glides() -> Vec<(Id, Rect, Rect)> {
+    MOTION.with_borrow(|m| {
+        m.glides.iter().map(|glide| (glide.id, glide.shown, glide.target)).collect()
+    })
+}
+
 /// Advances the animation clock and reports preference changes that invalidate retained paint.
 pub fn tick_effects(now: f64, on: bool, effects: AnimationEffects) -> bool {
     MOTION.with_borrow_mut(|m| {

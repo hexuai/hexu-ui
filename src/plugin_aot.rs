@@ -2966,7 +2966,18 @@ fn render_row(
     let width = if spread { avail } else { content.min(avail) };
     let seg = segmented_active(p, &flow, style);
     ui.allocate_ui_with_layout(Vec2::new(width, height), layout, |ui| {
-        let seg_pill = seg.map(|_| crate::motion::Pill::new(ui, ui.scope_id().with("aot_seg")));
+        let seg_pill = seg.map(|_| {
+            // Sibling rows share a scope. Include their actions so a shifted allocation
+            // cannot pick up the glide of a different set of buttons.
+            let id = flow.iter().fold(ui.unique_id().with("aot_seg"), |id, child| {
+                if let PluginUiNode::Pressable { action_id, .. } = child {
+                    id.with(action_id)
+                } else {
+                    id
+                }
+            });
+            (id, crate::motion::Pill::new(ui, id))
+        });
         ui.add_space(lead);
         for (index, (child, size)) in flow.iter().zip(&sizes).enumerate() {
             if index > 0 {
@@ -2975,7 +2986,7 @@ fn render_row(
             if push == Some(index) {
                 ui.add_space(free);
             }
-            let shown = if let (Some((active_idx, _, _)), Some(pill)) = (seg, &seg_pill)
+            let shown = if let (Some((active_idx, _, _)), Some((id, pill))) = (seg, &seg_pill)
                 && (index == active_idx || child.flex_weight() > 0.0)
                 && let PluginUiNode::Pressable {
                     children,
@@ -2991,7 +3002,7 @@ fn render_row(
                     let resp =
                         paint_own_button_styled(ui, p, children, btn_style.as_ref(), true, min_w);
                     if index == active_idx {
-                        pill.select(ui, egui::Id::unique(("aot_seg_tab", index)), resp.rect);
+                        pill.select(ui, id.with(index), resp.rect);
                     }
                     let clicked = resp.clicked();
                     if !tip.is_empty() && !tip.eq_ignore_ascii_case(plain_text_of(children).trim())
@@ -3008,7 +3019,9 @@ fn render_row(
                 *event = shown;
             }
         }
-        if let (Some((_, active_fill, radius)), Some(pill)) = (seg, seg_pill) {
+        if let (Some((_, active_fill, radius)), Some((_, pill))) = (seg, seg_pill) {
+            // The old selection can be outside this row after it moves or shrinks.
+            ui.set_clip_rect(ui.clip_rect().intersect(ui.min_rect()));
             pill.paint(ui, radius, active_fill);
         }
     });
@@ -5914,6 +5927,108 @@ mod tests {
                 assert_eq!(sz.y, lh, "{short} wrapped unexpectedly");
             }
         });
+    }
+
+    #[test]
+    fn identical_segmented_groups_keep_independent_clipped_glides() {
+        use serde_json::json;
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let group = |active: usize| {
+            let buttons: Vec<_> = ["A", "B"].into_iter().enumerate().map(|(index, label)| {
+                let fill = if index == active { "#ff0000" } else { "transparent" };
+                json!({
+                    "kind": "pressable", "actionId": label,
+                    "style": { "flexGrow": 1, "backgroundColor": fill },
+                    "children": [{ "kind": "text", "text": label }]
+                })
+            }).collect();
+            json!({
+                "kind": "hstack",
+                "style": { "width": 160, "backgroundColor": "#0000ff" },
+                "children": buttons
+            })
+        };
+        let page = |first| node(json!({
+            "kind": "vstack", "style": { "gap": 12 },
+            "children": [
+                group(first),
+                { "kind": "text", "text": "Text between button groups" },
+                group(1)
+            ]
+        }));
+        let before = page(0);
+        let after = page(1);
+        let frame = |index: u32, tree: &PluginUiNode| {
+            crate::flow::begin_pass(false);
+            crate::motion::tick(1.0 + f64::from(index) / 60.0, true);
+            crate::motion::begin_pass();
+
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                render_plugin_ui_tree(ui, &p, tree);
+            });
+            let mut tracks = Vec::new();
+            let mut pills = Vec::new();
+            let mut text = None;
+            for painted in std::mem::take(&mut output.shapes) {
+                match painted.shape {
+                    egui::Shape::Rect(rect) if rect.fill == Color32::BLUE => tracks.push(rect.rect),
+                    egui::Shape::Rect(rect) if rect.fill == Color32::RED => {
+                        pills.push((rect.rect, painted.clip_rect));
+                    }
+                    egui::Shape::Text(shape) if shape.galley.text() == "Text between button groups" => {
+                        text = Some(Rect::from_min_size(shape.pos, shape.galley.size()));
+                    }
+                    _ => {}
+                }
+            }
+            output.drop_without_applying_deltas();
+
+            let [first_track, second_track] = tracks.try_into().expect("two tracks");
+            let text = text.expect("text between the groups");
+            assert!(first_track.bottom() <= text.top());
+            assert!(text.bottom() <= second_track.top());
+            let [first, second] = pills.try_into().expect("two pills");
+            for ((rect, clip), track) in [(first, first_track), (second, second_track)] {
+                assert!(track.contains_rect(clip), "{track:?} does not contain {clip:?}");
+                let visible = rect.intersect(clip);
+                assert!(visible.is_positive());
+                assert!(!visible.intersects(text));
+            }
+
+            let glides = crate::motion::test_glides();
+            let [(first_id, first_shown, first_target), (second_id, second_shown, second_target)] =
+                glides.try_into().expect("two independent glide entries");
+            assert_ne!(first_id, second_id);
+            assert_eq!((first_shown, second_shown), (first.0, second.0));
+            assert!(first_track.contains_rect(first_target));
+            assert!(second_track.contains_rect(second_target));
+            ([first_id, second_id], [first_shown, second_shown], [first_target, second_target])
+        };
+
+        let (ids, starting, targets) = frame(0, &before);
+        assert_eq!(starting, targets);
+        assert!(starting[0].left() < starting[1].left());
+        assert_eq!(frame(1, &before), (ids, starting, targets));
+
+        let (switched_ids, moving, selected) = frame(2, &after);
+        assert_eq!(switched_ids, ids);
+        assert!(starting[0].left() < moving[0].left());
+        assert!(moving[0].left() < selected[0].left());
+        assert_eq!(moving[1], starting[1]);
+        for index in 3..60 {
+            let (current_ids, shown, targets) = frame(index, &after);
+            assert_eq!(current_ids, ids);
+            assert_eq!(targets, selected);
+            assert_eq!(shown[1], starting[1]);
+        }
+        assert_eq!(frame(60, &after), (ids, selected, selected));
     }
 
     #[test]
