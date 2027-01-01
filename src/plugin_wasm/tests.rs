@@ -141,7 +141,7 @@ fn paint(ctx: &egui::Context, screen: &mut WasmScreen, events: Vec<Event>) -> Fu
     output
 }
 
-fn locate(output: &FullOutput, label: &str) -> Pos2 {
+pub(super) fn locate(output: &FullOutput, label: &str) -> Pos2 {
     output
         .shapes
         .iter()
@@ -219,7 +219,7 @@ fn counter_round_trip() {
     assert_eq!(running.guest.render(b"{}").unwrap().gen_id, 1);
 }
 
-fn measure(label: &str, samples: usize, mut run: impl FnMut()) {
+pub(super) fn measure(label: &str, samples: usize, mut run: impl FnMut()) {
     for _ in 0..10 {
         run();
     }

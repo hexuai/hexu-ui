@@ -1,7 +1,11 @@
-//! Opt-in, import-free core Wasm screen preview. The native plugin loader is independent.
+//! Import-free v1 screen preview and compiled desktop plugin client.
 //! ABI v1 uses a guest-owned 16 KiB input area and a packed output pointer/length.
 
 use crate::plugin_aot::{PluginUiEvent, PluginUiNode, render_plugin_ui_tree};
+#[cfg(not(target_arch = "wasm32"))]
+mod client;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use client::Client;
 use crate::theme::{Palette, ThemeKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -67,11 +71,15 @@ impl Guest {
     }
 
     fn render(&mut self, request: &[u8]) -> Result<Frame, String> {
+        Frame::decode(self.call(request, FUEL)?)
+    }
+
+    fn call(&mut self, request: &[u8], fuel: u64) -> Result<&[u8], String> {
         if request.len() > MESSAGE_BYTES {
             return Err("Request too large".into());
         }
         // Both guest calls share one budget. No fuel carries over to the next event.
-        self.store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+        self.store.set_fuel(fuel).map_err(|e| e.to_string())?;
         let ptr = self
             .input
             .call(&mut self.store, ())
@@ -94,7 +102,7 @@ impl Guest {
             .get(offset..)
             .and_then(|tail| tail.get(..len))
             .ok_or("Invalid output pointer")?;
-        Frame::decode(bytes)
+        Ok(bytes)
     }
 }
 
@@ -165,9 +173,9 @@ fn valid_node(node: &Value, depth: usize, left: &mut usize) -> bool {
                         .all(|child| valid_node(child, depth + 1, left))
                 });
         }
-        Some("text") => &["text", "bold", "muted"],
+        Some("text") => &["text", "bold", "muted", "selectable"],
         Some("button") => &["label", "actionId", "disabled"],
-        Some("input") => &["value", "inputId", "placeholder"],
+        Some("input") => &["value", "inputId", "placeholder", "multiline", "editable"],
         _ => return false,
     };
     fields
