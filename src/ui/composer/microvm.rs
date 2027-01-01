@@ -358,6 +358,8 @@ mod tests {
         }
 
         fn click(&mut self, label: &str) {
+            // The panels of a page take their height from the frame before.
+            self.frame(vec![]);
             let pos = self.position(label);
             self.frame(vec![Event::PointerMoved(pos)]);
             for pressed in [true, false] {
@@ -374,9 +376,9 @@ mod tests {
             self.frame(vec![]);
         }
 
+        /// A submitted action fails in tests, and the composer reports it under the action's name.
         fn take_action(&mut self) -> Option<String> {
-            let target = self.state.composer_microvm.target().cloned().unwrap();
-            self.state.composer_microvm.update(&self.ctx, Some((&target.0, &target.1, &target.2)), true)
+            self.state.toast.take().map(|toast| toast.title)
         }
 
         fn creates_an_agent(&mut self) -> bool {
