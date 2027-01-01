@@ -44,7 +44,8 @@ use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState, VoiceView};
 use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, confirm_dialog, hairline,
+    menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text,
     row_galley_top, row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch,
     tooltip, truncated_galley, wrapped_galley,
@@ -3012,11 +3013,26 @@ fn show_sidebar_section(
     group_heading(ui, p, Icon::LayoutGrid, "Tools & categories", "Pin favorites above the folds. Hiding tools keeps their plugins enabled.");
     changed |= sidebar_options::tools(ui, config, p, &tools);
     ui.add_space(12.0);
+    let asking = egui::Id::unique("settings_sidebar_reset");
     if TextButton::new(ButtonKind::Secondary, "Reset sidebar defaults").icon(Icon::RotateCcw).show(ui, p).clicked() {
-        action.manager_name_changed |= !config.manager_name.is_empty();
-        config.reset_sidebar();
-        action.sidebar_reset = true;
-        changed = true;
+        ui.data_mut(|d| d.insert_temp(asking, true));
+    }
+    if ui.data(|d| d.get_temp::<bool>(asking)).unwrap_or(false) {
+        let content = |ui: &mut Ui| {
+            let lost = "Pins, hidden tools, section order, list options and the Manager chat name go back to their defaults.";
+            ui.label(muted(p, lost));
+        };
+        let confirm = TextButton::new(ButtonKind::Danger, "Reset sidebar");
+        let title = "Reset the sidebar?";
+        if let Some(confirmed) = confirm_dialog(ui.ctx(), p, "reset_sidebar", 420.0, title, content, confirm) {
+            ui.data_mut(|d| d.remove::<bool>(asking));
+            if confirmed {
+                action.manager_name_changed |= !config.manager_name.is_empty();
+                config.reset_sidebar();
+                action.sidebar_reset = true;
+                changed = true;
+            }
+        }
     }
     section_gap(ui);
     group_heading(ui, p, Icon::FolderOpen, "Workspace list details", "Choose what appears in the workspace list.");
