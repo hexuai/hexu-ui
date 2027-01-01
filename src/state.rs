@@ -1352,6 +1352,7 @@ impl AppState {
     pub fn show_toast(&mut self, toast: impl Into<Toast>) {
         self.toast = Some(toast.into().replacing(self.toast.take()));
         self.toast_undo = None;
+        self.sweep.bulk.offer.clear();
     }
 
     /// The whole message on screen.

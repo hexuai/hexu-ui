@@ -205,6 +205,7 @@ pub struct WorkspaceRowLoc {
 #[derive(Clone, Debug, Default)]
 pub struct SidebarTree {
     rows: Vec<SidebarRow>,
+    path_suffixes: HashMap<String, String>,
     fingerprint: Option<u64>,
     dirty: bool,
     /// Parent collapse key for nested project groups (used for folded CPU rollup).
@@ -368,6 +369,12 @@ impl SidebarTree {
         let agents = state.agents_in(ws_id);
         let meta = build_workspace_meta(state, ws, agents, loc.naming);
         let title_str = workspace_row_title(state, ws, loc.naming);
+        let title_str = match self.path_suffixes.get(ws_id) {
+            Some(suffix) if adds_path_detail(state, ws, &title_str, suffix) => {
+                Cow::Owned(format!("{title_str} · {suffix}"))
+            }
+            _ => title_str,
+        };
         if let SidebarRowKind::Workspace {
             workspace_id,
             title,
@@ -553,6 +560,7 @@ impl SidebarTree {
             ^ ((state.config.list_subagents as u64) << 2)
             ^ ((nested as u64) << 1)
             ^ (state.sidebar_filter.len() as u64)
+            ^ ((state.config.workspace_names as u64) << 56)
             ^ state.provider_subagents_version.wrapping_mul(0x517c_c1b7_2722_0a95);
         // The sections go by age.
         let fast_fp = if state.sidebar_grouping == SidebarGrouping::ByActivity {
@@ -570,6 +578,9 @@ impl SidebarTree {
 
     fn rebuild(&mut self, state: &AppState, nested: bool) {
         self.rows.clear();
+        self.path_suffixes = crate::ui::bulk_archive::path_suffixes(state.workspaces.values().map(|ws| {
+            (ws.id.as_str(), ws.sidebar_name(state.config.workspace_names), ws.directory())
+        }));
         self.pinned_section = 0..0;
         self.project_parents.clear();
         self.ws_group_ranges.clear();
@@ -578,6 +589,16 @@ impl SidebarTree {
         if !state.workspaces.is_empty() || !state.empty_projects.is_empty() {
             self.rows.reserve(state.sorted_workspace_ids.len() + 32);
             self.rebuild_from_workspaces(state, nested);
+            for row in &mut self.rows {
+                if let SidebarRowKind::Workspace { workspace_id, title, .. } = &mut row.kind
+                    && let Some(suffix) = self.path_suffixes.get(workspace_id)
+                    && let Some(ws) = state.workspaces.get(workspace_id)
+                    && adds_path_detail(state, ws, title, suffix)
+                {
+                    title.push_str(" · ");
+                    title.push_str(suffix);
+                }
+            }
         } else {
             self.rows.reserve(state.listed_agent_ids.len() + 32);
             self.rebuild_from_agents(state, nested);
@@ -1604,6 +1625,12 @@ fn project_label<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> &'a st
         .map_or_else(|| ws.effective_project_name(), |project| project.effective_name())
 }
 
+fn adds_path_detail(state: &AppState, ws: &WorkspaceDescriptor, title: &str, suffix: &str) -> bool {
+    let names_project = is_main_name(ws.sidebar_name(state.config.workspace_names))
+        && suffix.eq_ignore_ascii_case(project_label(state, ws));
+    !names_project && !title.split(" · ").any(|part| part.eq_ignore_ascii_case(suffix))
+}
+
 /// The title of a workspace's row. One that stands for its project starts with the project's name.
 /// Outside its project's group a main workspace also names the project: beside its own name in
 /// one-line rows, instead of it where the second line has the name.
@@ -2046,6 +2073,34 @@ mod tests {
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state
+    }
+
+    #[test]
+    fn same_name_rows_reuse_path_suffixes_until_workspace_inputs_change() {
+        let mut state = make_workspace_state();
+        state.config.bundle_workspaces = false;
+        state.config.workspace_names = WorkspaceNames::Title;
+        for (id, directory) in [("ws_main", "/one/fix"), ("ws_wt", "/two/fix")] {
+            let ws = state.workspaces.get_mut(id).unwrap();
+            ws.title = Some("Fix".into());
+            ws.workspace_directory = Some(directory.into());
+        }
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        assert_eq!(tree.path_suffixes["ws_main"], "one/fix");
+        assert_eq!(tree.path_suffixes["ws_wt"], "two/fix");
+        assert!(tree.rows().iter().any(|row| matches!(&row.kind,
+            SidebarRowKind::Workspace { title, .. } if title.ends_with(" · one/fix")
+        )));
+
+        // A rebuild replaces the suffix map, so a test entry survives only a cache hit.
+        tree.path_suffixes.insert("test-entry".into(), "cached".into());
+        tree.ensure_fresh(&state, true);
+        assert_eq!(tree.path_suffixes["test-entry"], "cached");
+
+        state.config.workspace_names = WorkspaceNames::Branch;
+        tree.ensure_fresh(&state, true);
+        assert!(tree.path_suffixes.is_empty());
     }
 
     #[test]

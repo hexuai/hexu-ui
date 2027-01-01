@@ -607,7 +607,13 @@ impl AppState {
             return Err(ws);
         };
         let old_status = self.workspace_status(&ws.id);
-        let tree_loc = self.sidebar_tree.locate_workspace_for_update(self, &ws.id);
+        let path_labels_changed = old_ws.directory() != ws.directory()
+            || old_ws.sidebar_name(self.config.workspace_names) != ws.sidebar_name(self.config.workspace_names);
+        let tree_loc = if path_labels_changed {
+            None
+        } else {
+            self.sidebar_tree.locate_workspace_for_update(self, &ws.id)
+        };
         let ws_id = ws.id.clone();
         if let Some(secs) = workspace_own_secs(&ws) {
             if let Some(slot) = self.workspace_own_updated_secs.get_mut(&ws_id) {
