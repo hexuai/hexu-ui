@@ -262,7 +262,7 @@ fn origin_color(p: &Palette, origin: &str) -> Color32 {
 /// The name of an origin that [`classify_worktree_origin`](crate::fs_stats::classify_worktree_origin) gives.
 fn origin_title(origin: &str) -> &str {
     match origin {
-        "paseo" => "Paseo",
+        "paseo" => "hexu",
         "antigravity" => "Antigravity",
         "codex" => "Codex",
         "claude" => "Claude",
@@ -3363,7 +3363,7 @@ mod tests {
             .collect();
         output.drop_without_applying_deltas();
         let named = |name: &str| update.nodes.iter().any(|(_, node)| node.label() == Some(name));
-        for name in ["Prune 1 missing", "Paseo 1", "Repositories", "All", "Missing", "Sort by worktrees", "orbit"] {
+        for name in ["Prune 1 missing", "hexu 1", "Repositories", "All", "Missing", "Sort by worktrees", "orbit"] {
             assert!(named(name), "{name}: {:?}", update.nodes.iter().filter_map(|(_, n)| n.label()).collect::<Vec<_>>());
         }
         for text in ["1 live", "1 missing", "12 files", "old-spike", "missing"] {

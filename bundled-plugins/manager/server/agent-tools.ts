@@ -365,9 +365,9 @@ export function buildManagerAgentTools(deps: {
 
     defineAgentTool({
       name: "manager_detach_subagents",
-      title: "Detach Paseo Subagents",
+      title: "Detach Subagents",
       description:
-        "Detach attached Paseo subagents (labels['paseo.parent-agent-id']) into standalone workspace tabs: one (agentId or query), all in a workspace (fuzzy name or ID) or all of a parent (parentAgentId). Requires confirm: true; dryRun previews. Returns candidates when several match. Never touches the Manager agent.",
+        "Detach attached subagents (labels['paseo.parent-agent-id']) into standalone workspace tabs: one (agentId or query), all in a workspace (fuzzy name or ID) or all of a parent (parentAgentId). Requires confirm: true; dryRun previews. Returns candidates when several match. Never touches the Manager agent.",
       input: z.object({
         agentId: z.string().optional(),
         agentIds: z.array(z.string().min(1)).max(200).optional(),
@@ -485,7 +485,7 @@ export function buildManagerAgentTools(deps: {
 
     defineAgentTool({
       name: "manager_schedule_action",
-      title: "Manage Paseo Schedules",
+      title: "Manage Schedules",
       description:
         "Manage schedules and heartbeats. Create with prompt, cron and either agent or workspace plus provider. Update by scheduleId or query; omitted fields stay. Confirm create, update, run_once and delete; dryRun previews.",
       input: scheduleInput,
@@ -642,7 +642,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_plugins_set_enabled",
       title: "Enable or Disable Plugin",
       description:
-        "Enable or disable a Paseo plugin in daemon config and apply it live in hexu. navigateAndPing: true opens Settings -> Plugins and pings the toggle. Requires confirm: true; dryRun previews.",
+        "Enable or disable a plugin in daemon config and apply it live in hexu. navigateAndPing: true opens Settings -> Plugins and pings the toggle. Requires confirm: true; dryRun previews.",
       input: z.object({
         pluginId: z.string().min(1).max(120),
         enabled: z.boolean(),

@@ -137,7 +137,7 @@ impl FolderSizes {
         let run = Run { results, stop: Arc::clone(&stop), left: due.len() };
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
-            .name("paseo-folder-sizes".into())
+            .name("hexu-folder-sizes".into())
             .spawn(move || measure_all(due, fresh, &tx, &stop, &ctx));
         match spawned {
             Ok(_) => self.run = Some(run),

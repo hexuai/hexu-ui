@@ -198,7 +198,7 @@ impl Worktrees {
         let stop = Arc::new(AtomicBool::new(false));
         let run = Run { news, stop: Arc::clone(&stop), left: 0, measures_all };
         let (folder, ctx) = (PathBuf::from(&self.folder), ctx.clone());
-        let spawned = std::thread::Builder::new().name("paseo-worktree-sizes".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-worktree-sizes".into()).spawn(move || {
             perf::lower_worker_thread_priority();
             read_and_measure(&folder, &known, &skip, &tx, &stop, &ctx);
             drop(tx);

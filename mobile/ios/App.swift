@@ -158,7 +158,7 @@ private struct ConnectionForm: View {
                         .accessibilityLabel("Cancel")
                     }
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("Connect to Paseo")
+                    Text("Connect to a daemon")
                         .font(.largeTitle.bold()).fontDesign(.rounded)
                         .accessibilityAddTraits(.isHeader)
                     HStack(spacing: 12) {
@@ -242,7 +242,7 @@ private struct ConnectionForm: View {
                 endpoint = link
                 error = ""
             } else {
-                error = "No Paseo code found. Choose a clearer image or paste the pairing link."
+                error = "No pairing code found. Choose a clearer image or paste the pairing link."
             }
         }
         .sheet(isPresented: $scanning) {
@@ -327,7 +327,7 @@ private struct ConnectionForm: View {
         let input = address
         let kind = hexu_ui_ios_connection_kind(input)
         guard kind != 0 else {
-            error = "Enter a WebSocket URL or a valid Paseo pairing link"
+            error = "Enter a WebSocket URL or a valid pairing link"
             return
         }
         if kind == 2 {

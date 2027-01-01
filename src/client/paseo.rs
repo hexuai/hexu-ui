@@ -19,7 +19,7 @@ impl Backend for Paseo {
     /// A relay link holds a key.
     fn shown(&self, url: &str) -> String {
         let relay = Connection::parse(url).is_ok_and(|target| target.relay.is_some());
-        if relay { "Paseo relay".into() } else { url.to_owned() }
+        if relay { "Relay".into() } else { url.to_owned() }
     }
 
     fn run<'a>(&'a self, link: &'a mut Link) -> Running<'a> {

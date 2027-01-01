@@ -537,7 +537,7 @@ fn show_tailremote_surface(
                     format!("TailRemote (WebRTC) on {host}: {safe_display_url}"),
                 ));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if TextButton::new(ButtonKind::Ghost, "Switch to VNC (Paseo)")
+                    if TextButton::new(ButtonKind::Ghost, "Switch to VNC")
                         .show(ui, p)
                         .clicked()
                     {
@@ -572,9 +572,9 @@ fn show_tailremote_surface(
     state.cua.tailremote_viewport_focus = None;
     let detail = match state.browser.error.as_deref() {
         Some(err) => format!(
-            "Embedded browser is unavailable ({err}). Open TailRemote in your system browser or switch back to VNC (Paseo)."
+            "Embedded browser is unavailable ({err}). Open TailRemote in your system browser or switch back to VNC."
         ),
-        None => "Embedded browser is unavailable in this session. Open TailRemote in your system browser or switch back to VNC (Paseo).".to_owned(),
+        None => "Embedded browser is unavailable in this session. Open TailRemote in your system browser or switch back to VNC.".to_owned(),
     };
     if empty_state(
         ui,
@@ -590,7 +590,7 @@ fn show_tailremote_surface(
     }
     ui.vertical_centered(|ui| {
         ui.add_space(8.0);
-        if TextButton::new(ButtonKind::Secondary, "Switch to VNC (Paseo)")
+        if TextButton::new(ButtonKind::Secondary, "Switch to VNC")
             .show(ui, p)
             .clicked()
         {
@@ -645,7 +645,7 @@ fn show_tab_desktop_surface(
                         p,
                         Icon::TriangleAlert,
                         Tone::Warning,
-                        &format!("TailRemote unavailable ({err}). Streaming via VNC (Paseo)."),
+                        &format!("TailRemote unavailable ({err}). Streaming via VNC."),
                     );
                 });
         } else if !tr.installed && tr.supported {
@@ -658,7 +658,7 @@ fn show_tab_desktop_surface(
                         ui.label(muted(
                             p,
                             format!(
-                                "Streaming via VNC (Paseo). Optional: install TailRemote on {host} for 120fps WebRTC over Tailscale or LAN."
+                                "Streaming via VNC. Optional: install TailRemote on {host} for 120fps WebRTC over Tailscale or LAN."
                             ),
                         ));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2986,7 +2986,7 @@ mod tests {
         );
         let texts = render_tab_texts(&ctx, &mut state);
         assert!(texts.iter().any(|t| t == "TailRemote"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == "Switch to VNC (Paseo)"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Switch to VNC"), "{texts:?}");
         assert!(
             texts.iter().any(|t| t.contains("https://studio.ts.net:7443/")),
             "expected redacted TailRemote URL, got: {texts:?}"

@@ -3799,7 +3799,7 @@ pub fn prepare_code<'a>(texts: impl Iterator<Item = &'a str>) {
             tokens(&lang, &code);
         }
     };
-    if let Err(error) = std::thread::Builder::new().name("paseo-code".into()).spawn(work) {
+    if let Err(error) = std::thread::Builder::new().name("hexu-code".into()).spawn(work) {
         log::warn!("no thread to colour code ahead: {error}");
     }
 }

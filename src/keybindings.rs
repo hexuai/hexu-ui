@@ -140,7 +140,7 @@ impl ShortcutAction {
             Self::FocusComposer => "Focus message box",
             Self::ToggleDictation => "Start or stop dictation",
             Self::CycleTheme => "Cycle theme",
-            Self::Stroll => "Go for a paseo",
+            Self::Stroll => "Go for a stroll",
             Self::OpenTasks => "Tasks board",
             Self::OpenSettings => "Settings",
         }

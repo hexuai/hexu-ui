@@ -752,7 +752,7 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
     let repository = case.repository(&state.config.bug_reports);
     let limit = if case.is_ugit_failure() {
-        format!("hexu opens fix pull requests in {repository}. Changes inside the Paseo submodule or ugit need a pull request in their own repository.")
+        format!("hexu opens fix pull requests in {repository}. Changes inside the daemon submodule or ugit need a pull request in their own repository.")
     } else if case.is_daemon() {
         format!(
             "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \

@@ -524,7 +524,7 @@ fn popup_usage_sampler() -> &'static std::sync::Arc<PopupUsageSampler> {
         });
         let worker = std::sync::Arc::clone(&sampler);
         let _ = std::thread::Builder::new()
-            .name("paseo-perf-mem".into())
+            .name("hexu-perf-mem".into())
             .spawn(move || {
                 lower_worker_thread_priority();
                 loop {

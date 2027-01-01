@@ -62,7 +62,8 @@ impl Report {
     }
 
     pub fn has_release(&self) -> bool {
-        !self.issues.iter().any(|issue| issue == "Paseo is not installed")
+        // hexu 1.1.10 and older say "Paseo".
+        !self.issues.iter().any(|issue| matches!(issue.as_str(), "hexu-server is not installed" | "Paseo is not installed"))
     }
 
     /// Whether the running hexu daemon is still on an older release than `current`.
@@ -2096,6 +2097,14 @@ mod tests {
         assert!(message.contains("hexu start"));
         assert_eq!(report.issues[1], "other issue");
         assert!(!report.daemon_needs_restart());
+    }
+
+    #[test]
+    fn a_missing_release_is_known_by_its_new_and_old_text() {
+        for issue in ["hexu-server is not installed", "Paseo is not installed"] {
+            assert!(!Report { issues: vec![issue.into()], ..Report::default() }.has_release(), "{issue}");
+        }
+        assert!(Report::default().has_release());
     }
 
     #[test]

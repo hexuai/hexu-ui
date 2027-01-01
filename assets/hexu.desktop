@@ -2,7 +2,7 @@
 Type=Application
 Name=hexu
 GenericName=AI Agent Workspace
-Comment=Fast native desktop client for the Paseo daemon
+Comment=Fast native desktop client for coding agents
 Exec=hexu-ui %u
 Icon=hexu
 Terminal=false

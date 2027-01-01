@@ -52,7 +52,7 @@ try {
     const address = n => n.class === 'android.widget.EditText' && n.password === 'false';
     await type(address, 'invalid');
     await tap('Connect');
-    await find('Enter a WebSocket URL or a valid Paseo pairing link');
+    await find('Enter a WebSocket URL or a valid pairing link');
     await type(address, endpoint);
     await type(n => n.class === 'android.widget.EditText' && n.password === 'true', 'wait');
     await tap('Connect');

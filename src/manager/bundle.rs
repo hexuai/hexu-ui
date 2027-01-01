@@ -178,7 +178,7 @@ impl AppState {
         std::thread::spawn(move || {
             #[cfg(not(test))]
             let home = crate::places::paseo_home()
-                .ok_or_else(|| io::Error::other("Paseo home was not found"));
+                .ok_or_else(|| io::Error::other("The daemon home was not found"));
             #[cfg(test)]
             let home = Ok(home);
             let result = home.and_then(|home| prepare(&home, &server, installed.as_deref(), manual));
@@ -296,7 +296,7 @@ fn prepare(home: &Path, server: &str, installed: Option<&str>, manual: bool) -> 
     let home = std::path::absolute(home)?;
     if !fs::read_to_string(home.join("server-id")).is_ok_and(|id| id.trim() == server) {
         return if manual {
-            Err(io::Error::other("The connected daemon does not match the local Paseo home"))
+            Err(io::Error::other("The connected daemon does not match the local daemon home"))
         } else {
             Ok(Action::Skip)
         };

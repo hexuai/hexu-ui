@@ -250,7 +250,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: null,
     summary:
-      "Install, update, and toggle Paseo and hexu agent skills.",
+      "Install, update, and toggle agent skills.",
     tags: ["skills", "instructions", "reconcile", "hexu-ui"],
   },
   {
@@ -306,7 +306,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: "hexu plugins sync | paseo plugin list",
     shortcut: null,
     summary:
-      "Enable, disable, reload, remove, browse, or inspect logs of Paseo plugins. Target one with settings.plugin.<id> (for example settings.plugin.sortie).",
+      "Enable, disable, reload, remove, browse, or inspect logs of plugins. Target one with settings.plugin.<id> (for example settings.plugin.sortie).",
     tags: ["plugins", "enable", "disable", "reload", "sortie", "cua", "yolo", "alias", "manager"],
   },
   {
@@ -320,7 +320,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: "paseo host list",
     shortcut: null,
     summary:
-      "Switch between local and remote Paseo daemons, pair LAN peers with PIN, configure encrypted relay connections, sync the clipboard.",
+      "Switch between local and remote daemons, pair LAN peers with PIN, configure encrypted relay connections, sync the clipboard.",
     tags: ["clipboard", "connection", "daemon", "host", "remote", "lan", "relay", "pairing", "websocket"],
   },
   {

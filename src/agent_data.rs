@@ -213,7 +213,7 @@ impl AgentData {
         let places = places::places(state);
         let server = self.server.clone();
         let (index, ctx) = (Arc::clone(&self.index), ctx.clone());
-        let spawned = std::thread::Builder::new().name("paseo-agent-data".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-agent-data".into()).spawn(move || {
             let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
             if worker.stopped() {
                 drop(worker);
@@ -358,7 +358,7 @@ impl Known {
         if server.is_some() {
             known.history_issue = History::open(server)
                 .and_then(|history| {
-                    known.read(&history).map_err(|_| "Paseo’s history could not be read.")
+                    known.read(&history).map_err(|_| "The daemon’s history could not be read.")
                 })
                 .err();
         }

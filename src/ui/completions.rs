@@ -175,7 +175,7 @@ fn file_offer(hit: &FileHit) -> Offer {
 }
 
 fn format_session_reference(entry: &AgentEntry, agent_id: &str) -> String {
-    format!("Paseo session {:?} (agent ID: {agent_id})", entry.snapshot.display_title())
+    format!("hexu session {:?} (agent ID: {agent_id})", entry.snapshot.display_title())
 }
 
 pub(crate) fn session_reference(state: &AppState, agent_id: &str) -> Option<String> {
@@ -654,8 +654,8 @@ mod tests {
         assert_eq!(complete("see @ma", 7, "\"src/main.rs\" "), ("see \"src/main.rs\" ".into(), 18));
         assert_eq!(complete("see @ma now", 7, "\"src/main.rs\" "), ("see \"src/main.rs\" now".into(), 18));
         assert_eq!(
-            complete("see @ma\u{a0}now", 7, "Paseo session \"Main\" (agent ID: main-id) "),
-            ("see Paseo session \"Main\" (agent ID: main-id)\u{a0}now".into(), 45),
+            complete("see @ma\u{a0}now", 7, "hexu session \"Main\" (agent ID: main-id) "),
+            ("see hexu session \"Main\" (agent ID: main-id)\u{a0}now".into(), 45),
         );
         assert_eq!(complete("/fi", 3, "/fix "), ("/fix ".into(), 5));
     }
@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(offers[0].kind, OfferKind::Session);
         assert_eq!(offers[0].label, "Fix \"tabs\"");
         assert_eq!(offers[0].after, "hexu-ui · new-id");
-        assert_eq!(offers[0].insert, "Paseo session \"Fix \\\"tabs\\\"\" (agent ID: new-id) ");
+        assert_eq!(offers[0].insert, "hexu session \"Fix \\\"tabs\\\"\" (agent ID: new-id) ");
         let by_id = session_offers("old-id", None, agents.iter().map(|(id, entry)| (id, entry)), 1);
         assert_eq!(by_id.len(), 1);
         assert!(by_id[0].insert.ends_with("(agent ID: old-id) "));
@@ -716,7 +716,7 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         };
-        assert_eq!(pass(vec![tab]), "Paseo session \"Running task\" (agent ID: agent-0) ");
+        assert_eq!(pass(vec![tab]), "hexu session \"Running task\" (agent ID: agent-0) ");
     }
 
     #[test]

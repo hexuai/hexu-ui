@@ -214,7 +214,7 @@ impl CrashLog {
             ("Kind", match self.kind {
                 Kind::Panic => "panic",
                 Kind::Signal => "signal",
-                Kind::Daemon => "end of the Paseo daemon",
+                Kind::Daemon => "end of the daemon",
                 Kind::Cli => "uncaught CLI error",
             }),
             ("The app", match (self.kind, self.ended) {

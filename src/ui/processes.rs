@@ -651,7 +651,7 @@ fn build_tree(state: &AppState) -> Vec<Node> {
         roots.push(Node::with_session(
             RowKind::Paseo,
             "paseo".into(),
-            "Paseo".into(),
+            "Daemon".into(),
             nodes,
             sd,
             sn,
@@ -3600,7 +3600,7 @@ fn show_listening_ports_bar(
             let owner_label = match agent_id.as_deref().and_then(|id| state.agents.get(id)) {
                 Some(entry) => entry.snapshot.display_title().to_owned(),
                 None => match &proc.owner {
-                    Owner::Paseo => "Paseo".to_owned(),
+                    Owner::Paseo => "Daemon".to_owned(),
                     Owner::Terminal { .. } => "Terminal".to_owned(),
                     Owner::Script { name, .. } => name.clone(),
                     Owner::Agent { id, .. } => id.clone(),
@@ -3792,7 +3792,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         }
         let (label, filter_key, color) = match &share.kind {
             RowKind::Project { label, .. } => (label.clone(), label.clone(), identity_color(label)),
-            RowKind::Paseo => ("Paseo".to_owned(), "paseo".to_owned(), p.accent_bright),
+            RowKind::Paseo => ("Daemon".to_owned(), "paseo".to_owned(), p.accent_bright),
             RowKind::Leftover => (
                 "Not in the sidebar".to_owned(),
                 "not in the sidebar".to_owned(),
@@ -4450,8 +4450,8 @@ fn show_row(
         }
         RowKind::Paseo => {
             paint_icon(ui, Icon::Server, icon_at, 16.0, p.foreground_muted);
-            let title = "Paseo";
-            let detail = if list.can_end { "daemon, plugins and hexu" } else { "daemon and plugins" };
+            let title = "Daemon";
+            let detail = if list.can_end { "with plugins and hexu" } else { "with plugins" };
             let width = paint_truncated_text(
                 ui.painter(),
                 name_at,
