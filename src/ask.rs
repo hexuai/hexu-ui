@@ -84,6 +84,8 @@ pub enum Ask {
     Rename { target: RenameTarget, name: String },
     /// Sessions of a provider that Paseo does not list, for the search that `generation` counts.
     ImportableSessions { provider: String, cwd: Option<String>, query: String, limit: u32, generation: u64 },
+    DiscoverLiveSessions { generation: u64 },
+    HandoffLiveSession { token: String, stop_external: bool },
     /// Makes an agent of a session, in the workspace of its folder unless one is given. `key` is how
     /// the page knows it.
     ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },

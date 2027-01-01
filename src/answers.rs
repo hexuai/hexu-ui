@@ -415,6 +415,8 @@ impl AppState {
                 }
             }
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
+            Ask::DiscoverLiveSessions { generation } => self.take_live_sessions(generation, output),
+            Ask::HandoffLiveSession { token, .. } => self.take_handoff(&token, output),
             Ask::ImportSession { key, .. } => self.take_import(&key, output),
             Ask::CompactDaemonDatabase { .. } => {
                 if !self.daemon_db_compact.in_flight {
@@ -596,6 +598,7 @@ impl AppState {
             self.show_toast(Toast::failed("The import stopped").detail("The connection dropped"));
         }
         self.session_import.disconnected();
+        self.live_cli.reset();
         if self.daemon_db_compact.in_flight {
             self.daemon_db_compact.in_flight = false;
             self.daemon_db_compact.mode = None;
