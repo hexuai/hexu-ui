@@ -19,6 +19,8 @@ flowchart LR
 
 The Paseo backend continues to handle wire protocol, authentication, and pairing in 1.0. The UI's Paseo adapter uses JSON over WebSocket and supports negotiated binary framing on native clients. It can also connect directly to upstream Paseo for interoperability.
 
+After a failed attempt or a dropped connection the client waits 250 ms and doubles the wait with each further failure, up to 5 s for a daemon on this machine and 30 s for another host. Each wait is up to a quarter shorter at random. Only a completed sign-in, a system wake, or Reconnect starts again at 250 ms. Focusing the window tries at once.
+
 Future backends can use the same UI and gateway endpoint by implementing the server's `Backend` trait and honoring the client protocol. See the [server architecture](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md) for the gateway and backend contract and the [Hexu roadmap](https://github.com/hexuai/hexu/blob/main/docs/roadmap.md) for planned changes.
 
 ## Rendering and hot paths

@@ -42,6 +42,7 @@ use crate::turbopaseo::{TpC2sOp, TurbopaseoClientSession, agent_action, simple_r
 use base64::Engine as _;
 use crossbeam_channel::Sender;
 use serde_json::json;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use crate::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -62,6 +63,71 @@ const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Wall-clock vs monotonic-clock divergence or tick pause threshold indicating system suspend.
 const SLEEP_WAKE_JUMP_MS: u64 = 4_000;
 const SLEEP_WAKE_TICK_GAP: Duration = Duration::from_secs(5);
+
+/// Wait before the first retry. Each further failure doubles it.
+const FIRST_RETRY: Duration = Duration::from_millis(250);
+/// Longest wait for a daemon on this machine, which is usually just restarting.
+const MAX_LOCAL_RETRY: Duration = Duration::from_secs(5);
+/// Longest wait for another host, which can be off for hours.
+const MAX_REMOTE_RETRY: Duration = Duration::from_secs(30);
+
+fn next_retry(wait: Duration, url: &str) -> Duration {
+    let max = if crate::cua::shm::is_local_daemon_url(url) { MAX_LOCAL_RETRY } else { MAX_REMOTE_RETRY };
+    (wait * 2).min(max)
+}
+
+/// Shortens the wait by up to a quarter, so that windows do not all return to a restarted host at once.
+fn jittered(wait: Duration, random: u64) -> Duration {
+    wait * (75 + (random % 26) as u32) / 100
+}
+
+/// Why the wait for the next attempt to connect ended.
+enum Wake {
+    /// The time is up, or the user came back to the window.
+    Retry,
+    /// The machine was suspended, so earlier failures say nothing about the network now.
+    Resumed,
+    Reconnect { url: String, password: Option<String> },
+    WindowClosed,
+}
+
+/// Answers commands while it waits. Only those named in [`Wake`] end the wait early.
+async fn wait_to_retry(
+    wait: Duration,
+    cmd_rx: &mut mpsc::UnboundedReceiver<UiCommand>,
+    requests: &mut Requests,
+    event_tx: &Sender<DaemonEvent>,
+    egui_ctx: &egui::Context,
+) -> Wake {
+    let sleep = tokio::time::sleep(wait);
+    tokio::pin!(sleep);
+    let mut clock = tokio::time::interval(Duration::from_secs(1));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (mut last_mono, mut last_wall_ms) = (Instant::now(), now_millis());
+    loop {
+        tokio::select! {
+            () = &mut sleep => return Wake::Retry,
+            _ = clock.tick() => {
+                let (now_mono, now_wall_ms) = (Instant::now(), now_millis());
+                if detect_sleep_wake_jump(last_mono, now_mono, last_wall_ms, now_wall_ms) {
+                    return Wake::Resumed;
+                }
+                (last_mono, last_wall_ms) = (now_mono, now_wall_ms);
+            }
+            cmd = cmd_rx.recv() => match cmd {
+                None => return Wake::WindowClosed,
+                Some(UiCommand::Reconnect { url, password }) => return Wake::Reconnect { url, password },
+                Some(cmd) => {
+                    let was_focused = requests.presence.focused;
+                    handle_offline_command(cmd, requests, event_tx, egui_ctx);
+                    if requests.presence.focused && !was_focused {
+                        return Wake::Retry;
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn closed_reason(handshake_accepted: bool) -> &'static str {
     if handshake_accepted {
@@ -117,7 +183,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
     let event_tx = link.event_tx.clone();
     let egui_ctx = link.egui_ctx.clone();
     let client_id = format!("hexu-ui-{}", now_millis());
-    let mut backoff = Duration::from_millis(250);
+    let mut backoff = FIRST_RETRY;
     let (browser_reply_tx, mut browser_reply_rx) = mpsc::unbounded_channel::<String>();
     let (cua_wire_tx, mut cua_wire_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (upload_ready_tx, mut upload_ready_rx) = mpsc::unbounded_channel::<PreparedUploadOutcome>();
@@ -196,9 +262,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
             handle_offline_command(cmd, &mut requests, &event_tx, &egui_ctx);
         }
         match DaemonSocket::connect(&url, password.as_deref()).await {
-            Ok((mut socket, daemon_password)) => {
-                backoff = Duration::from_millis(250);
-
+            Ok((mut socket, daemon_password)) => 'attempt: {
                 // 1. Send hello handshake immediately (with persistent Ed25519 device key).
                 let pinned_key = crate::connection::Connection::parse(&url)
                     .ok()
@@ -238,8 +302,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             reason: "The connection closed while sending the daemon handshake. Check that the host is online and retry.".into(),
                         },
                     );
-                    tokio::time::sleep(backoff).await;
-                    continue;
+                    break 'attempt;
                 }
 
                 let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
@@ -1429,7 +1492,6 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 now_mono,
                             ) {
                                 log::warn!(target: super::LOG_TARGET, "daemon connection stalled: {reason}");
-                                backoff = Duration::from_millis(250);
                                 disconnected_emitted = true;
                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: reason.into() });
                                 break;
@@ -1507,6 +1569,10 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                     }
                 }
 
+                // An open socket proves little: a relay or a daemon that refuses the sign-in opens one too.
+                if requests.handshake_accepted || reconnect_requested {
+                    backoff = FIRST_RETRY;
+                }
                 if !disconnected_emitted && !reconnect_requested {
                     emit(
                         &event_tx,
@@ -1755,32 +1821,17 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
             }
         }
 
-        // Back off, waking immediately only on timer expiry or user-requested reconnect.
-        // Non-reconnect commands (Presence, SetActiveWorkspace, refused commands) are processed
-        // without cutting the backoff timer short.
-        let sleep = tokio::time::sleep(backoff);
-        tokio::pin!(sleep);
-        loop {
-            tokio::select! {
-                () = &mut sleep => {
-                    backoff = (backoff * 2).min(Duration::from_secs(5));
-                    break;
-                }
-                maybe_cmd = link.cmd_rx.recv() => {
-                    let Some(cmd) = maybe_cmd else { return Exit::WindowClosed; };
-                    match cmd {
-                        UiCommand::Reconnect { url: new_url, password: new_pw } => {
-                            let host_changed = new_url != url;
-                            url = new_url;
-                            password = new_pw;
-                            requests.reset_for_host_switch(host_changed);
-                            backoff = Duration::from_millis(250);
-                            break;
-                        }
-                        other => handle_offline_command(other, &mut requests, &event_tx, &egui_ctx),
-                    }
-                }
+        let random = RandomState::new().build_hasher().finish();
+        match wait_to_retry(jittered(backoff, random), &mut link.cmd_rx, &mut requests, &event_tx, &egui_ctx).await {
+            Wake::Retry => backoff = next_retry(backoff, &url),
+            Wake::Resumed => backoff = FIRST_RETRY,
+            Wake::Reconnect { url: new_url, password: new_pw } => {
+                requests.reset_for_host_switch(new_url != url);
+                url = new_url;
+                password = new_pw;
+                backoff = FIRST_RETRY;
             }
+            Wake::WindowClosed => return Exit::WindowClosed,
         }
     }
 }

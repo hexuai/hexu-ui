@@ -1049,8 +1049,9 @@ struct TcpTransport {
 
 impl TcpTransport {
     async fn connect(addr: &str) -> Result<Self, String> {
-        let stream = tokio::net::TcpStream::connect(addr)
+        let stream = tokio::time::timeout(std::time::Duration::from_secs(12), tokio::net::TcpStream::connect(addr))
             .await
+            .map_err(|_| "Connection timed out")?
             .map_err(|e| format!("TCP TP3 connect failed ({addr}): {e}"))?;
         let _ = stream.set_nodelay(true);
         Ok(Self {
