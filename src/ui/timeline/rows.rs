@@ -687,6 +687,7 @@ fn show_next_row(
             let downstream = &rows[i + 1..];
             let end = downstream.iter().position(|row| matches!(row.kind, TimelineRowKind::User { .. }));
             let turn_rows = &downstream[..end.unwrap_or(downstream.len())];
+            crate::ui::turn_changes::show(ui, ctx.p, rows[i].id, ctx.cwd.unwrap_or_default(), turn_rows);
             let active = end.is_none() && ctx.live;
             let folds = ctx.opts.display == ChatDisplay::CollapseTurns && folded_until(rows, i + 1, ctx.live).is_some();
             let above = ui.cursor().top();
