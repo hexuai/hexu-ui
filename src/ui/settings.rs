@@ -1190,6 +1190,7 @@ fn show_experimental_section(
 ) {
     let detail = "Opt-in features under active development. They can change, have rough edges or be removed.";
     group_heading(ui, p, Icon::Sparkles, "Experimental", detail);
+    ui.add_space(8.0);
     let (agents, for_plugins) = EXPERIMENTAL_FEATURES.split_at(EXPERIMENTAL_PLUGINS_AT);
     for (title, detail, features) in [
         ("Agents and resources", "How and where agents run.", agents),
@@ -1264,7 +1265,7 @@ fn show_risk(ui: &mut Ui, p: &Palette, risk: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
         badge(ui, p, Tone::Warning, "Experimental");
-        ui.label(muted(p, risk));
+        ui.label(muted(p, risk).font(ui_font(Weight::Regular, 12.0)));
     });
 }
 
