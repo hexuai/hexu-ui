@@ -445,7 +445,7 @@ mod tests {
         let mut frame = |events| {
             let mut height = 0.0;
             let mut clicked = false;
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     events,
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
@@ -466,7 +466,7 @@ mod tests {
                     height = ui.cursor().top() - top.y;
                 },
             );
-            drop(output);
+            output.textures_delta.clear();
             (position, height, clicked)
         };
         let (at, collapsed, _) = frame(Vec::new());
