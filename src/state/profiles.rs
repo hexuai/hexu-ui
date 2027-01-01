@@ -187,8 +187,10 @@ mod tests {
                 state.open_new_agent_in_workspace(Some("w".into()));
             }
             assert_eq!(state.available_profiles().count(), 1);
-            state.daemon_config.as_mut().unwrap().agent_profiles[0]
-                .extra.insert(CUA_PROFILE_KEY.into(), json!(false));
+            let profile = state.daemon_config.as_mut().unwrap().agent_profiles.iter_mut()
+                .find(|profile| profile.id == "one" && profile.name == "Review")
+                .unwrap();
+            profile.extra.insert(CUA_PROFILE_KEY.into(), json!(false));
             assert!(state.select_profile("one"));
             state.create_new_agent(&ctx);
             let cmd = std::iter::from_fn(|| sent.try_recv().ok())
