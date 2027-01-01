@@ -291,7 +291,7 @@ async function main(): Promise<void> {
       env: {
         ...env, DISPLAY: `:${displayNumber}`, LIBGL_ALWAYS_SOFTWARE: "1",
         HEXU_UI_SCRIPT: phases.map((phase) =>
-          `upstream.${phase}=${["conversation", "terminal"].includes(phase) ? 12 : 1}`).concat("upstream.idle=1").join(","),
+          `upstream.${phase}=${["conversation", "terminal"].includes(phase) || phase.startsWith("s-") ? 12 : 1}`).concat("upstream.idle=1").join(","),
         HEXU_UI_SCRIPT_PROGRESS: "1", HEXU_UI_SHOTS: shots, RUST_LOG: "hexu_ui=warn",
       },
     });
