@@ -3026,42 +3026,27 @@ impl AppState {
                         self.working_open = desired_expanded.unwrap_or(!self.working_open);
                         "sidebar.fold.working".to_owned()
                     }
-                    "work" | "tasks" | "tasks_and_runs" | "tasks & runs" => {
-                        let key = "tools/work/closed";
+                    name => {
+                        use crate::config::ToolCategory;
+                        let category = match name {
+                            "work" | "tasks" | "tasks_and_runs" | "tasks & runs" => ToolCategory::Work,
+                            "setup" | "skills" | "skills_and_shortcuts" => ToolCategory::Skills,
+                            "monitor" | "monitoring" | "views" => ToolCategory::Views,
+                            "system" => ToolCategory::System,
+                            "maintenance" | "agent_controls" | "agent controls" | "safety" => ToolCategory::Safety,
+                            _ => {
+                                let Some(category) = ToolCategory::ALL.into_iter().find(|c| c.title().eq_ignore_ascii_case(name)) else {
+                                    return false;
+                                };
+                                category
+                            }
+                        };
+                        let key = category.fold_key();
                         let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
                         let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
                         crate::session::remember_flag(key, closed);
                         format!("sidebar.section.{key}")
                     }
-                    "setup" | "skills_and_shortcuts" | "skills & shortcuts" => {
-                        let key = "tools/setup/closed";
-                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
-                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
-                        crate::session::remember_flag(key, closed);
-                        format!("sidebar.section.{key}")
-                    }
-                    "monitor" | "monitoring" => {
-                        let key = "tools/monitor/closed";
-                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
-                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
-                        crate::session::remember_flag(key, closed);
-                        format!("sidebar.section.{key}")
-                    }
-                    "maintenance" | "agent_controls" | "agent controls" => {
-                        let key = "tools/maintenance/closed";
-                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
-                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
-                        crate::session::remember_flag(key, closed);
-                        format!("sidebar.section.{key}")
-                    }
-                    "plugins" => {
-                        let key = "tools/plugins/closed";
-                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
-                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
-                        crate::session::remember_flag(key, closed);
-                        format!("sidebar.section.{key}")
-                    }
-                    _ => return false,
                 };
                 self.changes.pane(Pane::Sidebar);
                 crate::ui::ping::trigger_subtle(ctx, target_id, None);
