@@ -544,6 +544,7 @@ pub struct AppState {
     pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
     /// Background work that was asked to stop.
     pub stopping_work: HashSet<String>,
+    pub(crate) activity_inspector: crate::ui::activity_inspector::ActivityInspector,
     /// The background work that has to stop before the tab of an agent closes, by agent.
     pub closing_tabs: HashMap<String, HashSet<String>>,
     /// Closed tabs whose running agent was cancelled on close; cleared once the agent stops so
@@ -950,6 +951,7 @@ impl AppState {
             file_hits: crate::answers::FileHits::default(),
             background_work: HashMap::new(),
             stopping_work: HashSet::new(),
+            activity_inspector: Default::default(),
             closing_tabs: HashMap::new(),
             cancelling_closed_tabs: HashSet::new(),
             alerted: HashSet::new(),
@@ -1642,6 +1644,7 @@ impl AppState {
         self.queue = Default::default();
         self.stopping_work.clear();
         self.background_work.clear();
+        self.activity_inspector.clear();
         self.confirmed_daemon_config = None;
         self.pending_daemon_config_saves = 0;
         self.daemon_db_compact.in_flight = false;

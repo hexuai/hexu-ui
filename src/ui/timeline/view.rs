@@ -67,6 +67,9 @@ pub fn show_timeline_for(
     if is_active_pane {
         state.find.clear_scrolled();
     }
+    if crate::ui::activity_inspector::show(ui, state, &agent_id, pane_id) {
+        return;
+    }
     find::prepare(state, &agent_id);
     let agent = state.agents.get(&agent_id).map(|a| &a.snapshot);
     let permissions = agent

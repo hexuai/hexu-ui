@@ -330,6 +330,24 @@ enum ItemSource {
 }
 
 impl AgentTimeline {
+    pub(super) fn live_step_duration(&self, live: &LiveItem) -> Option<i64> {
+        let TimelineItem::ToolCall { call_id, status, .. } = &live.item else {
+            return None;
+        };
+        if !matches!(status.as_str(), "completed" | "failed" | "canceled") {
+            return None;
+        }
+        let &index = self.call_id_index.get(call_id)?;
+        let TimelineRowKind::ToolCall { timing, .. } = &self.rows.get(index)?.kind else {
+            return None;
+        };
+        let start = timing.start_ms?;
+        let finish = timing.finish_ms.or_else(|| {
+            Some(live.timestamp.parse::<jiff::Timestamp>().ok()?.as_millisecond())
+        })?;
+        (finish >= start).then_some(finish - start)
+    }
+
     fn bump_revision(&mut self) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
