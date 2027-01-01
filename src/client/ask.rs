@@ -11,6 +11,9 @@ impl Ask {
             Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
+            Self::InstallPinnedPlugin { source, commit, .. } => {
+                json!({"type": "plugin.source.install.request", "source": source, "ref": commit})
+            }
             Self::EnablePluginsForRepo(_) | Self::EnablePluginsForManager(_) => {
                 return crate::protocol::build_set_daemon_config(request_id, &json!({"pluginsEnabled": true}));
             }

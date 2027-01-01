@@ -4,6 +4,7 @@
 //! Deep links never execute shell commands or open arbitrary external schemes.
 
 use crate::client::check_address;
+use crate::plugin_link::{DEFAULT_REGISTRY, is_plugin_id, registry_url};
 use percent_encoding::percent_decode_str;
 use std::fmt;
 #[cfg(any(unix, windows, test))]
@@ -47,6 +48,8 @@ pub enum DeepLink {
     Terminal { terminal_id: String },
     /// Opens Settings, optionally jumping to a named section.
     Settings { section: Option<String> },
+    /// Asks the reader whether to install a registry plugin. Never installs by itself.
+    PluginInstall { id: String, registry: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +63,8 @@ pub enum DeepLinkError {
     MissingTarget,
     InvalidIdentifier,
     UnsupportedRoute(String),
+    InvalidPluginId,
+    InvalidRegistry,
 }
 
 impl fmt::Display for DeepLinkError {
@@ -74,6 +79,8 @@ impl fmt::Display for DeepLinkError {
             Self::MissingTarget => f.write_str("deep link is missing a target identifier"),
             Self::InvalidIdentifier => f.write_str("deep link contains an unsafe identifier"),
             Self::UnsupportedRoute(route) => write!(f, "unsupported deep-link route: {route}"),
+            Self::InvalidPluginId => f.write_str("plugin link needs a lowercase owner/slug ID"),
+            Self::InvalidRegistry => f.write_str("plugin link registry must be a public HTTPS URL without credentials"),
         }
     }
 }
@@ -127,6 +134,35 @@ fn validate_section_name(raw: &str) -> Result<String, DeepLinkError> {
     Ok(id.to_ascii_lowercase())
 }
 
+/// `hexu://plugin/install/<owner>/<slug>` or `hexu://plugins/<owner>/<slug>`. Reads the path as
+/// typed, so URL normalization cannot turn an unsafe ID into a valid one.
+fn parse_plugin_link(trimmed: &str, url: &Url, route: &str) -> Result<DeepLink, DeepLinkError> {
+    let after_scheme = trimmed.get(url.scheme().len() + 3..).ok_or(DeepLinkError::InvalidUrl)?;
+    let before_query = after_scheme.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = before_query.split_once('/').unwrap_or((before_query, ""));
+    if !authority.eq_ignore_ascii_case(route) || url.fragment().is_some() {
+        return Err(DeepLinkError::InvalidUrl);
+    }
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let id = match path.split('/').collect::<Vec<_>>()[..] {
+        ["install", owner, slug] => format!("{owner}/{slug}"),
+        [owner, slug] if route == "plugins" => format!("{owner}/{slug}"),
+        _ => return Err(DeepLinkError::InvalidPluginId),
+    };
+    if !is_plugin_id(&id) {
+        return Err(DeepLinkError::InvalidPluginId);
+    }
+    let mut registry = None;
+    for (key, value) in url.query_pairs() {
+        if key != "registry" || registry.is_some() {
+            return Err(DeepLinkError::InvalidUrl);
+        }
+        registry = Some(registry_url(&value).ok_or(DeepLinkError::InvalidRegistry)?);
+    }
+    let registry = registry.unwrap_or_else(|| DEFAULT_REGISTRY.to_owned());
+    Ok(DeepLink::PluginInstall { id, registry })
+}
+
 /// Parses and validates a hexu-ui URL into a safe [`DeepLink`].
 pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
     let trimmed = raw.trim();
@@ -158,6 +194,9 @@ pub fn parse(raw: &str) -> Result<DeepLink, DeepLinkError> {
     }
 
     let route = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if matches!(route.as_str(), "plugin" | "plugins") {
+        return parse_plugin_link(trimmed, &url, &route);
+    }
     let raw_segments: Vec<&str> = url
         .path_segments()
         .map(|segs| segs.filter(|s| !s.is_empty()).collect())
@@ -834,6 +873,48 @@ mod tests {
     use serde_json::json;
 
     const SCHEME_CASES: [&str; 6] = ["hexu", "HEXU", "Hexu", "paseo", "PASEO", "Paseo"];
+
+    #[test]
+    fn plugin_links_name_one_plugin_and_a_safe_registry() {
+        let install = |id: &str, registry: &str| {
+            Ok(DeepLink::PluginInstall { id: id.into(), registry: registry.into() })
+        };
+        for link in [
+            "hexu://plugin/install/maci0/paseo-alias",
+            "hexu://plugins/maci0/paseo-alias",
+            "hexu://plugin/install/maci0/paseo-alias/",
+            "paseo://plugin/install/maci0/paseo-alias",
+        ] {
+            assert_eq!(parse(link), install("maci0/paseo-alias", DEFAULT_REGISTRY), "{link}");
+        }
+        assert_eq!(
+            parse("hexu://plugin/install/a/b?registry=https%3A%2F%2Fplugins.example.com%2Fhub%2F"),
+            install("a/b", "https://plugins.example.com/hub"),
+        );
+        for id in [
+            "a", "a/b/c", "A/b", "a/b_c", "a/-b", "a/b-", "a--b/c", "a//b", "a/b%2F..", "a/%2e%2e",
+            "a/..", "x/%2e%2e/a/b", "a\\b/c", "a/b.git", "a/b@main", "a/b%20c",
+        ] {
+            assert!(parse(&format!("hexu://plugin/install/{id}")).is_err(), "{id}");
+        }
+        for link in [
+            "hexu://plugin/a/b",
+            "hexu://plugin/remove/a/b",
+            "hexu://user:secret@plugin/install/a/b",
+            "hexu://plugin:1/install/a/b",
+            "hexu://plugin/install/a/b#offer=x",
+            "hexu://plugin/install/a/b?auto=1",
+            "hexu://plugin/install/a/b?registry=http://plugins.example.com",
+            "hexu://plugin/install/a/b?registry=https://user:secret@plugins.example.com",
+            "hexu://plugin/install/a/b?registry=https://127.0.0.1/hub",
+            "hexu://plugin/install/a/b?registry=https://localhost",
+            "hexu://plugin/install/a/b?registry=https://nas.local",
+            "hexu://plugin/install/a/b?registry=file:///etc",
+            "hexu://plugin/install/a/b?registry=https://a.example.com&registry=https://b.example.com",
+        ] {
+            assert!(parse(link).is_err(), "{link}");
+        }
+    }
 
     #[test]
     fn deep_link_schemes_share_routes_and_validation() {
