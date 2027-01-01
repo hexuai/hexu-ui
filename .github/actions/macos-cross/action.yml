@@ -1,0 +1,32 @@
+name: Prepare SDK-free macOS cross-builds
+description: Install the Linux tools and selected Darwin Rust target
+inputs:
+  target:
+    description: Darwin Rust target
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Rust, LLVM and Zig
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        if ! test -x /usr/lib/llvm-18/bin/llvm-objcopy || ! command -v cmake >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-18 cmake
+        fi
+        rustup toolchain install 1.101.0 --profile minimal --target "$TARGET"
+        printf '%s\n' RUSTUP_TOOLCHAIN=1.101.0 >> "$GITHUB_ENV"
+        tools_dir="$HOME/.cache/hexu-ci-tools"
+        mkdir -p "$tools_dir"
+        archive="$tools_dir/zig-x86_64-linux-0.17.1.tar.xz"
+        zig_sha256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        if ! [[ -f "$archive" ]] || ! printf '%s  %s\n' "$zig_sha256" "$archive" | sha256sum --check --status; then
+          tmp=$(mktemp "$tools_dir/zig.XXXXXX")
+          curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o "$tmp"
+          printf '%s  %s\n' "$zig_sha256" "$tmp" | sha256sum --check
+          mv -f "$tmp" "$archive"
+        fi
+        tar -xf "$archive" -C "$RUNNER_TEMP"
+        printf '%s\n' /usr/lib/llvm-18/bin "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=hexu
+GenericName=AI Agent Workspace
+Comment=Fast native desktop client for the Paseo daemon
+Exec=hexu-ui %u
+Icon=hexu
+Terminal=false
+Categories=Development;
+MimeType=x-scheme-handler/hexu;x-scheme-handler/paseo;
+StartupWMClass=hexu
+StartupNotify=true
+Keywords=hexu;paseo;claude;codex;opencode;pi;omp;antigravity;grok;gemini;cursor;copilot;agent;ai;coding;

@@ -1,0 +1,92 @@
+name: hexu-ui Web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexu-ui-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - name: Install Bun
+        env:
+          BUN_VERSION: 1.5.0
+          BUN_SHA256: a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+        run: |
+          tools_dir="$HOME/.cache/hexu-ci-tools"
+          mkdir -p "$tools_dir"
+          archive="$tools_dir/bun-v$BUN_VERSION-linux-x64.zip"
+          if ! [[ -f "$archive" ]] || ! echo "$BUN_SHA256  $archive" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/bun.XXXXXX")
+            curl -fsSL --retry 3 -o "$tmp" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+            echo "$BUN_SHA256  $tmp" | sha256sum -c -
+            mv -f "$tmp" "$archive"
+          fi
+          unzip -oq "$archive" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Install Rust and wasm32 target
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add wasm32-unknown-unknown
+      - name: Install wasm-bindgen and wasm-opt
+        env:
+          WASM_BINDGEN_VERSION: 0.2.130
+          WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
+          BINARYEN_VERSION: version_134.a
+          BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+        run: |
+          tools_dir="$HOME/.cache/hexu-ci-tools"
+          mkdir -p "$tools_dir"
+          wb="$tools_dir/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          if ! [[ -f "$wb" ]] || ! echo "$WASM_BINDGEN_SHA256  $wb" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/wb.XXXXXX")
+            curl -fsSL --retry 3 -o "$tmp" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz"
+            echo "$WASM_BINDGEN_SHA256  $tmp" | sha256sum -c -
+            mv -f "$tmp" "$wb"
+          fi
+          tar -xzf "$wb" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+
+          bin="$tools_dir/binaryen-$BINARYEN_VERSION-x86_64-linux.tar.gz"
+          if ! [[ -f "$bin" ]] || ! echo "$BINARYEN_SHA256  $bin" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/binaryen.XXXXXX")
+            curl -fsSL --retry 3 -o "$tmp" "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_VERSION/binaryen-$BINARYEN_VERSION-x86_64-linux.tar.gz"
+            echo "$BINARYEN_SHA256  $tmp" | sha256sum -c -
+            mv -f "$tmp" "$bin"
+          fi
+          tar -xzf "$bin" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN_VERSION/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: hexu-ui-web
+          lock-hash: ${{ hashFiles('Cargo.lock') }}
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-web"
+          mkdir -p "$dir"
+          printf 'HEXU_UI_TARGET=%s\n' "$dir" >> "$GITHUB_ENV"
+      - name: Test hexu-ui Web
+        run: make web-check
+      - name: Build hexu-ui Web
+        env:
+          CARGO_PROFILE_WASM_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
+          CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
+        run: make web
+      - name: Verify the browser app
+        run: |
+          test -s builds/hexu-ui-web/index.html
+          test -s builds/hexu-ui-web/hexu_ui_web.js
+          test -s builds/hexu-ui-web/hexu_ui_web_bg.wasm

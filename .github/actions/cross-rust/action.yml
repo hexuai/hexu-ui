@@ -1,0 +1,48 @@
+name: Set up Linux Rust cross-compilation
+description: Install the target toolchain and restore its SDK cache.
+inputs:
+  target:
+    description: Rust target triple
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install LLVM tools
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        packages=()
+        if ! test -x /usr/lib/llvm-18/bin/clang || ! test -x /usr/lib/llvm-18/bin/llvm-readobj || ! test -x /usr/lib/llvm-18/bin/lld-link; then
+          packages+=(clang-18 lld-18 llvm-18)
+        fi
+        for tool in cmake ninja nasm; do
+          if ! command -v "$tool" >/dev/null; then
+            if [[ "$tool" == ninja ]]; then packages+=(ninja-build); else packages+=("$tool"); fi
+          fi
+        done
+        if (( ${#packages[@]} )); then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        fi
+        echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.environment != 'self-hosted'
+      with:
+        path: ${{ runner.temp }}/hexu-xwin/xwin
+        key: hexu-xwin-x64-${{ hashFiles('scripts/ci-cross-rust.sh') }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.environment != 'self-hosted'
+      with:
+        path: |
+          ${{ runner.temp }}/hexu-cross-tools/*.tar.gz
+        key: hexu-xwin-archives-${{ hashFiles('scripts/ci-cross-rust.sh') }}
+    - name: Install target and cross compiler
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        if [[ "${{ runner.environment }}" == self-hosted ]]; then
+          export HEXU_CROSS_ROOT="$HOME/.cache/hexu-ci-tools/cross-rust"
+        fi
+        bash scripts/ci-cross-rust.sh "$TARGET"

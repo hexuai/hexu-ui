@@ -1,0 +1,86 @@
+name: Cache Zig dependencies
+description: Reuse Zig packages and compiler artifacts across compatible runners.
+inputs:
+  workload:
+    description: Build that populates the cache
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: key
+      if: runner.environment != 'self-hosted'
+      shell: bash
+      env:
+        WORKLOAD: ${{ inputs.workload }}
+        INPUT_HASH: ${{ hashFiles('Makefile', 'deps/ghostty/prefetch-arocc.sh') }}
+      run: |
+        version=$(zig version)
+        if [ "$RUNNER_OS" = Windows ]; then
+          path="$(cygpath -m "$LOCALAPPDATA")/zig"
+        else
+          path="${XDG_CACHE_HOME:-$HOME/.cache}/zig"
+        fi
+        prefix="zig-global-$RUNNER_OS-$RUNNER_ARCH-$WORKLOAD-"
+        {
+          printf 'path=%s\n' "$path"
+          printf 'key=%s%s-%s\n' "$prefix" "$version" "$INPUT_HASH"
+          printf 'same_version=%s%s-\n' "$prefix" "$version"
+          printf 'prefix=%s\n' "$prefix"
+        } >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.environment != 'self-hosted' && github.event_name == 'pull_request'
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.same_version }}
+          ${{ steps.key.outputs.prefix }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.environment != 'self-hosted' && github.event_name != 'pull_request'
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.same_version }}
+          ${{ steps.key.outputs.prefix }}
+    - name: Set up Gust Zig cache
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      env:
+        GUST_VERSION: '0.9.1'
+        GUST_SHA256: e19bc2940f017bca637401de6fe6b3514f2b0f3f93359ec0dd535a0065b4a361
+      run: |
+        set -euo pipefail
+        tools_dir="$HOME/.cache/hexu-ci-tools"
+        gust_dir="$tools_dir/gust-$GUST_VERSION"
+        gust_bin="$gust_dir/gust"
+        mkdir -p "$gust_dir" "$RUNNER_TEMP/gust-zig-bin" "$HOME/.cache/gust"
+        if ! [[ -x "$gust_bin" ]] || ! printf '%s  %s\n' "$GUST_SHA256" "$gust_bin" | sha256sum --check --status; then
+          tmp=$(mktemp "$gust_dir/gust.XXXXXX")
+          curl -fsSL --retry 3 \
+            "https://github.com/ywy50/gust/releases/download/v$GUST_VERSION/gust_${GUST_VERSION}_linux_amd64" \
+            -o "$tmp"
+          printf '%s  %s\n' "$GUST_SHA256" "$tmp" | sha256sum --check
+          chmod +x "$tmp"
+          mv -f "$tmp" "$gust_bin"
+        fi
+        real_zig="${GUST_ZIG:-$(command -v zig)}"
+        ln -sf "$gust_bin" "$RUNNER_TEMP/gust-zig-bin/gust"
+        cat > "$RUNNER_TEMP/gust-zig-bin/zig" <<EOF
+        #!/bin/sh
+        case "\${1:-}" in
+          build|build-exe|build-lib|build-obj|test|run)
+            exec '$gust_bin' --local zig "\$@"
+            ;;
+          *)
+            exec '$real_zig' "\$@"
+            ;;
+        esac
+        EOF
+        chmod +x "$RUNNER_TEMP/gust-zig-bin/zig"
+        GUST_CACHE_DIR="$HOME/.cache/gust" "$gust_bin" cache prune --max-size 10G >/dev/null 2>&1 || true
+        {
+          printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
+          printf 'GUST_ZIG=%s\n' "$real_zig"
+        } >> "$GITHUB_ENV"
+        printf '%s\n' "$RUNNER_TEMP/gust-zig-bin" >> "$GITHUB_PATH"

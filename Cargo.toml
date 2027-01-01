@@ -1,0 +1,233 @@
+[package]
+name = "hexu-ui"
+version = "1.1.14"
+edition = "2024"
+rust-version = "1.98"
+description = "Ultra-fast native coding-agent desktop UI built with fastframe and egui"
+
+[lib]
+name = "hexu_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hexu-ui"
+path = "src/main.rs"
+
+[features]
+# Counts allocations and adds `--bench-scale`. Not for builds that are used.
+bench = []
+
+[[example]]
+name = "hexu_ui_ios"
+path = "mobile/ios/bridge.rs"
+crate-type = ["staticlib"]
+
+[[example]]
+name = "hexu_ui_web"
+path = "web/bridge.rs"
+crate-type = ["cdylib"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.192"
+
+[dependencies]
+bytemuck = "1"
+egui = "0.38.1"
+merman = { version = "0.14.0", features = ["parity-svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+base64 = "0.23.1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+pulldown-cmark = "0.13.6"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-text = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-scroll = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-icons = { git = "https://github.com/crmne/fastframe", branch = "main" }
+fastframe-ui = { git = "https://github.com/crmne/fastframe", branch = "main" }
+
+crossbeam-channel = "0.5.17"
+serde = { version = "1.0.230", features = ["derive"] }
+semver = "1"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11"
+jiff = "1.1.1"
+log = "0.4.35"
+memchr = "2.8"
+percent-encoding = "2"
+ruzstd = "0.9.1"
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+egui_extras = { version = "0.38.1", features = ["svg", "image", "file", "http"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3.34"
+rusqlite = { version = "0.44", features = ["bundled", "trace"] }
+# Maps the installed fonts, as fastframe-fonts does.
+memmap2 = "0.9.12"
+env_logger = "0.11.13"
+ring = "0.17"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
+ureq = "3.6"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+egui_extras = { version = "0.38.1", features = ["svg", "image"] }
+resvg = { version = "0.50.0", default-features = false, features = ["text"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "wgpu_no_default_features", "web_screen_reader"] }
+egui-wgpu = { version = "0.38.1", default-features = false, features = ["fragile-send-sync-non-atomic-wasm"] }
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "web", "webgpu", "fragile-send-sync-non-atomic-wasm"] }
+jiff = { version = "1.1.1", features = ["js"] }
+web-time = "1.1"
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
+js-sys = "0.3"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "BinaryType",
+    "CloseEvent",
+    "Document",
+    "Element",
+    "ErrorEvent",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Location",
+    "MessageEvent",
+    "Navigator",
+    "Node",
+    "Performance",
+    "Storage",
+    "WebGl2RenderingContext",
+    "WebSocket",
+    "WebglDebugRendererInfo",
+    "Window",
+    "console",
+] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+sysinfo = { version = "0.39.6", default-features = false, features = ["disk", "network", "system"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.5.1"
+dispatch = "0.2.0"
+objc2 = "0.5.3"
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSBundle", "NSNotification", "NSOperation", "NSString", "NSThread", "block2"] }
+objc2-user-notifications = { version = "0.2.2", features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(any(target_os = "ios", target_arch = "wasm32")))'.dependencies]
+arboard = { version = "3.7.0", features = ["wayland-data-control", "image-data"] }
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "links", "system_fonts", "wayland", "web_screen_reader", "wgpu", "x11", "glow"] }
+winit = "0.30.13"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["links", "system_fonts", "wgpu"] }
+raw-window-handle = "0.6.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6.2"
+wayland-client = "0.31.15"
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+x11rb = "0.13.2"
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+# See vendor/README.md for what is different in them.
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }
+egui = { path = "vendor/egui" }
+epaint = { path = "vendor/epaint" }
+egui-wgpu = { path = "vendor/egui-wgpu" }
+egui_glow = { path = "vendor/egui_glow" }
+wgpu-core = { path = "vendor/wgpu-core" }
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+# Keep default panic = "unwind" so worker-thread panics and GPU startup fallback degrade cleanly.
+# The names of functions stay, for the backtraces of crash logs.
+strip = "debuginfo"
+
+# Cold/heavy dependencies (e.g. merman, zbus, wgpu/naga, TLS, codecs, serde_json) build for size.
+# Frame-hot UI and fast inner-loop crates stay at opt-level = 3.
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.egui-wgpu]
+opt-level = 3
+
+[profile.release.package.egui_glow]
+opt-level = 3
+
+[profile.release.package.fastframe-fonts]
+opt-level = 3
+
+[profile.release.package.fastframe-text]
+opt-level = 3
+
+[profile.release.package.fastframe-scroll]
+opt-level = 3
+
+[profile.release.package.fastframe-icons]
+opt-level = 3
+
+[profile.release.package.fastframe-ui]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.bench-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
+[build-dependencies]
+cc = "1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
+# Keep egui's default fonts available to host unit tests that use `egui::Context::default()` without
+# calling `load_fonts`; target-gating excludes it from `wasm32` `[[example]]` builds (`hexu_ui_web`).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui = { version = "0.38.1", features = ["default_fonts"] }

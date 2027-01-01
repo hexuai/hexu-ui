@@ -1,0 +1,39 @@
+# Packs the tree of `make hexu-ui-tree`. Build it with `make hexu-ui-flatpak`.
+id: ai.hexu.app
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: hexu-ui
+rename-desktop-file: hexu.desktop
+rename-icon: hexu
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  # Projects can be anywhere, and agents leave files in /tmp and /var/tmp.
+  - --filesystem=host
+  - --filesystem=/tmp
+  - --filesystem=/var/tmp
+  - --filesystem=xdg-run/systemd:ro
+  - --talk-name=org.freedesktop.Notifications
+  # Runs git, systemctl, a browser and the process list on the computer itself (src/host.rs).
+  - --talk-name=org.freedesktop.Flatpak
+modules:
+  - name: hexu-ui
+    buildsystem: simple
+    build-options:
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - cp -r bin share /app/
+      - install -Dm644 ai.hexu.app.metainfo.xml -t /app/share/metainfo
+      # The window goes by the ID of the Flatpak.
+      - desktop-file-edit --set-key=StartupWMClass --set-value=$FLATPAK_ID /app/share/applications/hexu.desktop
+    sources:
+      - type: dir
+        path: ../builds/hexu-ui/tree
+      - type: file
+        path: ai.hexu.app.metainfo.xml

@@ -1,0 +1,94 @@
+[
+  {
+    "name": "memory",
+    "default": "80%",
+    "description": "the total for the daemon and all it starts: 16G, 512M, 80% of the installed memory, or none; at least 256M"
+  },
+  {
+    "name": "swap",
+    "default": "none",
+    "description": "swap on top of the memory: a size like memory, 0, or none for no limit"
+  },
+  {
+    "name": "cpu",
+    "default": "95%",
+    "description": "CPU cap for the daemon and its children: 1% to 100% of all cores, at least 0.1 cores, or none"
+  },
+  {
+    "name": "tasks",
+    "default": "none",
+    "description": "processes and threads: an integer of at least 100 or none"
+  },
+  {
+    "name": "sandbox",
+    "default": "auto",
+    "description": "what sets the limits: auto, systemd, cgroup, ulimit (memory of each process only), or none"
+  },
+  {
+    "name": "tmp-mount",
+    "default": "none",
+    "description": "the daemon's /tmp on Linux: tmpfs, an absolute path to a writable directory, or none"
+  },
+  {
+    "name": "var-tmp-mount",
+    "default": "none",
+    "description": "the daemon's /var/tmp on Linux: tmpfs, an absolute path to a writable directory, or none"
+  },
+  {
+    "name": "cache-mount",
+    "default": "none",
+    "description": "the daemon's ~/.cache on Linux: tmpfs, an absolute path to a writable directory, or none"
+  },
+  {
+    "name": "scratch-mount",
+    "default": "none",
+    "description": "the daemon's ~/.scratch on Linux: tmpfs, an absolute path to a writable directory, or none"
+  },
+  {
+    "name": "npm-mount",
+    "default": "none",
+    "description": "the daemon's ~/.npm on Linux: tmpfs, an absolute path to a writable directory, or none"
+  },
+  {
+    "name": "ugit",
+    "default": "auto",
+    "description": "run experimental ugit instead of git: true, false, or auto to use the daemon default (Git)",
+    "path": "daemon.git.useUgit"
+  },
+  {
+    "name": "worktrees-root",
+    "default": "auto",
+    "description": "directory for Paseo-managed worktrees, or auto for worktrees under the Paseo home",
+    "path": "worktrees.root"
+  },
+  {
+    "name": "workspace-sandbox",
+    "default": "none",
+    "description": "per-workspace containment: none, auto, cgroup, systemd, job (Windows), or process-group (macOS/POSIX)",
+    "path": "daemon.workspaceSandbox.mode"
+  },
+  {
+    "name": "workspace-memory",
+    "default": "none",
+    "description": "memory cap per workspace: 4G, 512M, 25% of installed memory, or none; at least 16M",
+    "path": "daemon.workspaceSandbox.memory"
+  },
+  {
+    "name": "workspace-swap",
+    "default": "none",
+    "description": "swap cap per workspace: a size like workspace-memory, 0, or none",
+    "path": "daemon.workspaceSandbox.swap"
+  },
+  {
+    "name": "workspace-cpu",
+    "default": "none",
+    "description": "CPU cap per workspace: 1% to 100% of all cores, at least 0.1 cores, or none",
+    "path": "daemon.workspaceSandbox.cpu"
+  },
+  {
+    "name": "workspace-tasks",
+    "default": "none",
+    "description": "processes and threads per workspace: 16 to 4294967295 or none",
+    "path": "daemon.workspaceSandbox.tasks"
+  }
+]

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key><string>hexu</string>
+    <key>CFBundleName</key><string>hexu</string>
+    <key>CFBundleExecutable</key><string>hexu-ui</string>
+    <key>CFBundleIdentifier</key><string>ai.hexu.app</string>
+    <key>CFBundleIconFile</key><string>hexu.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.1.7</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Turn what you say into messages for your agents.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Connect to your Paseo daemon on the local network.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>ai.hexu.app.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>hexu</string>
+                <string>paseo</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

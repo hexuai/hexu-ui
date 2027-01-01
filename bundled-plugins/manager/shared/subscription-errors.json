@@ -1,0 +1,49 @@
+{
+  "exact": [
+    "Subscriptions unavailable.",
+    "Invalid subscriptions state.",
+    "Too many pending plugin calls.",
+    "The daemon is not connected",
+    "Connection dropped before the daemon answered",
+    "Connect exactly one hexu window with Manager reply support.",
+    "Too many pending hexu requests.",
+    "hexu disconnected. Check state before retrying.",
+    "hexu disconnected or timed out. Check state before retrying.",
+    "Manager stopped.",
+    "Plugin subscriptions is offline.",
+    "Plugin is not available: subscriptions",
+    "Plugin paseo-subscriptions is offline.",
+    "Plugin is not available: paseo-subscriptions",
+    "Some account changes failed.",
+    "Couldn't reopen the Antigravity conversation on the other account.",
+    "Unknown agent.",
+    "That account no longer exists.",
+    "That agent is no longer available.",
+    "That account can't be used with this agent.",
+    "This agent is working right now. Wait for its turn to finish, then switch.",
+    "This agent is already switching accounts. Wait for its handoff to finish.",
+    "The account changed during the switch. Check Accounts and try again.",
+    "Basic plan reached its quota limit.",
+    "Refresh token expired; sign in again.",
+    "Failed to acquire switch lock."
+  ],
+  "prefixes": [
+    ["Paseo couldn't say what the agent is doing (", "Paseo couldn't determine the agent's status. Check the agent before retrying."],
+    ["Already active on ", "The requested account is already active."]
+  ],
+  "suffixes": [
+    [" is signed out. Sign it in first.", "The account is signed out. Sign it in first."],
+    [" is disabled. Enable it before making it the default.", "The account is disabled. Enable it before making it the default."],
+    [" is disabled. Enable it in Accounts first.", "The account is disabled. Enable it in Accounts first."],
+    [" reached its quota maximum. Raise it in Accounts or pick another account.", "The account reached its quota maximum. Raise it in Accounts or pick another account."],
+    [" excludes this agent's model. Pick another account or another model.", "The account excludes this agent's model. Pick another account or another model."],
+    [" limit, so this agent's model can't run there now. Pick another account or another model.", "This agent's model reached its limit on the account. Pick another account or another model."],
+    [" reached their limits. Pick another account.", "All reported model groups on the account reached their limits. Pick another account."],
+    [" as available again on its card in Accounts if it has room.", "The account is at its limit. Pick another account, or mark it as available in Accounts if it has room."],
+    [" agents don't use accounts managed by this plugin.", "This agent's provider doesn't use accounts managed by this plugin."],
+    [" yet. Sign it in for that folder from its card first.", "The account isn't signed in for this folder. Sign it in from its card in Accounts."],
+    [" it would go through a proxy that could read it.", "The account's key would pass through a proxy over plain HTTP. Check the account's proxy settings."],
+    [" agents can't be kept on an account past its limit.", "This agent can't stay on an account past its limit."],
+    [". Start a new agent to use another account; new agents follow your pick and the default.", "This conversation stays on the account it started on. Start a new agent to use another account."]
+  ]
+}

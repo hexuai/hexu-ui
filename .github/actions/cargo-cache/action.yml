@@ -1,0 +1,103 @@
+name: Cache Cargo dependencies
+description: Share Cargo downloads between checks and releases.
+inputs:
+  crate:
+    description: Name of the crate that populates the cache
+    required: true
+  lock-hash:
+    description: Hash of the crate's lockfile
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.environment != 'self-hosted' && github.event_name == 'pull_request'
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-${{ inputs.lock-hash }}
+        restore-keys: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: runner.environment != 'self-hosted' && github.event_name != 'pull_request'
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-${{ inputs.lock-hash }}
+        restore-keys: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-
+    - name: Set up Gust compiler cache
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      env:
+        GUST_VERSION: '0.9.1'
+        GUST_SHA256: e19bc2940f017bca637401de6fe6b3514f2b0f3f93359ec0dd535a0065b4a361
+        SCCACHE_VERSION: '0.23.0'
+        SCCACHE_SHA256: 14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+      run: |
+        set -euo pipefail
+        tools_dir="$HOME/.cache/hexu-ci-tools"
+        gust_dir="$tools_dir/gust-$GUST_VERSION"
+        gust_bin="$gust_dir/gust"
+        mkdir -p "$gust_dir" "$RUNNER_TEMP/gust-cargo-bin" "$HOME/.cache/gust" "$HOME/.cache/sccache"
+        if ! [[ -x "$gust_bin" ]] || ! printf '%s  %s\n' "$GUST_SHA256" "$gust_bin" | sha256sum --check --status; then
+          tmp=$(mktemp "$gust_dir/gust.XXXXXX")
+          curl -fsSL --retry 3 \
+            "https://github.com/ywy50/gust/releases/download/v$GUST_VERSION/gust_${GUST_VERSION}_linux_amd64" \
+            -o "$tmp"
+          printf '%s  %s\n' "$GUST_SHA256" "$tmp" | sha256sum --check
+          chmod +x "$tmp"
+          mv -f "$tmp" "$gust_bin"
+        fi
+        sccache_tar="$tools_dir/sccache-v$SCCACHE_VERSION-x86_64-unknown-linux-musl.tar.gz"
+        if ! [[ -f "$sccache_tar" ]] || ! printf '%s  %s\n' "$SCCACHE_SHA256" "$sccache_tar" | sha256sum --check --status; then
+          tmp=$(mktemp "$tools_dir/sccache.XXXXXX")
+          curl -fsSL --retry 3 \
+            "https://github.com/mozilla/sccache/releases/download/v$SCCACHE_VERSION/sccache-v$SCCACHE_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            -o "$tmp"
+          printf '%s  %s\n' "$SCCACHE_SHA256" "$tmp" | sha256sum --check
+          mv -f "$tmp" "$sccache_tar"
+        fi
+        tar -xzf "$sccache_tar" -C "$RUNNER_TEMP/gust-cargo-bin" \
+          --strip-components=1 "sccache-v$SCCACHE_VERSION-x86_64-unknown-linux-musl/sccache"
+        chmod +x "$RUNNER_TEMP/gust-cargo-bin/sccache"
+        ln -sf "$gust_bin" "$RUNNER_TEMP/gust-cargo-bin/gust"
+        cat > "$RUNNER_TEMP/gust-cargo-bin/cargo" <<EOF
+        #!/bin/sh
+        exec '$gust_bin' cargo "\$@"
+        EOF
+        chmod +x "$RUNNER_TEMP/gust-cargo-bin/cargo"
+        GUST_CACHE_DIR="$HOME/.cache/gust" "$gust_bin" cache prune --max-size 10G >/dev/null 2>&1 || true
+        if [[ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ]] && command -v cc >/dev/null; then
+          if ! command -v ld.lld >/dev/null && [[ -x /usr/lib/llvm-18/bin/ld.lld ]]; then
+            ln -sf /usr/lib/llvm-18/bin/ld.lld "$RUNNER_TEMP/gust-cargo-bin/ld.lld"
+          fi
+          for linker in mold lld; do
+            if PATH="$RUNNER_TEMP/gust-cargo-bin:$PATH" cc -x c - "-fuse-ld=$linker" -o "$RUNNER_TEMP/ld-probe" <<< 'int main(void){return 0;}' >/dev/null 2>&1; then
+              rm -f "$RUNNER_TEMP/ld-probe"
+              printf 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=%s\n' "$linker" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+        fi
+        {
+          printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
+          printf 'SCCACHE_DIR=%s\n' "$HOME/.cache/sccache"
+          printf 'SCCACHE_CACHE_SIZE=10G\n'
+          printf 'SCCACHE_SERVER_UDS=%s/sccache.sock\n' "$RUNNER_TEMP"
+          if [[ -z "${CARGO_PROFILE_DEV_CODEGEN_UNITS:-}" ]]; then
+            printf 'CARGO_PROFILE_DEV_CODEGEN_UNITS=256\n'
+          fi
+          if [[ -z "${CARGO_PROFILE_TEST_CODEGEN_UNITS:-}" ]]; then
+            printf 'CARGO_PROFILE_TEST_CODEGEN_UNITS=256\n'
+          fi
+          if [[ -z "${CARGO_BUILD_JOBS:-}" ]]; then
+            cpus=$(nproc)
+            mem_gib=$(awk '/MemTotal:/ {printf "%d", $2 / 1048576}' /proc/meminfo 2>/dev/null || echo "$cpus")
+            jobs=$((cpus * 2))
+            if (( mem_gib < jobs )); then jobs=$mem_gib; fi
+            if (( jobs < cpus )); then jobs=$cpus; fi
+            printf 'CARGO_BUILD_JOBS=%s\n' "$jobs"
+          fi
+        } >> "$GITHUB_ENV"
+        printf '%s\n' "$RUNNER_TEMP/gust-cargo-bin" >> "$GITHUB_PATH"

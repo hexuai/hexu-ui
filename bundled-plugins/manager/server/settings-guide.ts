@@ -1,0 +1,480 @@
+import type { SettingsGuideEntry } from "../shared/contracts";
+
+export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
+  {
+    id: "views",
+    title: "Workspace views and settings levels",
+    category: "navigation",
+    settingsSection: null,
+    pingTarget: null,
+    configPath: null,
+    configKey: "settingsLevel / tabsOnLeft / splitPaneGap",
+    cli: null,
+    shortcut: "Ctrl+K",
+    summary:
+      "Use horizontal or vertical tabs, tab groups and split panes. Arena compares answers with a judge. Settings levels are Simple, Standard, Expert and Experimental. Open named views with manager_ui_action open_view. Plugin views depend on installed plugins.",
+    tags: ["conversation", "new_workspace", "tasks", "schedules", "processes", "skills", "subscriptions", "aliases", "cleanup", "yolo", "settings", "agent_graph", "arena", "hive", "terminal", "browser", "statistics", "map", "sweep", "import_sessions", "bug_reports"],
+  },
+  {
+    id: "resource-qos",
+    title: "Resources and Auto-optimize",
+    category: "system",
+    settingsSection: null,
+    pingTarget: null,
+    configPath: null,
+    configKey: "experimentalResourceQos / autoOptimize / agentPriorities",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Enable Resource QoS on a supported host. Auto-optimize lets background agents yield CPU and disk time under pressure. Open its decision log in Resources with manager_views_action auto_optimize.",
+    tags: ["processes", "qos", "priority", "auto-optimize", "log"],
+  },
+  {
+    id: "hexu-config",
+    title: "Daemon limits, workspace sandbox and mounts",
+    category: "system",
+    settingsSection: "local_daemon",
+    pingTarget: null,
+    configPath: null,
+    configKey: "memory / swap / cpu / tasks / sandbox / tmp-mount / var-tmp-mount / cache-mount / scratch-mount / npm-mount / ugit / worktrees-root / workspace-sandbox / workspace-memory / workspace-swap / workspace-cpu / workspace-tasks",
+    cli: "hexu config list --json",
+    shortcut: null,
+    summary:
+      "Check the active host, daemon version and hexu management with manager_context_snapshot. On a verified local daemon, manager_list_settings with daemon scope returns hexu config values, defaults and restart requirements. For ugit distinguish configured auto from the effective boolean.",
+    tags: ["hexu", "config", "limits", "daemon", "mounts", "git"],
+  },
+  {
+    id: "appearance-theme",
+    title: "Theme & Appearance",
+    category: "display",
+    settingsSection: "appearance",
+    pingTarget: "settings.theme",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "theme / activePluginTheme / autoLightTheme / autoDarkTheme / zenMode",
+    cli: null,
+    shortcut: "Ctrl+K -> Theme",
+    summary:
+      "Switch built-in themes (Auto, Light, Dark, Zinc, Midnight, Claude, Ghostty, Nikus, Pure Black, Antigravity, Afterburner, Vista Aero, Liquid Glass, Windows 2000, Windows XP, Mac OS 9, High Contrast Dark, High Contrast Light, Catppuccin Mocha, Catppuccin Latte, Tokyo Night, Gruvbox Dark, Gruvbox Light, Rosé Pine, Rosé Pine Dawn, NeXTSTEP, E-ink), plugin themes, the light and dark theme that Auto uses, Zen Mode, and Motion.",
+    tags: ["theme", "dark", "light", "appearance", "zen", "glass", "aero", "win2k"],
+  },
+  {
+    id: "window-titlebar",
+    title: "Window Titlebar Style",
+    category: "display",
+    settingsSection: "appearance",
+    pingTarget: "settings.window_titlebar",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "titlebarStyle",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Choose how the desktop window titlebar and frame are drawn under Settings -> Appearance -> Window titlebar.",
+    tags: ["window", "titlebar", "chrome", "frame", "decorations", "appearance"],
+  },
+  {
+    id: "motion-animations",
+    title: "Motion & Interface Animations",
+    category: "display",
+    settingsSection: "appearance",
+    pingTarget: "settings.motion",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "animateInterface / animateHome / zenMode",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Turn interface transitions and decorative animations on or off under Settings -> Appearance -> Motion.",
+    tags: ["motion", "animations", "animate", "reduced-motion", "zen", "transitions"],
+  },
+  {
+    id: "terminal-font-size",
+    title: "Terminal Font Size & Monospace Font",
+    category: "display",
+    settingsSection: "typography",
+    pingTarget: "settings.terminal_font_size",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "terminalFontSize / monoFont",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Adjust terminal text size (including the quick terminal) and choose the monospace font family under Settings -> Text and layout -> Terminal.",
+    tags: ["terminal", "font", "size", "terminal-font-size", "mono", "monospace", "text", "typography"],
+  },
+  {
+    id: "typography-layout",
+    title: "Text, Fonts & Reading Width",
+    category: "display",
+    settingsSection: "typography",
+    pingTarget: "settings.ui_font_size",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "uiFontSize / contentFontSize / codeFontSize / terminalFontSize / monoFont / contentWidth",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Configure UI, conversation, code, and terminal font sizes, monospace font family, and conversation content width.",
+    tags: ["font", "typography", "text", "width", "ui", "content", "code", "reading"],
+  },
+  {
+    id: "sidebar-layout",
+    title: "Sidebar Organization & Pinned Manager",
+    category: "display",
+    settingsSection: "sidebar",
+    pingTarget: "settings.manager_pinned",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "density / sidebarSort / sidebarTrailing / workspaceNames / nestedWorkspaces / bundleWorkspaces / sidebarShowAgents / listSubagents / managerPinned / managerName",
+    cli: null,
+    shortcut: "Ctrl+B (toggle sidebar) | Hold Ctrl+Space anywhere for Manager dictation",
+    summary:
+      "Configure density preset (Compact, Default, Comfortable), workspace grouping and sorting, trailing detail, nested projects, subagent listing, pinning the Manager chat at the top of the left sidebar and side-tab rail, and customizing the Manager's display name (default: Manager).",
+    tags: ["sidebar", "workspaces", "sort", "group", "pin", "manager", "name", "rename", "subagents", "nested", "density", "compact"],
+  },
+  {
+    id: "manager-name",
+    title: "Manager Assistant Name",
+    category: "display",
+    settingsSection: "sidebar",
+    pingTarget: "settings.manager_name",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "managerName",
+    cli: null,
+    shortcut: "Right-click pinned Manager row -> Rename...",
+    summary:
+      "Give the persistent Manager assistant a custom name (such as Jarvis or Alfred), synced across the pinned sidebar row, side-tab rail, Manager agent title, and Cmd+Space / Alt+Space dictation prompt. Leave empty to use the default 'Manager'.",
+    tags: ["manager", "name", "rename", "jarvis", "alfred", "assistant", "persona", "sidebar"],
+  },
+  {
+    id: "chat-composer",
+    title: "Chat, Send Behavior & Tool Display",
+    category: "conversations",
+    settingsSection: "chat",
+    pingTarget: "settings.chat",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "sendShortcut / sendBehavior / chatDisplay / autoExpandReasoning / linkOpenTarget",
+    cli: null,
+    shortcut: "Enter / Ctrl+Enter",
+    summary:
+      "Set Enter vs Ctrl+Enter send shortcut, active-turn send behavior (Steer, Queue, Interrupt), tool call collapse mode, auto-expand reasoning, and built-in vs external browser link opening.",
+    tags: ["chat", "composer", "send", "steer", "queue", "interrupt", "reasoning", "links", "browser"],
+  },
+  {
+    id: "better-paseo",
+    title: "Better Paseo Tasks & Details",
+    category: "conversations",
+    settingsSection: "better_paseo",
+    pingTarget: null,
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "betterPaseo",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Configure the Better Paseo sidebar Tasks card, inline step display level, and block details zoom.",
+    tags: ["better-paseo", "tasks", "kanban", "steps", "card"],
+  },
+  {
+    id: "voice-dictation",
+    title: "Voice & Dictation",
+    category: "conversations",
+    settingsSection: "voice",
+    pingTarget: "settings.voice",
+    configPath: "~/.hexu/ui/config.json & ~/.paseo/config.json",
+    configKey: "spaceHoldDictationDelayMs / features.dictation / features.voiceMode",
+    cli: null,
+    shortcut: "Hold Space in empty composer",
+    summary:
+      "Configure local speech-to-text models, microphone dictation, hold-Space delay, and Vibe Mode voice settings. manager_views_action minimize_vibe also starts Vibe Mode, without fullscreen. hexu carries out simple spoken interface commands itself. Users find slow or failed Manager requests with hexu-ui --manager-log.",
+    tags: ["voice", "dictation", "speech", "stt", "whisper", "vibe", "microphone"],
+  },
+  {
+    id: "notifications-alerts",
+    title: "Notifications & Sound Alerts",
+    category: "conversations",
+    settingsSection: "notifications",
+    pingTarget: "settings.notifications",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "desktopAlerts / alerts",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Control desktop notifications and audio alerts for permission requests, errors, finished turns, and plugin notifications (Standard, Needs input, Quiet).",
+    tags: ["notifications", "alerts", "sound", "quiet", "permissions"],
+  },
+  {
+    id: "agents-providers",
+    title: "Agents, Providers & System Prompt",
+    category: "workflow",
+    settingsSection: "agents",
+    pingTarget: "settings.agents",
+    configPath: "~/.paseo/config.json",
+    configKey: "agents / providers / appendSystemPrompt / agentShell / agentProfiles / terminalProfiles",
+    cli: "paseo config",
+    shortcut: "Ctrl+N (new workspace/agent)",
+    summary:
+      "Configure AI providers (Claude, Codex, Antigravity, OpenCode, etc.), default shell, custom agent profiles, terminal profiles, resume-on-startup, and global system prompt.",
+    tags: ["agents", "providers", "claude", "codex", "antigravity", "opencode", "profiles", "shell", "prompt"],
+  },
+  {
+    id: "budgets",
+    title: "Usage Budgets & Limits",
+    category: "workflow",
+    settingsSection: "budgets",
+    pingTarget: "settings.budgets",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "budgets",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Set spending or token budget notices and inspect provider subscription usage limits. Use manager_statistics to query recorded local usage read-only by project, model, effort, agent, provider, or day.",
+    tags: ["budgets", "cost", "usage", "limits", "tokens", "subscriptions", "statistics"],
+  },
+  {
+    id: "skills",
+    title: "Agent Skills",
+    category: "workflow",
+    settingsSection: "skills",
+    pingTarget: null,
+    configPath: "~/.paseo/config.json",
+    configKey: "skills.selection",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Install, update, and toggle Paseo and hexu agent skills available to your agents.",
+    tags: ["skills", "instructions", "reconcile", "hexu-ui"],
+  },
+  {
+    id: "hive",
+    title: "Hive Multi-Agent Task Orchestrator",
+    category: "workflow",
+    settingsSection: "plugins",
+    pingTarget: "sidebar.tool.hive",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "builtinPluginUis.hive",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Open the Hive workspace tab to split work into parallel subtasks. Select a run and click Timeline for the Execution Timeline. Click a bar for task details. Configure depth, concurrency, merging, root approval and role presets in Hive settings.",
+    tags: ["hive", "queen", "bees", "honeycomb", "decompose", "subtasks", "multi-agent", "tree", "presets", "workers", "concurrency", "orchestrator"],
+  },
+  {
+    id: "git-worktrees",
+    title: "Git & Worktrees",
+    category: "workflow",
+    settingsSection: "git",
+    pingTarget: null,
+    configPath: "~/.paseo/config.json",
+    configKey: "worktrees.root / git / autoArchiveAfterMerge / newWorkspaceIsolation",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Configure worktree root folder, git concurrency limits, experimental ugit, auto-archive after merge, and default workspace isolation (Project folder vs New worktree).",
+    tags: ["git", "worktrees", "branch", "diff", "merge", "isolation"],
+  },
+  {
+    id: "plugins-management",
+    title: "Plugins (Enable, Disable, Reload, AOT)",
+    category: "system",
+    settingsSection: "plugins",
+    pingTarget: "settings.plugins",
+    configPath: "~/.paseo/config.json & ~/.hexu/ui/config.json",
+    configKey: "pluginsEnabled / plugins.<id>.enabled / builtinPluginUis / experimentalAotPlugins",
+    cli: "hexu plugins sync | paseo plugin list",
+    shortcut: null,
+    summary:
+      "Enable, disable, reload, remove, inspect logs, or browse Paseo plugins. Target a specific plugin with settings.plugin.<id> (for example settings.plugin.sortie).",
+    tags: ["plugins", "enable", "disable", "reload", "aot", "sortie", "cua", "yolo", "alias", "manager"],
+  },
+  {
+    id: "connection-hosts",
+    title: "Daemon Connection, Remote Hosts & Relay",
+    category: "system",
+    settingsSection: "connection",
+    pingTarget: null,
+    configPath: "~/.hexu/ui/config.json & ~/.paseo/hosts.json",
+    configKey: "daemonUrl / hosts / relay",
+    cli: "paseo host list",
+    shortcut: null,
+    summary:
+      "Switch between local and remote Paseo daemons, pair LAN peers with PIN, or configure encrypted relay connections.",
+    tags: ["connection", "daemon", "host", "remote", "lan", "relay", "pairing", "websocket"],
+  },
+  {
+    id: "local-daemon",
+    title: "Local Daemon Control & Database",
+    category: "system",
+    settingsSection: "local_daemon",
+    pingTarget: "settings.local_daemon",
+    configPath: "~/.paseo/config.json",
+    configKey: "daemon.listen / idleRuntimeCleanup",
+    cli: "hexu status | hexu doctor | paseo daemon status",
+    shortcut: null,
+    summary:
+      "Inspect local daemon status, port, logs, and SQLite database compaction. Never restart port 6767 while active agents rely on it without user confirmation.",
+    tags: ["daemon", "local", "port", "sqlite", "compact", "restart", "status"],
+  },
+  {
+    id: "doctor-diagnostics",
+    title: "Doctor & Performance HUD",
+    category: "system",
+    settingsSection: "doctor",
+    pingTarget: "settings.max_fps",
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "showFpsHud / vsync / maxFps",
+    cli: "hexu doctor",
+    shortcut: null,
+    summary:
+      "Check environment health, graphics/frame timing HUD, VSync, FPS cap, and system diagnostics.",
+    tags: ["doctor", "diagnostics", "fps", "hud", "vsync", "performance", "health"],
+  },
+  {
+    id: "updates-releases",
+    title: "hexu Updates & Releases",
+    category: "system",
+    settingsSection: "updates",
+    pingTarget: null,
+    configPath: "~/.hexu/ui/config.json",
+    configKey: "downloadUpdates / restartOnUpdate",
+    cli: "hexu update | hexu install",
+    shortcut: null,
+    summary:
+      "Check for hexu updates, toggle automatic downloads, and sync bundled plugins via hexu.",
+    tags: ["updates", "release", "upgrade", "hexu", "install"],
+  },
+  {
+    id: "sortie-vms",
+    title: "Sortie Ephemeral VMs & Sessions",
+    category: "sortie",
+    settingsSection: "plugins",
+    pingTarget: "settings.plugin.sortie",
+    configPath: "~/.paseo/plugins/sortie",
+    configKey: "plugins.sortie.enabled",
+    cli: "sortie ls | sortie profiles | sortie run -d --keep --no-hold shell | sortie sync | sortie exec | sortie cp | sortie rm",
+    shortcut: "Explorer -> Sortie tab (or Composer Sortie pill)",
+    summary:
+      "Launch and manage Sortie remote/ephemeral VMs for heavy builds, cargo test, and benchmarks. Sync code into a fresh dir with sortie sync, run commands with sortie exec, copy artifacts with sortie cp, and always clean up with sortie rm.",
+    tags: ["sortie", "vm", "sessions", "launch", "profiles", "sync", "exec", "rm", "benchmark", "cargo"],
+  },
+  {
+    id: "explorer-panels",
+    title: "Explorer tabs",
+    category: "navigation",
+    settingsSection: null,
+    pingTarget: null,
+    configPath: null,
+    configKey: "explorerTab",
+    cli: null,
+    shortcut: "Toggle right Explorer panel in top bar",
+    summary:
+      "Use manager_views_action explorer for Files, Changes, Disk, Processes (Resources), Subagents, Tasks, Board, Memory, Sortie sessions and Computer Use (CUA).",
+    tags: ["explorer", "files", "changes", "diff", "disk", "processes", "subagents", "board", "memory", "tasks", "sortie", "cua"],
+  },
+  {
+    id: "command-palette-shortcuts",
+    title: "Command Palette, Focus Mode & Split Panes",
+    category: "navigation",
+    settingsSection: null,
+    pingTarget: null,
+    configPath: null,
+    configKey: null,
+    cli: null,
+    shortcut: "Ctrl+K (palette) | Ctrl+B (sidebar) | Ctrl+N (new workspace) | Shift+click (open beside)",
+    summary:
+      "Use Ctrl+K to jump to any workspace, conversation, setting, theme, or action. Use Focus Mode to hide chrome, and Shift+click a sidebar item or pinned Manager chat to open it in a split pane.",
+    tags: ["shortcuts", "keys", "palette", "focus", "split", "panes", "navigation", "tour"],
+  },
+  {
+    id: "yolo-auto-approve",
+    title: "YOLO Auto-Approval Mode",
+    category: "workflow",
+    settingsSection: "plugins",
+    pingTarget: "settings.plugin.yolo",
+    configPath: "~/.paseo/config.json",
+    configKey: "plugins.yolo.enabled",
+    cli: "/yolo | /yolo off",
+    shortcut: "Tools -> YOLO",
+    summary:
+      "Temporarily auto-approve non-question permission requests for agents. Can be timed or turned off via Tools -> YOLO or /yolo off.",
+    tags: ["yolo", "permissions", "auto-approve", "safety", "tools"],
+  },
+];
+
+export function searchSettingsGuide(options: {
+  query?: string;
+  category?: string;
+  limit?: number;
+}): { entries: SettingsGuideEntry[]; totalCatalogSize: number } {
+  const categoryFilter = options.category?.trim().toLowerCase() || "";
+  const rawQuery = options.query?.trim().toLowerCase() || "";
+  const limit = Math.max(1, Math.min(60, options.limit ?? 15));
+
+  const tokens = rawQuery
+    ? rawQuery
+        .split(/[^a-z0-9_.-]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0)
+    : [];
+
+  const scored: Array<{ entry: SettingsGuideEntry; score: number }> = [];
+
+  for (const entry of SETTINGS_GUIDE_CATALOG) {
+    if (
+      categoryFilter &&
+      entry.category.toLowerCase() !== categoryFilter &&
+      entry.settingsSection?.toLowerCase() !== categoryFilter
+    ) {
+      continue;
+    }
+
+    if (tokens.length === 0) {
+      scored.push({ entry, score: 1 });
+      continue;
+    }
+
+    const titleLower = entry.title.toLowerCase();
+    const summaryLower = entry.summary.toLowerCase();
+    const keyLower = (entry.configKey ?? "").toLowerCase();
+    const cliLower = (entry.cli ?? "").toLowerCase();
+    const sectionLower = (entry.settingsSection ?? "").toLowerCase();
+    const pingLower = (entry.pingTarget ?? "").toLowerCase();
+    const idLower = entry.id.toLowerCase();
+
+    let score = 0;
+    if (idLower === rawQuery || sectionLower === rawQuery || pingLower === rawQuery) score += 100;
+    if (titleLower.includes(rawQuery)) score += 60;
+    if (summaryLower.includes(rawQuery)) score += 30;
+
+    let hits = 0;
+    for (const token of tokens) {
+      let matched = false;
+      if (titleLower.includes(token)) {
+        score += 30;
+        matched = true;
+      }
+      if (entry.tags.some((tag) => tag === token || tag.includes(token))) {
+        score += 25;
+        matched = true;
+      }
+      if (sectionLower.includes(token) || idLower.includes(token) || pingLower.includes(token)) {
+        score += 20;
+        matched = true;
+      }
+      if (keyLower.replace(/[-_]/g, "").includes(token.replace(/[-_]/g, "")) || cliLower.includes(token)) {
+        score += 18;
+        matched = true;
+      }
+      if (summaryLower.includes(token)) {
+        score += 10;
+        matched = true;
+      }
+      if (matched) hits += 1;
+    }
+
+    if (hits > 0) {
+      if (tokens.length > 1 && hits === tokens.length) score += 20;
+      scored.push({ entry, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return {
+    entries: scored.slice(0, limit).map((item) => item.entry),
+    totalCatalogSize: SETTINGS_GUIDE_CATALOG.length,
+  };
+}

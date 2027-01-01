@@ -1,0 +1,163 @@
+name: hexu-ui CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexu-ui-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_DEV_CODEGEN_UNITS: '256'
+  CARGO_PROFILE_TEST_CODEGEN_UNITS: '256'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_INCREMENTAL: '1'
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            cargo: cargo
+          - name: windows
+            target: x86_64-pc-windows-msvc
+            cargo: cargo xwin
+    name: Check (${{ matrix.name }})
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      SOURCE: /home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}
+      CACHE_PLATFORM: ${{ matrix.target || 'Linux' }}
+    steps:
+      - name: Use the path of the self-hosted runners
+        working-directory: /
+        run: |
+          folder="/home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}"
+          if [ "$GITHUB_WORKSPACE" != "$folder" ] && ! mountpoint -q "$folder"; then
+            mkdir -p "$folder"
+            sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cross-rust
+        if: matrix.target != ''
+        with:
+          target: ${{ matrix.target }}
+      - name: Install Linux system libraries
+        if: matrix.name == 'linux'
+        run: |
+          apt_pid=
+          if ! dpkg -s pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers >/dev/null 2>&1; then
+            sudo rm -f /var/lib/man-db/auto-update
+            (sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers) > "$RUNNER_TEMP/apt.log" 2>&1 &
+            apt_pid=$!
+          fi
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          if [ -n "$apt_pid" ]; then
+            wait "$apt_pid" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          fi
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: hexu-ui
+          lock-hash: ${{ hashFiles('Cargo.lock') }}
+      - name: Name the cached build
+        id: key
+        if: runner.environment != 'self-hosted'
+        shell: bash
+        run: |
+          compiler=$(rustc -vV | git hash-object --stdin | cut -c1-12)
+          {
+            printf 'any=hexu-ui-check-%s-%s-\n' "$CACHE_PLATFORM" "$compiler"
+            printf 'prefix=hexu-ui-check-%s-%s-%s-\n' "$CACHE_PLATFORM" "$compiler" \
+              '${{ hashFiles('Cargo.lock', 'Cargo.toml') }}'
+            printf 'day=%s\n' "$(date -u +%F)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        if: runner.environment != 'self-hosted'
+        with:
+          path: target
+          key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.day }}
+          restore-keys: |
+            ${{ steps.key.outputs.prefix }}
+            ${{ steps.key.outputs.any }}
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-check-${{ matrix.name }}"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
+      - name: Keep what is built already
+        shell: bash
+        run: scripts/ci-source-times.sh restore "${CARGO_TARGET_DIR:-target}" .
+      - name: Build tests
+        id: build
+        shell: bash
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          if [[ -n '${{ matrix.target }}' ]]; then
+            ${{ matrix.cargo }} test --locked --no-run --target '${{ matrix.target }}'
+          else
+            cargo test --locked --config 'profile.dev.package."*".opt-level=2' --no-run
+          fi
+      - name: Run unit tests on Linux
+        if: matrix.name == 'linux'
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          if [ -d /opt/google/chrome ] && command -v apparmor_parser >/dev/null 2>&1; then
+            sudo cp -a /opt/google/chrome /opt/hexu-ui-ci-chrome
+            sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile hexu-ui-ci-chrome /opt/hexu-ui-ci-chrome/chrome flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            export PASEO_BROWSER_BIN=/opt/hexu-ui-ci-chrome/chrome
+          fi
+          cargo test --locked --config 'profile.dev.package."*".opt-level=2' -- --skip a_real_process_is_found_and_ended
+      - name: Save source times
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.environment == 'self-hosted' || github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true') }}
+        shell: bash
+        run: scripts/ci-source-times.sh save "${CARGO_TARGET_DIR:-target}" .
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment != 'self-hosted' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  mobile:
+    name: Mobile crate tests
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: hexu-ui-mobile
+          lock-hash: ${{ hashFiles('mobile/Cargo.lock') }}
+      - name: Use persistent target cache (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$HOME/.cache/hexu-ci/target/hexu-ui-mobile"
+          mkdir -p "$dir"
+          printf 'CARGO_TARGET_DIR=%s\n' "$dir" >> "$GITHUB_ENV"
+      - name: Test mobile crate
+        working-directory: mobile
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          cargo test --locked

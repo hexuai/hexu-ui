@@ -1,0 +1,4 @@
+2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+a93729f1d325598ad9c6a7ffe00c464fbe276181a3a124855041c1e303175f0c  https://archive.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon0_0.8.2-1_amd64.deb
+ba870cd0d5960ca62afa72e41b43ef24aec0f48f33f3f48e64dda6109e150f61  https://archive.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon-x11-0_0.8.2-1_amd64.deb
+9e5d709c0644ec44b4d73a7fcb48f87e3d0885fc1adaeb419dc6cc2394934754  https://archive.debian.org/debian/pool/main/libx/libxcb/libxcb-xkb1_1.13.1-2_amd64.deb

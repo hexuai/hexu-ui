@@ -1,0 +1,79 @@
+name: hexu-ui macOS check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexu-ui-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  check:
+    name: GPU sampler tests (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: hexu-ui
+          lock-hash: ${{ hashFiles('Cargo.lock') }}
+      - name: Run GPU sampler tests on macOS
+        run: |
+          cargo test --locked -- --nocapture gpu::macos_gpu::tests | tee "$RUNNER_TEMP/tests.txt"
+          grep -q "2 passed" "$RUNNER_TEMP/tests.txt"
+
+  sdk-free-build:
+    name: Cross-check macOS (${{ matrix.cpu }})
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [aarch64, x86_64]
+    env:
+      TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/macos-cross
+        with:
+          target: ${{ env.TARGET }}
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: hexu-ui
+          lock-hash: ${{ hashFiles('Cargo.lock') }}
+      - uses: ./.github/actions/zig-cache
+        with:
+          workload: hexu-ui-macos-${{ matrix.cpu }}
+      - name: Use persistent build caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          target_dir="$HOME/.cache/hexu-ci/target/hexu-ui-macos-check-${{ matrix.cpu }}"
+          rev=$(sed -n 's/^HEXU_UI_GHOSTTY_REVISION := //p' Makefile)
+          ghostty_root="$HOME/.cache/hexu-ci/ghostty"
+          ghostty_dir="$ghostty_root/macos-${{ matrix.cpu }}-$rev"
+          mkdir -p "$target_dir" "$ghostty_dir" builds
+          find "$ghostty_root" -mindepth 1 -maxdepth 1 -name 'macos-${{ matrix.cpu }}-*' ! -name "macos-${{ matrix.cpu }}-$rev" -exec rm -rf {} +
+          rm -rf "builds/ghostty-vt-${{ matrix.cpu }}"
+          ln -sfn "$ghostty_dir" "builds/ghostty-vt-${{ matrix.cpu }}"
+          printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
+      - name: Compile macOS tests
+        shell: bash
+        run: bash macos/cross-build.sh hexu-ui "$TARGET" check

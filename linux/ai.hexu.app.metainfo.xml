@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ai.hexu.app</id>
+  <name>hexu</name>
+  <summary>Native desktop client for the Paseo daemon</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0 AND MIT</project_license>
+  <developer id="io.github.maci0">
+    <name>maci0</name>
+  </developer>
+  <description>
+    <p>hexu shows the coding agents of a Paseo daemon: their conversations, changes, terminals, schedules and what they cost. It connects to a daemon on this computer or another one, which it does not contain.</p>
+  </description>
+  <launchable type="desktop-id">ai.hexu.app.desktop</launchable>
+  <url type="homepage">https://github.com/maci0/hexu</url>
+  <url type="bugtracker">https://github.com/maci0/hexu/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A conversation with its tool calls, tasks and background work</caption>
+      <image>https://raw.githubusercontent.com/maci0/hexu/main/docs/images/screenshots/hexu-ui-chat.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+</component>
