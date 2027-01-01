@@ -357,7 +357,7 @@ impl Ugit {
 fn daemon_section(key: &str) -> &'static str {
     match key {
         "ugit" | "worktrees-root" => "Git",
-        key if key.ends_with("-mount") => "Daemon Mounts",
+        key if key == "directory-shadows" || key.ends_with("-mount") => "Daemon Mounts",
         key if key.starts_with("workspace-") => "Workspace Sandbox",
         _ => "Daemon Resource Limits",
     }
