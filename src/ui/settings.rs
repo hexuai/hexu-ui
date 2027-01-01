@@ -784,7 +784,7 @@ pub(super) fn show_settings_screen(
         }
         let signs = NavStatus {
             update: updates::available(build, hexu_updates),
-            warning: doctor::warning(ui),
+            warning: doctor::warning(ui, &config.hosts),
         };
         let width = ui.available_width();
         if width < STACK_WIDTH {
@@ -1153,7 +1153,7 @@ fn show_section_body(
             daemon_control::show(ui, p, daemon_control_state, &mut hexu_updates.installer, local_agents, level, active_section);
         }
         SettingsSection::Performance => action.config_changed |= performance::show(ui, config, p),
-        SettingsSection::Doctor => doctor::show(ui, p, active_section),
+        SettingsSection::Doctor => doctor::show(ui, config, p, active_section, action),
         SettingsSection::Experimental => {
             show_experimental_section(ui, config, p, microvm_install, plugins_view, action);
         }

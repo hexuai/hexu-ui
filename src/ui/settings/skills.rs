@@ -230,9 +230,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    badge = doctor::warning(ui);
+                    badge = doctor::warning(ui, &[]);
                     match section {
-                        SettingsSection::Doctor => doctor::show(ui, &p, section),
+                        SettingsSection::Doctor => doctor::show(
+                            ui,
+                            &mut crate::config::AppConfig::default(),
+                            &p,
+                            section,
+                            &mut SettingsAction::default(),
+                        ),
                         SettingsSection::Skills => settings::show_skills_section(
                             ui,
                             &p,
