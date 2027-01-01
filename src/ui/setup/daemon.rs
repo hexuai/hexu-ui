@@ -469,7 +469,9 @@ impl Daemon {
                     );
                 });
                 row_rule(ui, p);
-                if self.offers_cli_install() {
+                // The card above that installs the app brings the CLI along.
+                let offered = !state.config.dismiss_self_install && state.hexu_updates.installer.plan.is_some();
+                if self.offers_cli_install() && !offered {
                     let detail = "It installs and updates the hexu daemon.";
                     setting_row(ui, p, "The hexu CLI is not installed", detail, |ui| {
                         if choose(ui, "Install hexu CLI") {
