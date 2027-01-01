@@ -53,7 +53,7 @@ const CACHE_WAL_AUTOCHECKPOINT: i64 = 4_000;
 /// Memory-mapped I/O window for `timeline-cache.db` (64 MiB).
 const CACHE_MMAP_SIZE: i64 = 64 * 1024 * 1024;
 /// On-disk `timeline-cache.db` schema version (`PRAGMA user_version`).
-const CACHE_SCHEMA_VERSION: i64 = 4;
+const CACHE_SCHEMA_VERSION: i64 = 5;
 /// Minimum interval before touching `updated_ms` for an unchanged payload across restarts.
 const CACHE_TOUCH_INTERVAL_MS: i64 = 86_400_000;
 /// Compressed payload format version prefix byte (v3: binary + raw deflate).
@@ -64,6 +64,8 @@ const CACHE_FORMAT_VERSION_RAW: u8 = 4;
 const RAW_COMPRESS_THRESHOLD: usize = 256;
 /// Upper bound on decoded payload bytes to guard against corrupt streams.
 const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
+/// Bound the size of lossless local pages in the shared LRU.
+const MAX_LOCAL_CACHE_PAGE_BYTES: usize = 1024 * 1024;
 /// Max reusable codec buffer capacity retained between pages.
 const CODEC_RETAIN_CAP: usize = 256 * 1024;
 /// Cap individual large tool output/diff/content fields in cached previews (16 KiB).
@@ -103,6 +105,17 @@ struct PersistRequest {
     server_key: String,
     agent_id: String,
     page: TimelinePage,
+    scope_version: Option<ScopeVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ScopeVersion {
+    id: i64,
+    epoch: String,
+    next_seq: i64,
+    active_count: i64,
+    active_max_seq_end: i64,
+    limit: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -392,6 +405,7 @@ impl TimelineCacheWorker {
         guard.persist.insert(
             key,
             PersistRequest {
+                scope_version: None,
                 server_key: server_key.to_owned(),
                 agent_id: agent_id.to_owned(),
                 page: trimmed,
@@ -980,6 +994,7 @@ pub(super) struct CatalogEntry {
     updated_ms: i64,
     payload_hash: [u8; 16],
     blob_file: String,
+    scope_version: Option<ScopeVersion>,
 }
 
 fn load_catalog(
@@ -998,7 +1013,7 @@ fn load_catalog(
     };
     let mut catalog = HashMap::new();
     let mut stmt = conn.prepare_cached(
-        "SELECT server_key, agent_id, updated_ms, payload_hash, blob_file FROM cached_timelines",
+        "SELECT server_key, agent_id, updated_ms, payload_hash, blob_file, scope_version FROM cached_timelines",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -1007,10 +1022,11 @@ fn load_catalog(
             r.get::<_, i64>(2)?,
             r.get::<_, Vec<u8>>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, Option<String>>(5)?,
         ))
     })?;
     for row in rows {
-        let (server_key, agent_id, updated_ms, hash_vec, blob_file) = row?;
+        let (server_key, agent_id, updated_ms, hash_vec, blob_file, version) = row?;
         if let Ok(payload_hash) = <[u8; 16]>::try_from(hash_vec.as_slice())
             && existing_files.contains(&blob_file)
         {
@@ -1020,6 +1036,7 @@ fn load_catalog(
                     updated_ms,
                     payload_hash,
                     blob_file,
+                    scope_version: version.and_then(|json| serde_json::from_str(&json).ok()),
                 },
             );
         }
@@ -1045,8 +1062,8 @@ pub(super) struct WorkerState {
     persisted_blob_fingerprints: HashMap<(String, String), BlobFingerprint>,
     /// Reusable deflate/inflate states and scratch buffers.
     codec: CodecBuffers,
-    /// Read-only connection to the local daemon's `paseo.db` and whether `timeline_scopes` has `active_count`.
-    pub(super) daemon_db: Option<(PathBuf, Connection, bool)>,
+    /// Read-only connection to the daemon's database and optional scope columns.
+    pub(super) daemon_db: Option<(PathBuf, Connection, ScopeColumns)>,
     pub(super) daemon_scratch: DaemonReadScratch,
     daemon_db_incompatible: bool,
 }
@@ -1193,9 +1210,9 @@ impl WorkerState {
             self.daemon_db = None;
             match open_daemon_db(&target) {
                 Ok(mut conn) => {
-                    let has_active_count = scope_has_active_count(&conn);
+                    let scope_columns = ScopeColumns::read(&conn);
                     self.profile(&mut conn, "Paseo SQLite");
-                    self.daemon_db = Some((target, conn, has_active_count));
+                    self.daemon_db = Some((target, conn, scope_columns));
                 }
                 Err(DaemonDbError::IncompatibleSchema) => {
                     self.daemon_db_incompatible = true;
@@ -1249,21 +1266,36 @@ impl WorkerState {
         req: &LoadRequest,
         server_id: Option<&str>,
         is_local: bool,
-    ) -> Option<TimelinePage> {
-        // Tier 1: Direct read-only local daemon SQLite fast-path (always freshest for local daemons).
-        if self.ensure_daemon_db(server_id, is_local) {
+    ) -> Option<(TimelinePage, Option<ScopeVersion>)> {
+        let key = (req.server_key.clone(), req.agent_id.clone());
+        let local_ready = self.ensure_daemon_db(server_id, is_local);
+        if local_ready {
+            let versioned = req.limit <= MAX_CACHE_PREVIEW_ROWS
+                && self.daemon_db.as_ref().is_some_and(|(_, _, cols)| cols.versioned)
+                && self.ensure_cache_db().is_some();
+            if versioned
+                && let Some((_, conn, _)) = self.daemon_db.as_ref()
+                && let Some(expected) = self.catalog.get(&key).and_then(|entry| entry.scope_version.as_ref())
+                && expected.limit == req.limit
+                && let Ok(Some(current)) = read_scope_version(conn, &req.agent_id, req.limit)
+                && current == *expected
+                && let Some(page) = self.load_cached_page(&key)
+            {
+                return Some((page, None));
+            }
             let res = {
-                let (_, conn, has_active_count) = self
+                let (_, conn, columns) = self
                     .daemon_db
                     .as_ref()
                     .expect("ensure_daemon_db returned true");
                 read_daemon_timeline_with_scratch(
                     conn,
-                    *has_active_count,
+                    columns.active_count,
                     &mut self.daemon_scratch,
                     &req.agent_id,
                     None,
                     req.limit,
+                    versioned,
                 )
             };
             // The worker can sleep indefinitely before the next read.
@@ -1272,9 +1304,9 @@ impl WorkerState {
                 self.daemon_scratch.row_buf.shrink_to(DAEMON_SCRATCH_SHRINK_BYTES);
             }
             match res {
-                Ok(Some(page)) if !page.entries.is_empty() => {
+                Ok((Some(page), scope_version)) if !page.entries.is_empty() => {
                     self.stats.daemon.hits += 1;
-                    return Some(page);
+                    return Some((page, scope_version));
                 }
                 Ok(_) => self.stats.daemon.misses += 1,
                 Err(err) => {
@@ -1288,44 +1320,59 @@ impl WorkerState {
         } else {
             self.stats.daemon.unavailable += 1;
         }
-        // Tier 2: Persistent `hexu-ui` compressed LRU cache (remote daemons & cold startup fallback).
-        let Some(blobs_dir) = self.cache_blobs_dir() else {
-            self.stats.disk.unavailable += 1;
-            return None;
-        };
+        // The daemon snapshot takes precedence over any stale local cache entry.
         if self.ensure_cache_db().is_none() {
             self.stats.disk.unavailable += 1;
             return None;
         }
-        let key = (req.server_key.clone(), req.agent_id.clone());
-        let Some(blob_file) = self.catalog.get(&key).map(|entry| entry.blob_file.clone()) else {
+        if local_ready && self.catalog.get(&key).is_some_and(|entry| entry.scope_version.is_some()) {
+            return None;
+        }
+        self.load_cached_page(&key).map(|page| (page, None))
+    }
+
+    fn load_cached_page(&mut self, key: &(String, String)) -> Option<TimelinePage> {
+        let blobs_dir = self.cache_blobs_dir()?;
+        let Some(entry) = self.catalog.get(key) else {
             self.stats.disk.misses += 1;
             return None;
         };
+        let blob_file = entry.blob_file.clone();
+        let expected_hash = entry.scope_version.as_ref().map(|_| entry.payload_hash);
         let bytes = match std::fs::read(blobs_dir.join(&blob_file)) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.catalog.remove(&key);
-                self.persisted_page_fingerprints.remove(&key);
-                self.persisted_blob_fingerprints.remove(&key);
+                self.catalog.remove(key);
+                self.persisted_page_fingerprints.remove(key);
+                self.persisted_blob_fingerprints.remove(key);
                 self.stats.disk.misses += 1;
                 return None;
             }
             Err(err) => {
                 self.stats.disk.errors += 1;
-                log::debug!("timeline blob read failed for {}: {err}", req.agent_id);
+                log::debug!("timeline blob read failed for {}: {err}", key.1);
                 return None;
             }
         };
         let blob_fp = blob_fingerprint(&bytes);
+        if expected_hash.is_some_and(|expected| blob_fp.to_bytes() != expected) {
+            self.stats.disk.errors += 1;
+            self.evict(&key.0, &key.1);
+            return None;
+        }
         if let Some(page) = self.codec.decode(&bytes) {
-            self.persisted_page_fingerprints
-                .insert(key.clone(), raw_page_fingerprint(&page));
-            self.persisted_blob_fingerprints.insert(key, blob_fp);
+            if expected_hash.is_none() {
+                self.persisted_page_fingerprints
+                    .insert(key.clone(), raw_page_fingerprint(&page));
+                self.persisted_blob_fingerprints.insert(key.clone(), blob_fp);
+            }
             self.stats.disk.hits += 1;
             Some(page)
         } else {
             self.stats.disk.errors += 1;
+            if expected_hash.is_some() {
+                self.evict(&key.0, &key.1);
+            }
             None
         }
     }
@@ -1340,7 +1387,9 @@ impl WorkerState {
         let local_backed = is_local && self.ensure_daemon_db(server_id, is_local);
         let filtered: Vec<PersistRequest> = batch
             .into_iter()
-            .filter(|req| !(local_backed && req.server_key == active_server_key))
+            .filter(|req| {
+                req.scope_version.is_some() || !(local_backed && req.server_key == active_server_key)
+            })
             .collect();
         if filtered.is_empty() {
             return;
@@ -1363,6 +1412,7 @@ impl WorkerState {
             blob_fp: BlobFingerprint,
             payload_bytes: i64,
             blob_file: String,
+            scope_version: Option<ScopeVersion>,
         }
         struct PreparedTouch {
             key: (String, String),
@@ -1377,20 +1427,23 @@ impl WorkerState {
         for req in filtered {
             let key = (req.server_key, req.agent_id);
             let page_fp = raw_page_fingerprint(&req.page);
-            if self.persisted_page_fingerprints.get(&key) == Some(&page_fp) {
+            let existing_version = self.catalog.get(&key).and_then(|entry| entry.scope_version.as_ref());
+            let same_version = existing_version == req.scope_version.as_ref();
+            if same_version && self.persisted_page_fingerprints.get(&key) == Some(&page_fp) {
                 continue;
             }
-            let Some(blob) = self.codec.encode(&req.page) else {
+            let Some(blob) = self.codec.encode_with_scope(&req.page, req.scope_version.is_some()) else {
                 self.stats.write_errors += 1;
                 continue;
             };
             let blob_fp = blob_fingerprint(blob);
-            if self.persisted_blob_fingerprints.get(&key) == Some(&blob_fp) {
+            if same_version && self.persisted_blob_fingerprints.get(&key) == Some(&blob_fp) {
                 self.persisted_page_fingerprints.insert(key, page_fp);
                 continue;
             }
             let hash = blob_fp.to_bytes();
             if let Some(existing) = self.catalog.get(&key)
+                && same_version
                 && existing.payload_hash == hash
             {
                 if now_ms - existing.updated_ms < CACHE_TOUCH_INTERVAL_MS {
@@ -1406,17 +1459,17 @@ impl WorkerState {
                 continue;
             }
             let new_file = blob_file_name(&key.0, &key.1, blob_fp);
-            if let Err(err) = write_blob_file(&blobs_dir, &mut self.blobs_dir_ready, &new_file, blob)
-            {
-                self.stats.write_errors += 1;
-                log::debug!("timeline blob write failed for {}: {err}", key.1);
-                continue;
-            }
-            newly_written_files.push(new_file.clone());
-            if let Some(old) = self.catalog.get(&key)
-                && old.blob_file != new_file
-            {
-                replaced_old_files.push(old.blob_file.clone());
+            let reuse_file = self.catalog.get(&key).is_some_and(|old| old.blob_file == new_file);
+            if !reuse_file {
+                if let Err(err) = write_blob_file(&blobs_dir, &mut self.blobs_dir_ready, &new_file, blob) {
+                    self.stats.write_errors += 1;
+                    log::debug!("timeline blob write failed for {}: {err}", key.1);
+                    continue;
+                }
+                newly_written_files.push(new_file.clone());
+                if let Some(old) = self.catalog.get(&key) {
+                    replaced_old_files.push(old.blob_file.clone());
+                }
             }
             to_upsert.push(PreparedUpsert {
                 key,
@@ -1424,6 +1477,7 @@ impl WorkerState {
                 blob_fp,
                 payload_bytes: blob.len() as i64,
                 blob_file: new_file,
+                scope_version: req.scope_version,
             });
         }
         self.codec.shrink_if_oversized();
@@ -1476,16 +1530,20 @@ impl WorkerState {
             if !to_upsert.is_empty() {
                 let mut upsert = tx.prepare_cached(
                     "INSERT INTO cached_timelines
-                         (server_key, agent_id, updated_ms, payload_hash, payload_bytes, blob_file)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                         (server_key, agent_id, updated_ms, payload_hash, payload_bytes, blob_file, scope_version)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(server_key, agent_id)
                      DO UPDATE SET updated_ms = excluded.updated_ms,
                                    payload_hash = excluded.payload_hash,
                                    payload_bytes = excluded.payload_bytes,
-                                   blob_file = excluded.blob_file",
+                                   blob_file = excluded.blob_file,
+                                   scope_version = excluded.scope_version",
                 )?;
                 for row in &to_upsert {
                     let hash = row.blob_fp.to_bytes();
+                    let version = row.scope_version.as_ref().map(|version| {
+                        serde_json::to_string(version).expect("scope version is serializable")
+                    });
                     written += upsert.execute(params![
                         &row.key.0,
                         &row.key.1,
@@ -1493,6 +1551,7 @@ impl WorkerState {
                         hash.as_slice(),
                         row.payload_bytes,
                         &row.blob_file,
+                        version,
                     ])?;
                 }
             }
@@ -1530,6 +1589,7 @@ impl WorkerState {
                             updated_ms: now_ms,
                             payload_hash: row.blob_fp.to_bytes(),
                             blob_file: row.blob_file,
+                            scope_version: row.scope_version,
                         },
                     );
                     self.persisted_page_fingerprints
@@ -1603,6 +1663,15 @@ impl WorkerState {
             }
         }
     }
+}
+
+fn local_persist(req: &LoadRequest, page: &TimelinePage, version: Option<ScopeVersion>) -> Option<PersistRequest> {
+    Some(PersistRequest {
+        scope_version: Some(version?),
+        server_key: req.server_key.clone(),
+        agent_id: req.agent_id.clone(),
+        page: page.clone(),
+    })
 }
 
 pub(super) fn worker_loop(
@@ -1702,7 +1771,8 @@ pub(super) fn worker_loop(
 
         match work {
             WorkItem::Urgent(req) => {
-                if let Some(page) = state.load_page(&req, server_id.as_deref(), is_local) {
+                if let Some((page, version)) = state.load_page(&req, server_id.as_deref(), is_local) {
+                    let persist = local_persist(&req, &page, version);
                     page.prepare_code();
                     let timeline = AgentTimeline::build_prepared(&req.agent_id, page);
                     let _ = tx.send(CachedTimelineHit {
@@ -1713,10 +1783,13 @@ pub(super) fn worker_loop(
                     if let Some(ctx) = ctx {
                         ctx.request_repaint();
                     }
+                    if let Some(persist) = persist {
+                        state.persist_batch(vec![persist], &active_server_key, server_id.as_deref(), is_local);
+                    }
                 }
             }
             WorkItem::Warmup(req) => {
-                if let Some(page) = state.load_page(&req, server_id.as_deref(), is_local) {
+                if let Some((page, version)) = state.load_page(&req, server_id.as_deref(), is_local) {
                     // Yield before CPU-heavy markdown/diff preparation if an urgent click arrived.
                     let preempted = {
                         let (lock, _) = &*mailbox;
@@ -1732,6 +1805,7 @@ pub(super) fn worker_loop(
                         }
                     };
                     if !preempted {
+                        let persist = local_persist(&req, &page, version);
                         let timeline = AgentTimeline::build_prepared(&req.agent_id, page);
                         let _ = tx.send(CachedTimelineHit {
                             server_key: req.server_key,
@@ -1740,6 +1814,9 @@ pub(super) fn worker_loop(
                         });
                         if let Some(ctx) = ctx {
                             ctx.request_repaint();
+                        }
+                        if let Some(persist) = persist {
+                            state.persist_batch(vec![persist], &active_server_key, server_id.as_deref(), is_local);
                         }
                     }
                 }
@@ -1839,14 +1916,46 @@ impl DaemonReadScratch {
     }
 }
 
+pub(super) struct ScopeColumns {
+    active_count: bool,
+    versioned: bool,
+}
+
+impl ScopeColumns {
+    fn read(conn: &Connection) -> Self {
+        let columns = (|| {
+            let mut stmt = conn.prepare("PRAGMA table_info(timeline_scopes)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<HashSet<_>>>()
+        })().unwrap_or_default();
+        let active_count = columns.contains("active_count");
+        Self {
+            active_count,
+            versioned: active_count && columns.contains("next_seq") && columns.contains("active_max_seq_end"),
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn scope_has_active_count(conn: &Connection) -> bool {
-    let Ok(mut stmt) = conn.prepare("PRAGMA table_info(timeline_scopes)") else {
-        return false;
-    };
-    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
-        return false;
-    };
-    rows.flatten().any(|col| col == "active_count")
+    ScopeColumns::read(conn).active_count
+}
+
+fn read_scope_version(conn: &Connection, agent_id: &str, limit: u32) -> rusqlite::Result<Option<ScopeVersion>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, epoch, next_seq, active_count, active_max_seq_end
+         FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id IS NULL",
+    )?;
+    stmt.query_row([agent_id], |row| {
+        Ok(ScopeVersion {
+            id: row.get(0)?,
+            epoch: row.get(1)?,
+            next_seq: row.get(2)?,
+            active_count: row.get(3)?,
+            active_max_seq_end: row.get(4)?,
+            limit,
+        })
+    }).optional()
 }
 
 /// Walks the active sequence index backwards and reads only the requested payloads.
@@ -1872,12 +1981,13 @@ pub(crate) fn read_daemon_timeline(
     let mut scratch = DaemonReadScratch::default();
     read_daemon_timeline_with_scratch(
         conn,
-        scope_has_active_count(conn),
+        ScopeColumns::read(conn).active_count,
         &mut scratch,
         agent_id,
         subagent_id,
         limit,
-    )
+        false,
+    ).map(|(page, _)| page)
 }
 
 fn read_daemon_timeline_with_scratch(
@@ -1887,11 +1997,17 @@ fn read_daemon_timeline_with_scratch(
     agent_id: &str,
     subagent_id: Option<&str>,
     limit: u32,
-) -> rusqlite::Result<Option<TimelinePage>> {
+    versioned: bool,
+) -> rusqlite::Result<(Option<TimelinePage>, Option<ScopeVersion>)> {
     let max_rows = limit.max(1) as usize;
     let tx = conn.unchecked_transaction()?;
 
+    let mut scope_version = None;
     let scope: Option<(i64, String, Option<i64>)> = match (subagent_id, has_active_count) {
+        (None, _) if versioned => {
+            scope_version = read_scope_version(&tx, agent_id, limit)?;
+            scope_version.as_ref().map(|v| (v.id, v.epoch.clone(), Some(v.active_count)))
+        }
         (Some(sub_id), true) => {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, epoch, active_count FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id = ?2",
@@ -1927,17 +2043,17 @@ fn read_daemon_timeline_with_scratch(
     };
     let Some((scope_id, epoch, active_count)) = scope else {
         tx.commit()?;
-        return Ok(None);
+        return Ok((None, None));
     };
     if active_count == Some(0) {
         tx.commit()?;
-        return Ok(Some(TimelinePage {
+        return Ok((Some(TimelinePage {
             entries: Vec::new(),
             is_older: false,
             start: None,
             end: None,
             has_older: false,
-        }));
+        }), None));
     }
 
     // When `active_count` is known, fetch exact `max_rows` instead of `max_rows + 1` to avoid
@@ -1971,13 +2087,13 @@ fn read_daemon_timeline_with_scratch(
 
     if scratch.raw_rows.is_empty() {
         tx.commit()?;
-        return Ok(Some(TimelinePage {
+        return Ok((Some(TimelinePage {
             entries: Vec::new(),
             is_older: false,
             start: None,
             end: None,
             has_older: false,
-        }));
+        }), None));
     }
     scratch.raw_rows.reverse();
     let has_older = match active_count {
@@ -2032,6 +2148,12 @@ fn read_daemon_timeline_with_scratch(
     }
     tx.commit()?;
 
+    if scope_version.is_some()
+        && scratch.row_buf.len() + hydrated_texts.values().map(String::len).sum::<usize>()
+            > MAX_LOCAL_CACHE_PAGE_BYTES
+    {
+        scope_version = None;
+    }
     let mut entries = Vec::with_capacity(active_rows.len());
     for &(seq_start, _, start, end) in active_rows {
         let Ok(mut entry) =
@@ -2060,13 +2182,13 @@ fn read_daemon_timeline_with_scratch(
         seq: e.seq_end,
     });
 
-    Ok(Some(TimelinePage {
+    Ok((Some(TimelinePage {
         entries,
         is_older: false,
         start,
         end,
         has_older,
-    }))
+    }), scope_version))
 }
 
 /// Appends one `timeline_text.text_json` chunk into `out`, joining split UTF-16 surrogate pairs.
@@ -2169,6 +2291,7 @@ fn configure_cache_conn(conn: &Connection, recreate_table: bool) -> rusqlite::Re
              payload_hash BLOB NOT NULL,
              payload_bytes INTEGER NOT NULL,
              blob_file TEXT NOT NULL,
+             scope_version TEXT,
              PRIMARY KEY (server_key, agent_id)
          ) WITHOUT ROWID;
          PRAGMA user_version = {CACHE_SCHEMA_VERSION};"
@@ -2179,11 +2302,19 @@ pub(super) fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let conn = open_cache_conn(path)?;
+    let mut conn = open_cache_conn(path)?;
     let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
     let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
     let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if page_count > 0 && (page_size != CACHE_PAGE_SIZE || user_version != CACHE_SCHEMA_VERSION) {
+    if page_size == CACHE_PAGE_SIZE && user_version == 4 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if current == 4 {
+            tx.execute_batch("ALTER TABLE cached_timelines ADD COLUMN scope_version TEXT;")?;
+            tx.pragma_update(None, "user_version", CACHE_SCHEMA_VERSION)?;
+        }
+        tx.commit()?;
+    } else if page_count > 0 && (page_size != CACHE_PAGE_SIZE || user_version != CACHE_SCHEMA_VERSION) {
         // Recreate disposable cache DB so legacy BLOB-in-SQLite or 4 KB DBs migrate cleanly.
         drop(conn);
         remove_cache_db_files(path);
@@ -2240,11 +2371,19 @@ impl CodecBuffers {
         }
     }
 
+    #[cfg(test)]
     fn encode(&mut self, page: &TimelinePage) -> Option<&[u8]> {
+        self.encode_with_scope(page, false)
+    }
+
+    fn encode_with_scope(&mut self, page: &TimelinePage, lossless: bool) -> Option<&[u8]> {
         self.raw_buf.clear();
-        write_page_binary(page, &mut self.raw_buf).ok()?;
+        write_page_binary(page, &mut self.raw_buf, lossless).ok()?;
         self.out_buf.clear();
-        if self.raw_buf.len() < RAW_COMPRESS_THRESHOLD {
+        if lossless && self.raw_buf.len() > MAX_LOCAL_CACHE_PAGE_BYTES {
+            return None;
+        }
+        if lossless || self.raw_buf.len() < RAW_COMPRESS_THRESHOLD {
             self.out_buf.reserve(1 + self.raw_buf.len());
             self.out_buf.push(CACHE_FORMAT_VERSION_RAW);
             self.out_buf.extend_from_slice(&self.raw_buf);
@@ -2330,7 +2469,7 @@ fn decompress_raw(decompressor: &mut Decompress, input: &[u8], out: &mut Vec<u8>
     }
 }
 
-struct BinWriter<'a>(&'a mut Vec<u8>);
+struct BinWriter<'a>(&'a mut Vec<u8>, bool);
 
 impl BinWriter<'_> {
     fn write_u8(&mut self, v: u8) {
@@ -2364,7 +2503,7 @@ impl BinWriter<'_> {
     }
 
     fn write_capped_str(&mut self, s: &str) {
-        if s.len() <= MAX_CACHED_TOOL_FIELD_BYTES {
+        if self.1 || s.len() <= MAX_CACHED_TOOL_FIELD_BYTES {
             self.write_str(s);
             return;
         }
@@ -2514,7 +2653,7 @@ impl<'a> BinReader<'a> {
     }
 }
 
-fn write_page_binary(page: &TimelinePage, out: &mut Vec<u8>) -> std::io::Result<()> {
+fn write_page_binary(page: &TimelinePage, out: &mut Vec<u8>, lossless: bool) -> std::io::Result<()> {
     let trimmed = page.entries.len() > MAX_CACHED_TAIL_ENTRIES;
     let slice = if trimmed {
         &page.entries[page.entries.len() - MAX_CACHED_TAIL_ENTRIES..]
@@ -2534,7 +2673,7 @@ fn write_page_binary(page: &TimelinePage, out: &mut Vec<u8>) -> std::io::Result<
         None
     };
 
-    let mut w = BinWriter(out);
+    let mut w = BinWriter(out, lossless);
     w.write_u8(u8::from(page.has_older || trimmed));
     w.write_opt_cursor(trimmed_start.as_ref().or(page.start.as_ref()));
     w.write_opt_cursor(page.end.as_ref());
@@ -2665,9 +2804,19 @@ fn write_page_binary(page: &TimelinePage, out: &mut Vec<u8>) -> std::io::Result<
                 w.write_str(level);
                 w.write_str(message);
             }
-            TimelineItem::Compaction { status, .. } => {
-                w.write_u8(7);
-                w.write_str(status);
+            TimelineItem::Compaction { status, trigger, pre_tokens } => {
+                if lossless {
+                    w.write_u8(11);
+                    w.write_str(status);
+                    w.write_opt_str(trigger.as_deref());
+                    w.write_u8(u8::from(pre_tokens.is_some()));
+                    if let Some(tokens) = pre_tokens {
+                        w.write_varuint(*tokens);
+                    }
+                } else {
+                    w.write_u8(7);
+                    w.write_str(status);
+                }
             }
             TimelineItem::ProviderSwitch {
                 from_provider,
@@ -2883,6 +3032,15 @@ fn read_page_binary(raw: &[u8]) -> Option<TimelinePage> {
                 data: r.read_json_value()?,
             },
             10 => TimelineItem::Other,
+            11 => TimelineItem::Compaction {
+                status: r.read_str()?,
+                trigger: r.read_opt_str()?,
+                pre_tokens: match r.read_u8()? {
+                    0 => None,
+                    1 => Some(r.read_varuint()?),
+                    _ => return None,
+                },
+            },
             _ => return None,
         };
         entries.push(TimelineEntryPayload {
@@ -3248,6 +3406,7 @@ mod tests {
         );
         state.persist_batch(
             vec![PersistRequest {
+                scope_version: None,
                 server_key: "wss://host".into(),
                 agent_id: "a1".into(),
                 page: sample_page("hello", 1),
@@ -3321,6 +3480,7 @@ mod tests {
                 "payload_hash",
                 "payload_bytes",
                 "blob_file",
+                "scope_version",
             ]
         );
     }
@@ -3349,11 +3509,13 @@ mod tests {
         state.persist_batch(
             vec![
                 PersistRequest {
+                    scope_version: None,
                     server_key: server.clone(),
                     agent_id: "a1".into(),
                     page: p1.clone(),
                 },
                 PersistRequest {
+                    scope_version: None,
                     server_key: server.clone(),
                     agent_id: "a2".into(),
                     page: p2.clone(),
@@ -3381,11 +3543,13 @@ mod tests {
         state.persist_batch(
             vec![
                 PersistRequest {
+                    scope_version: None,
                     server_key: server.clone(),
                     agent_id: "a1".into(),
                     page: p1.clone(),
                 },
                 PersistRequest {
+                    scope_version: None,
                     server_key: server.clone(),
                     agent_id: "a2".into(),
                     page: p2.clone(),
@@ -3411,6 +3575,7 @@ mod tests {
         assert_eq!(blob_count(), 1);
         state.persist_batch(
             vec![PersistRequest {
+                scope_version: None,
                 server_key: server.clone(),
                 agent_id: "a2".into(),
                 page: p2.clone(),
@@ -3433,6 +3598,7 @@ mod tests {
         );
         state2.persist_batch(
             vec![PersistRequest {
+                scope_version: None,
                 server_key: server.clone(),
                 agent_id: "a1".into(),
                 page: p1.clone(),
@@ -3447,6 +3613,7 @@ mod tests {
         // Second identical persist on restarted worker hits pre-encode page fingerprint.
         state2.persist_batch(
             vec![PersistRequest {
+                scope_version: None,
                 server_key: server.clone(),
                 agent_id: "a1".into(),
                 page: p1,
@@ -3460,6 +3627,7 @@ mod tests {
         // Changed content writes new blob, updates metadata, and removes replaced blob file.
         state2.persist_batch(
             vec![PersistRequest {
+                scope_version: None,
                 server_key: server.clone(),
                 agent_id: "a1".into(),
                 page: sample_page("updated", 2),
@@ -3493,6 +3661,7 @@ mod tests {
         );
         state.persist_batch(
             vec![PersistRequest {
+                scope_version: None,
                 server_key: local_url.clone(),
                 agent_id: "agent-a".into(),
                 page: sample_page("local", 1),
@@ -3657,6 +3826,7 @@ mod tests {
         );
         let batch: Vec<PersistRequest> = (0..(MAX_CACHED_TIMELINES as usize + 3))
             .map(|i| PersistRequest {
+                scope_version: None,
                 server_key: server.clone(),
                 agent_id: format!("agent-{i:03}"),
                 page: sample_page(&format!("msg-{i}"), i as u64 + 1),
@@ -3870,7 +4040,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         let req = LoadRequest { server_key: "local".into(), agent_id: "agent-a".into(), limit: 100 };
-        let page = worker.load_page(&req, None, true).expect("local page");
+        let (page, _) = worker.load_page(&req, None, true).expect("local page");
         assert_eq!(page.entries.len(), 3);
         assert!(matches!(&page.entries[1].item, TimelineItem::AssistantMessage { text, .. } if text == "Hello from SQLite!"));
         assert!(matches!(&page.entries[2].item, TimelineItem::Reasoning { text } if text == "new"));
@@ -3879,6 +4049,92 @@ mod tests {
         let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
         assert!((1..1000).contains(&steps), "{steps} SQLite VM steps for four active chunks");
         assert!(worker.daemon_scratch.row_buf.capacity() <= DAEMON_SCRATCH_SHRINK_BYTES);
+    }
+
+    #[test]
+    fn local_scope_cache_reuses_only_the_exact_snapshot_and_limit() {
+        let dir = TempDir::new("daemon-local-cache");
+        let daemon_path = dir.0.join("paseo.db");
+        create_mock_daemon_db(&daemon_path);
+        let daemon = Connection::open(&daemon_path).unwrap();
+        daemon.execute_batch(
+            "CREATE UNIQUE INDEX timeline_scopes_root ON timeline_scopes(agent_id)
+                 WHERE subagent_id IS NULL;
+             ALTER TABLE timeline_scopes ADD COLUMN next_seq INTEGER NOT NULL DEFAULT 8;
+             ALTER TABLE timeline_scopes ADD COLUMN active_count INTEGER NOT NULL DEFAULT 4;
+             ALTER TABLE timeline_scopes ADD COLUMN active_max_seq_end INTEGER NOT NULL DEFAULT 7;
+             INSERT INTO timeline_rows VALUES (1, 6, 6, NULL, 'tool_call',
+                 json_object('seqStart', 6, 'seqEnd', 6, 'item',
+                     json_object('type', 'tool_call', 'callId', 'tool', 'name', 'test',
+                         'status', 'completed', 'detail',
+                         json_object('kind', 'shell', 'output', printf('%020000d', 1)))));
+             INSERT INTO timeline_rows VALUES (1, 7, 7, NULL, 'compaction',
+                 '{\"seqStart\":7,\"seqEnd\":7,\"item\":{\"type\":\"compaction\",\"status\":\"done\",\"trigger\":\"auto\",\"preTokens\":10}}');",
+        ).unwrap();
+        let paths = CachePaths {
+            cache_db: Some(dir.0.join("timeline-cache.db")),
+            daemon_db_override: Some(daemon_path),
+            daemon_server_id_override: None,
+        };
+        let req = LoadRequest { server_key: "local".into(), agent_id: "agent-a".into(), limit: 100 };
+        let new_worker = || WorkerState::new(
+            paths.clone(),
+            Arc::new(Mutex::new(QueryStats::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut worker = new_worker();
+        let (fresh, version) = worker.load_page(&req, None, true).unwrap();
+        let write = local_persist(&req, &fresh, version).unwrap();
+        worker.persist_batch(vec![write], &req.server_key, None, true);
+        assert_eq!(worker.stats.writes, 1);
+        drop(worker);
+
+        let mut worker = new_worker();
+        let (cached, write) = worker.load_page(&req, None, true).unwrap();
+        assert!(write.is_none());
+        assert_eq!(worker.stats.disk.hits, 1);
+        assert_eq!(worker.stats.daemon.hits, 0);
+        assert!(matches!(
+            &cached.entries[2].item,
+            TimelineItem::ToolCall { detail: Some(detail), .. }
+                if detail.output.as_ref().is_some_and(|output| output.len() == 20_000)
+        ));
+        assert!(matches!(
+            &cached.entries[3].item,
+            TimelineItem::Compaction { trigger: Some(trigger), pre_tokens: Some(10), .. } if trigger == "auto"
+        ));
+
+        let narrow = LoadRequest { limit: 1, ..req.clone() };
+        let (tail, miss) = worker.load_page(&narrow, None, true).unwrap();
+        assert_eq!(tail.entries.len(), 1);
+        assert!(tail.has_older);
+        assert!(miss.is_some());
+
+        daemon.execute_batch(
+            "BEGIN;
+             UPDATE timeline_scopes SET next_seq = next_seq + 1;
+             UPDATE timeline_text SET text_json = json_quote('Updated ') WHERE seq = 3;
+             COMMIT;",
+        ).unwrap();
+        let (changed, version) = worker.load_page(&req, None, true).unwrap();
+        assert!(matches!(
+            &changed.entries[1].item,
+            TimelineItem::AssistantMessage { text, .. } if text == "Updated from SQLite!"
+        ));
+        assert_eq!(version.as_ref().unwrap().next_seq, 9);
+        assert_eq!(worker.stats.disk.hits, 1);
+        let write = local_persist(&req, &changed, version).unwrap();
+        worker.persist_batch(vec![write], &req.server_key, None, true);
+
+        let key = (req.server_key.clone(), req.agent_id.clone());
+        let blob = worker.cache_blobs_dir().unwrap().join(&worker.catalog[&key].blob_file);
+        std::fs::write(blob, [CACHE_FORMAT_VERSION_RAW, 0]).unwrap();
+        let (_, repaired) = worker.load_page(&req, None, true).unwrap();
+        assert!(repaired.is_some());
+        assert_eq!(worker.stats.disk.errors, 1);
+
+        daemon.execute_batch("UPDATE timeline_scopes SET active_count = 0, next_seq = 10;").unwrap();
+        assert!(worker.load_page(&req, None, true).is_none());
     }
 
     #[test]
