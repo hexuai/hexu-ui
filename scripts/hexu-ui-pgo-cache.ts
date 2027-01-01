@@ -2,13 +2,16 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const inputs = ["hexu-ui.profdata", "start.txt"];
+const inputs = ["hexu-ui.profdata", "start.txt", "lib", "bin"];
 const manifest = "SHA256SUMS";
 
 function checksums(dir: string): string {
   return inputs.map((name) => {
     const bytes = readFileSync(join(dir, name));
     if (bytes.length === 0) throw new Error(`Empty training input: ${name}`);
+    if ((name === "lib" || name === "bin") && !/^[0-9a-f]{16}\n$/.test(bytes.toString())) {
+      throw new Error(`Invalid Rust metadata for ${name}`);
+    }
     return `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`;
   }).join("");
 }

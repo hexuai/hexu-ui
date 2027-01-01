@@ -5,6 +5,11 @@ on:
     tags:
       - 'hexu-ui-v*'
   workflow_dispatch:
+    inputs:
+      refresh_pgo:
+        description: Retrain the Linux startup profile and make it available to later tags on success from main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -168,10 +173,18 @@ jobs:
           } | sha256sum | cut -d ' ' -f 1)
           # Keep retry caches revision-specific. Only release artifacts can cross revisions.
           key=$(printf '%s\n' "$GITHUB_SHA" "$tools" | sha256sum | cut -d ' ' -f 1)
-          tree=$(git ls-files --stage -z -- . ':!docs/**' ':!README.md' ':!AGENTS.md' \
-            ':!.github/workflows/ci*.yml' | sha256sum | cut -d ' ' -f 1)
-          profile=$(printf '%s\n' "$tree" "$tools" | sha256sum | cut -d ' ' -f 1)
+          # Source edits may share a profile. Toolchain, build rules and dependency changes may not.
+          profile=$({
+            printf '%s\n' "$tools"
+            git ls-files --stage -z -- Makefile build.rs .github/actions .github/workflows/release.yml \
+              scripts/hexu-ui-pgo*.ts scripts/hexu-ui-link.ts scripts/hexu-ui-session*.ts scripts/pgo-rustc.sh
+            sed '/^version = /d' Cargo.toml
+            sed '/^name = "hexu-ui"$/ { n; /^version = /d; }' Cargo.lock
+          } | sha256sum | cut -d ' ' -f 1)
           cache_dir="$HOME/.cache/hexu-ci/pgo-profiles/$key"
+          if [[ '${{ inputs.refresh_pgo }}' == true ]]; then
+            echo 'HEXU_UI_REFRESH_PGO=1' >> "$GITHUB_ENV"
+          fi
           printf 'HEXU_UI_PGO_PROFILE_CACHE=%s\n' "$cache_dir" >> "$GITHUB_ENV"
           {
             printf 'key=hexu-ui-linux-pgo-v1-%s\n' "$key"
@@ -181,14 +194,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: pgo_cache
-        if: matrix.host == 'linux-x64' && steps.pgo_inputs.outputs.local != 'true'
+        if: matrix.host == 'linux-x64' && !inputs.refresh_pgo && steps.pgo_inputs.outputs.local != 'true'
         with:
           path: ${{ steps.pgo_inputs.outputs.path }}
           key: ${{ steps.pgo_inputs.outputs.key }}
-      - name: Find a matching profile from a successful release tag
+      - name: Find compatible training from a successful release or main build
         id: prior
         if: >-
-          matrix.host == 'linux-x64' && github.ref_type == 'tag' &&
+          matrix.host == 'linux-x64' && !inputs.refresh_pgo &&
           steps.pgo_inputs.outputs.local != 'true' && steps.pgo_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         shell: bash
@@ -198,11 +211,12 @@ jobs:
         run: |
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
           get() { curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "$api/$1"; }
-          get "workflows/release.yml/runs?status=success&event=push&per_page=20" > "$RUNNER_TEMP/runs.json"
+          get "workflows/release.yml/runs?status=success&per_page=40" > "$RUNNER_TEMP/runs.json"
           get "artifacts?name=$ARTIFACT&per_page=20" | jq -r --slurpfile runs "$RUNNER_TEMP/runs.json" '
             [.artifacts[] | select(.expired == false and .size_in_bytes < 134217728) | .workflow_run.id] as $ids |
             first($runs[0].workflow_runs[] |
-              select(.head_branch | test("^hexu-ui-v[0-9]+[.][0-9]+[.][0-9]+(-[1-9][0-9]*)?$")) |
+              select((.event == "push" and (.head_branch | test("^hexu-ui-v[0-9]+[.][0-9]+[.][0-9]+(-[1-9][0-9]*)?$"))) or
+                (.event == "workflow_dispatch" and .head_branch == "main")) |
               .id | select(IN($ids[])) | "run-id=\(.)")' >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         id: prior_download
@@ -242,7 +256,10 @@ jobs:
           path: ${{ steps.pgo_inputs.outputs.path }}
           key: ${{ steps.pgo_inputs.outputs.key }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: matrix.host == 'linux-x64' && github.event_name == 'push' && github.ref_type == 'tag'
+        if: >-
+          matrix.host == 'linux-x64' &&
+          ((github.event_name == 'push' && github.ref_type == 'tag') ||
+          (github.ref == 'refs/heads/main' && inputs.refresh_pgo))
         continue-on-error: true
         with:
           name: ${{ steps.pgo_inputs.outputs.artifact }}
@@ -251,6 +268,8 @@ jobs:
             ${{ steps.pgo_inputs.outputs.path }}/start.txt
             ${{ steps.pgo_inputs.outputs.path }}/SHA256SUMS
             ${{ steps.pgo_inputs.outputs.path }}/start.bytes
+            ${{ steps.pgo_inputs.outputs.path }}/lib
+            ${{ steps.pgo_inputs.outputs.path }}/bin
           retention-days: 14
           overwrite: true
       - name: Build and verify Windows x64

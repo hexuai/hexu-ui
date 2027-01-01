@@ -14,6 +14,7 @@ test("reuses intact training inputs and rejects a corrupted or incomplete snapsh
     mkdirSync(restored);
     writeFileSync(join(original, "hexu-ui.profdata"), Buffer.from([0, 1, 255]));
     writeFileSync(join(original, "start.txt"), "first_frame\n");
+    for (const name of ["lib", "bin"]) writeFileSync(join(original, name), "917a0b9743ed6508\n");
     expect(restoreTrainingProfile(cache, restored)).toBe(false);
     saveTrainingProfile(cache, original);
     expect(restoreTrainingProfile(cache, restored)).toBe(true);
@@ -41,4 +42,24 @@ test("compare all startup bytes with the original release even if most matched f
   expect(checkStartupLayout(headers(8994455), 9022356)).toBe(8994455);
   expect(() => checkStartupLayout(headers(12135), 8994455)).toThrow("shrank");
   expect(() => checkStartupLayout(" 15 .text  1234  0")).toThrow("No startup code");
+});
+
+test("the PGO wrapper records and restores only the UI crate metadata", () => {
+  const root = mkdtempSync(join(tmpdir(), "hexu-rustc-"));
+  const invoke = (name: string, id: string) => {
+    const result = Bun.spawnSync([
+      "bash", join(import.meta.dir, "pgo-rustc.sh"), "echo", "--crate-name", name, "--crate-type", "lib",
+      "-C", `metadata=${id}`, "-C", "extra-filename=-test",
+    ], { env: { ...process.env, HEXU_UI_PGO_NAMESPACE: root } });
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString();
+  };
+  try {
+    const fresh = invoke("hexu_ui", "917a0b9743ed6508");
+    expect(invoke("hexu_ui", "1111111111111111")).toBe(fresh);
+    expect(fresh).toContain("metadata=917a0b9743ed6508 -C extra-filename=-test");
+    expect(invoke("other", "2222222222222222")).toContain("metadata=2222222222222222");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

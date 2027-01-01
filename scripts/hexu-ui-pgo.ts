@@ -46,6 +46,10 @@ const build = (flags: string[], env: Record<string, string> = {}) =>
     CARGO_TARGET_DIR: target,
     CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
     HEXU_UI_PGO_BENCH: "",
+    ...(trainingCache ? {
+      RUSTC_WORKSPACE_WRAPPER: join(import.meta.dir, "pgo-rustc.sh"),
+      HEXU_UI_PGO_NAMESPACE: work,
+    } : {}),
     ...env,
   });
 const built = join(target, host, "release/hexu-ui");
@@ -57,6 +61,7 @@ const linkerVariable = `CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_
 const linux = process.platform === "linux";
 const trainingCache = linux ? process.env.HEXU_UI_PGO_PROFILE_CACHE : undefined;
 async function train() {
+  for (const name of ["lib", "bin"]) rmSync(join(work, name), { force: true });
   const started = performance.now();
   await build([`-Cprofile-generate=${raw}`], { [linkerVariable]: "cc", HEXU_UI_PGO_BENCH: "1" });
   await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-session.ts")} ${built}`.quiet();
@@ -108,7 +113,7 @@ async function optimize(reference?: number) {
 
 const previous = process.env.HEXU_UI_PGO_PREVIOUS;
 let reference: number | undefined;
-if (trainingCache && restoreTrainingProfile(trainingCache, work)) {
+if (trainingCache && !process.env.HEXU_UI_REFRESH_PGO && restoreTrainingProfile(trainingCache, work)) {
   console.log("Restored Linux PGO training profile and startup function list");
 } else if (trainingCache && previous && (reference = restorePreviousRelease(previous, work))) {
   console.log(`Reusing release training with a ${reference}-byte startup section`);
