@@ -220,21 +220,24 @@ async function main(): Promise<void> {
   await git("commit", "-qm", "Interop fixture");
   writeFileSync(join(project, "fixture.txt"), "updated for interop\n");
 
-  const daemon = start([
-    "node", "--import", "tsx", "packages/server/scripts/supervisor-entrypoint.ts",
-    "--no-relay", "--no-web-ui", "--no-mcp",
-  ], {
-    cwd: upstream, capture: true,
-    env: {
-      ...env, PASEO_LISTEN: "127.0.0.1:0", PASEO_NODE_ENV: "development", PASEO_NODE_INSPECT: "0",
-      PASEO_LOG_FORMAT: "json", PASEO_DICTATION_ENABLED: "0", PASEO_VOICE_MODE_ENABLED: "0",
-    },
-  });
-  try {
+  const daemons: Process[] = [];
+  async function startUpstream(name: string, paseoHome: string) {
+    const daemon = start([
+      "node", "--import", "tsx", "packages/server/scripts/supervisor-entrypoint.ts",
+      "--no-relay", "--no-web-ui", "--no-mcp",
+    ], {
+      cwd: upstream, capture: true,
+      env: {
+        ...env, PASEO_HOME: paseoHome, PASEO_LISTEN: "127.0.0.1:0", PASEO_NODE_ENV: "development",
+        PASEO_NODE_INSPECT: "0", PASEO_LOG_FORMAT: "json", PASEO_DICTATION_ENABLED: "0",
+        PASEO_VOICE_MODE_ENABLED: "0", PASEO_LAN_DISCOVERY: "0",
+      },
+    });
+    daemons.push(daemon);
     // Upstream binds the socket before starting its plugins. The supervisor
     // publishes the bound address only after the worker accepts sessions.
-    const pidRecord = join(env.PASEO_HOME!, "paseo.pid");
-    const port = await until("upstream readiness", 90, () => {
+    const pidRecord = join(paseoHome, "paseo.pid");
+    const port = await until(`${name} upstream readiness`, 90, () => {
       if (daemon.code !== undefined) throw new Error(`Upstream exited with code ${daemon.code}`);
       const raw = existsSync(pidRecord) ? readFileSync(pidRecord, "utf8") : "";
       let record: { pid?: number; listen?: string };
@@ -246,14 +249,22 @@ async function main(): Promise<void> {
       if (record.pid === daemon.child.pid) return record.listen?.match(/^127\.0\.0\.1:(\d+)$/)?.[1];
     });
     if (Number(port) < 1024 || port === "6767") throw new Error(`Unexpected upstream test port ${port}`);
-    const url = `ws://127.0.0.1:${port}/ws`;
+    return `ws://127.0.0.1:${port}/ws`;
+  }
+
+  try {
+    const [url, secondaryUrl] = await Promise.all([
+      startUpstream("primary", env.PASEO_HOME!),
+      startUpstream("secondary", dir("paseo-secondary")),
+    ]);
 
     const selectionPath = join(sandbox, "selection.json");
     await run([tests, "--exact", "--ignored", "--nocapture", "client::upstream_interop::stock_upstream_paseo"], {
       cwd: project,
       env: {
         ...env, UPSTREAM_INTEROP_URL: url, UPSTREAM_INTEROP_PROJECT: project,
-        UPSTREAM_INTEROP_SELECTION: selectionPath, RUST_LOG: "hexu_ui=info",
+        UPSTREAM_INTEROP_SELECTION: selectionPath, UPSTREAM_INTEROP_SECONDARY_URL: secondaryUrl,
+        RUST_LOG: "hexu_ui=info",
       },
     }, 120);
     const { workspace, agent } = JSON.parse(readFileSync(selectionPath, "utf8"));
@@ -273,7 +284,7 @@ async function main(): Promise<void> {
       sidebar: { shown: true, width: 280, grouping: "ByProject" },
       explorer: { shown: true, width: 420, tab: "Files", cwd: project },
     });
-    const phases = ["conversation", "overview", "terminal", "board", "manager", "sortie", "cua", "visual-ask", "subscriptions"];
+    const phases = ["conversation", "overview", "terminal", "board", "manager", "sortie", "cua", "visual-ask", "subscriptions", "settings"];
     const shots = dir("screenshots");
     const window = start([app, "--url", url, "--renderer", "glow"], {
       cwd: env.HOME!, capture: true,
@@ -307,7 +318,9 @@ async function main(): Promise<void> {
     }
     console.log(`Desktop rendered ${phases.join(", ")} and shut down cleanly`);
   } catch (error) {
-    console.error("Upstream daemon log:\n" + (daemon.stdout + daemon.stderr).slice(-6000));
+    for (const [index, daemon] of daemons.entries()) {
+      console.error(`Upstream daemon ${index + 1} log:\n` + (daemon.stdout + daemon.stderr).slice(-6000));
+    }
     throw error;
   }
 }

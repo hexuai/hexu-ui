@@ -24,6 +24,10 @@ pub(super) fn act(phase: &str, state: &mut AppState) {
         "cua" => state.open_view(ActiveView::Cua),
         "visual-ask" => state.open_view(ActiveView::VisualAsk),
         "subscriptions" => state.open_view(ActiveView::Subscriptions),
+        "settings" => {
+            crate::ui::settings::open_connection_section();
+            state.open_view(ActiveView::Settings);
+        }
         _ => panic!("unknown upstream interop phase {phase}"),
     }
     state.changes.everything();
@@ -96,6 +100,11 @@ pub(super) fn check(phase: &str, state: &AppState, ctx: &egui::Context) {
         "subscriptions" => {
             assert_eq!(state.active_view, ActiveView::Subscriptions);
             assert!(!state.has_plugin("subscriptions"));
+        }
+        "settings" => {
+            assert_eq!(state.active_view, ActiveView::Settings);
+            assert_eq!(state.settings_url_draft, state.daemon_url);
+            assert!(state.daemon_config.is_some());
         }
         "idle" => return,
         _ => unreachable!("checked by upstream interop action"),

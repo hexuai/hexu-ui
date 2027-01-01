@@ -4,9 +4,17 @@ on:
   pull_request:
     paths:
       - .github/workflows/upstream-interop.yml
+      - Cargo.lock
       - scripts/test-upstream-paseo.ts
-      - src/client/upstream_interop.rs
+      - src/bench.rs
       - src/bench/upstream_interop.rs
+      - src/client.rs
+      - src/client/**
+      - src/protocol.rs
+      - src/state/plugins.rs
+      - src/state/plugins/**
+      - src/ui/settings.rs
+      - src/ui/settings/**
   workflow_dispatch:
 
 permissions:
