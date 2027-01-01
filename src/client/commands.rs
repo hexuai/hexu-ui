@@ -856,12 +856,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         }))),
         UiCommand::PluginList => Some(build_plugin_list(&next_req_id("plist"))),
         UiCommand::PluginStorage { request_id, plugin_id, operation } => {
-            Some(crate::protocol::wrap_session(json!({
-                "type": "plugin.storage.manage.request",
-                "requestId": request_id,
-                "pluginId": plugin_id,
-                "operation": operation,
-            })))
+            Some(crate::protocol::plugin_storage::request(&request_id, &plugin_id, &operation))
         }
         UiCommand::PluginEnable { plugin_id } => {
             Some(build_plugin_enable(send_id, &plugin_id))

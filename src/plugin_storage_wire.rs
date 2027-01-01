@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +108,15 @@ pub struct Reply {
     pub error: Option<String>,
 }
 
+pub fn request(request_id: &str, plugin_id: &str, operation: &Operation) -> String {
+    super::wrap_session(json!({
+        "type": "plugin.storage.manage.request",
+        "requestId": request_id,
+        "pluginId": plugin_id,
+        "operation": operation,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,7 +128,10 @@ mod tests {
             scope: Scope::Data,
             path: "cache/info.json".into(),
         };
-        let encoded = serde_json::to_value(&operation).unwrap();
+        let frame: serde_json::Value = serde_json::from_str(&request("request", "demo", &operation)).unwrap();
+        assert_eq!(frame["message"]["type"], "plugin.storage.manage.request");
+        assert_eq!(frame["message"]["pluginId"], "demo");
+        let encoded = frame["message"]["operation"].clone();
         assert_eq!(
             encoded,
             json!({"kind": "preview", "scope": "data", "path": "cache/info.json"})
