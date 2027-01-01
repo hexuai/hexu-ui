@@ -45,6 +45,8 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
     };
     let cy = rect.center().y - 2.0;
     paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, cy), 14.0, tint);
+    let masked = crate::secret_mask::mask(text);
+    let text = masked.as_deref().unwrap_or(text);
     let line = crate::display::single_line_summary(text, 400);
     paint_truncated_text(
         ui.painter(),

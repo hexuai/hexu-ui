@@ -101,6 +101,7 @@ mod render_cache;
 mod rose_pine;
 mod scratch;
 mod search;
+mod secret_mask;
 mod self_install;
 mod session;
 mod session_import;
