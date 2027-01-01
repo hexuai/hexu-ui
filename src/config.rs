@@ -2563,7 +2563,7 @@ impl ConfigWriter {
         let writer = Arc::new((Mutex::new(Self::default()), Condvar::new()));
         let worker = Arc::clone(&writer);
         std::thread::Builder::new()
-            .name("paseo-config-save".into())
+            .name("hexu-config-save".into())
             .spawn(move || {
                 crate::perf::make_thread_idle();
                 let (lock, ready) = &*worker;

@@ -328,7 +328,7 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         (
             Icon::Folder,
             "New standalone folder",
-            "Under Paseo home / workspaces",
+            "Under daemon home / workspaces",
             false,
         )
     } else if folder.is_empty() {
@@ -352,7 +352,7 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 None => (
                     Icon::FolderGit2,
                     "Separate Git checkout",
-                    "Under Paseo home / worktrees",
+                    "Under daemon home / worktrees",
                     false,
                 ),
             },

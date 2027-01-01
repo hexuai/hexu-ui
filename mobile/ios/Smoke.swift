@@ -37,6 +37,6 @@ final class Smoke: XCTestCase {
         let connect = app.buttons["Connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 12))
         connect.tap()
-        XCTAssertTrue(app.staticTexts["Enter a WebSocket URL or a valid Paseo pairing link"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Enter a WebSocket URL or a valid pairing link"].waitForExistence(timeout: 5))
     }
 }

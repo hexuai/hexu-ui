@@ -147,7 +147,7 @@ impl Units {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (places, ctx) = (places::places(state), ctx.clone());
         let spawned = std::thread::Builder::new()
-            .name("paseo-units".into())
+            .name("hexu-units".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
                 let units = scan(places::with_worktrees(places));

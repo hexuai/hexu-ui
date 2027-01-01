@@ -697,7 +697,7 @@ pub(super) fn show(
                     ui.label(muted(p, &repository.url));
                 }
                 ui.add_space(12.0);
-                ui.label("Plugins run code with the daemon’s permissions. Only install plugins you trust. Some Paseo interfaces may be unavailable in hexu.");
+                ui.label("Plugins run code with the daemon’s permissions. Only install plugins you trust. Some plugin interfaces may be unavailable in hexu.");
             },
             TextButton::new(ButtonKind::Primary, "Trust and install"),
         )

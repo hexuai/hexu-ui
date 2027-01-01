@@ -151,7 +151,7 @@ mod tests {
         assert_eq!(detail("the daemon is busy."), "The daemon is busy");
         assert_eq!(detail("/tmp/a is gone"), "/tmp/a is gone");
         assert_eq!(detail("git: not a repository"), "git: not a repository");
-        assert_eq!(detail("hexud is not installed"), "hexud is not installed");
+        assert_eq!(detail("hexu-server is not installed"), "hexu-server is not installed");
         assert_eq!(detail("It ended. Start it again."), "It ended. Start it again.");
     }
 

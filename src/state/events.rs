@@ -485,7 +485,7 @@ impl AppState {
                         self.add_project.error = Some(error.to_owned());
                     }
                     if let Some((call, _)) = self.sortie_confirmation.take() {
-                        self.answer_plugin("sortie".into(), call, Err("Paseo disconnected".into()));
+                        self.answer_plugin("sortie".into(), call, Err("The daemon disconnected".into()));
                     }
                     for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";

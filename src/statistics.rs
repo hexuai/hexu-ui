@@ -312,7 +312,7 @@ impl Statistics {
         let (tx, download) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         let today = jiff::ZonedDateTime::now().date().to_string();
-        let spawned = std::thread::Builder::new().name("paseo-prices".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-prices".into()).spawn(move || {
             let _ = tx.send(Prices::download(today, &old));
             ctx.request_repaint();
         });
@@ -425,7 +425,7 @@ impl Statistics {
         let shared = Arc::new(Shared::default());
         let (places, for_run) = (places::places(state), Arc::clone(&shared));
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("paseo-statistics".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-statistics".into()).spawn(move || {
             perf::make_thread_idle();
             let homes = agent_data::homes();
             let mut send = |news| {

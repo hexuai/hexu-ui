@@ -62,7 +62,8 @@ impl Report {
     }
 
     pub fn has_release(&self) -> bool {
-        !self.issues.iter().any(|issue| issue == "Paseo is not installed")
+        // hexu 1.1.10 and older say "Paseo".
+        !self.issues.iter().any(|issue| matches!(issue.as_str(), "hexu-server is not installed" | "Paseo is not installed"))
     }
 
     /// Whether the running hexu daemon is still on an older release than `current`.
@@ -95,7 +96,7 @@ impl Report {
     }
 }
 
-/// Result of checking GitHub releases against the local `hexu` / `hexud` / `hexu-ui` install.
+/// Result of checking GitHub releases against the local `hexu` / hexu-server / `hexu-ui` install.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct UpdateCheck {
@@ -1612,7 +1613,43 @@ fn command_in_prefix(prefix: &str) -> Command {
     host::command(program, &[("HEXU_PREFIX", prefix)])
 }
 
-/// Checks whether newer releases of `hexu`, `hexud`, or `hexu-ui` are available.
+/// The release of hexu-server that `hexu rollback` goes back to.
+pub fn earlier_server(prefix: &str) -> Option<String> {
+    let mut command = command_in_prefix(prefix);
+    command.args(["releases", "--json"]);
+    let text = cpu_limit::run_within(&mut command, CHECK).ok()?;
+    let releases: ReleasesList = serde_json::from_str(text.trim()).ok()?;
+    releases.rollback_target().map(|release| release.display_label().to_owned())
+}
+
+/// The version that `hexu rollback --only hexu` goes back to. `src/versions.rs` of hexu-cli describes the files.
+pub fn earlier_cli(prefix: &str, current: &str) -> Option<String> {
+    let kept = std::fs::read_dir(Path::new(prefix).join("opt/hexu/versions/hexu")).ok()?;
+    kept.flatten()
+        .filter_map(|item| {
+            let version = item.file_name().into_string().ok()?;
+            let at: u128 = std::fs::read_to_string(item.path().join("kept")).ok()?.trim().parse().ok()?;
+            (version != current && !version.starts_with('.')).then_some((at, version))
+        })
+        .max()
+        .map(|(_, version)| version)
+}
+
+/// Runs `hexu rollback --json`, for hexu-server unless `only` names another component. Callers MUST confirm
+/// with the user before invoking.
+pub fn rollback_in(prefix: &str, only: Option<&str>) -> Result<RollbackResult, String> {
+    let mut command = command_in_prefix(prefix);
+    command.arg("rollback");
+    if let Some(only) = only {
+        command.args(["--only", only]);
+    }
+    command.arg("--json");
+    let text = cpu_limit::run_within(&mut command, CHANGE)
+        .map_err(|error| error_detail(&crate::display::error_text(&error)))?;
+    serde_json::from_str(text.trim()).map_err(|error| format!("Could not read hexu rollback output: {error}"))
+}
+
+/// Checks whether newer releases of `hexu`, hexu-server, or `hexu-ui` are available.
 /// Falls back to comparing `local.report.tag` against GitHub's latest release tag if the installed
 /// `hexu` predates `hexu update --check`.
 pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
@@ -1661,7 +1698,7 @@ fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
     }
 }
 
-/// Runs `hexu update --json` (or `hexu install --json` when `hexud` is not installed yet),
+/// Runs `hexu update --json` (or `hexu install --json` when hexu-server is not installed yet),
 /// forwarding non-empty progress lines from stderr to `on_progress`.
 pub fn run_update(
     prefix: &str,
@@ -2099,6 +2136,14 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_release_is_known_by_its_new_and_old_text() {
+        for issue in ["hexu-server is not installed", "Paseo is not installed"] {
+            assert!(!Report { issues: vec![issue.into()], ..Report::default() }.has_release(), "{issue}");
+        }
+        assert!(Report::default().has_release());
+    }
+
+    #[test]
     fn daemon_needs_restart_detects_older_running_release() {
         let mut report = Report {
             prefix: "/home/me/.local".into(),
@@ -2298,6 +2343,20 @@ mod tests {
         assert_eq!(migrate.counts.warnings, 1);
         assert_eq!(migrate.safe_fix_actions().len(), 1);
         assert_eq!(migrate.safe_fix_actions()[0].id, "a1");
+    }
+
+    #[test]
+    fn the_cli_goes_back_to_the_latest_kept_version_other_than_its_own() {
+        let prefix = std::env::temp_dir().join(format!("hexu-ui-kept-cli-{}", std::process::id()));
+        let folder = prefix.join("opt/hexu/versions/hexu");
+        for (version, at) in [("1.1.9", "9"), ("1.1.10", "10"), ("1.1.11", "11")] {
+            std::fs::create_dir_all(folder.join(version)).unwrap();
+            std::fs::write(folder.join(version).join("kept"), format!("{at}\n")).unwrap();
+        }
+        let prefix_text = prefix.to_str().unwrap();
+        assert_eq!(earlier_cli(prefix_text, "1.1.11").as_deref(), Some("1.1.10"));
+        assert_eq!(earlier_cli("/no/such/prefix", "1.1.11"), None);
+        std::fs::remove_dir_all(&prefix).unwrap();
     }
 
     #[test]

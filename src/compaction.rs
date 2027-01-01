@@ -286,7 +286,7 @@ impl Compacting {
         let mkey = mark_key(server);
         let after_rowid = recall::<ScanMark>(&mkey).map_or(0, |m| m.rowid);
         let (server, ctx) = (server.to_owned(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("paseo-compactions".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-compactions".into()).spawn(move || {
             let Ok(history) = History::open(Some(&server)) else {
                 return;
             };

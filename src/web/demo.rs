@@ -384,7 +384,7 @@ impl DemoBackend {
                     .or_else(|| self.files.get(&(DEMO_REPO_ROOT.to_owned(), path.clone())))
                     .cloned()
                     .unwrap_or_else(|| {
-                        format!("// Demo preview for `{path}`\n// Connect a live Paseo daemon to browse local repositories.\n")
+                        format!("// Demo preview for `{path}`\n// Connect a live daemon to browse local repositories.\n")
                     });
                 let _ = tx.send(DaemonEvent::FileContentLoaded {
                     request_id: Some(request_id),
@@ -841,7 +841,7 @@ fn build_demo_reply(prompt: &str) -> String {
         return "You can switch themes immediately in this browser build! Open **Settings → Appearance** (or press `Ctrl+K` and type a theme name) to preview **Light**, **Dark**, **Midnight**, **macOS Liquid Glass**, **Windows Vista Aero**, **Windows 2000**, **Windows XP**, and **Mac OS 9**.".to_owned();
     }
     if lower.contains("connect") || lower.contains("daemon") || lower.contains("live") {
-        return "To connect to a live Paseo daemon from the browser, open `/app/?url=ws://127.0.0.1:6767/ws` or serve `/app/` behind your Paseo reverse proxy on the same origin as `/ws`.".to_owned();
+        return "To connect to a live daemon from the browser, open `/app/?url=ws://127.0.0.1:6767/ws` or serve `/app/` behind your reverse proxy on the same origin as `/ws`.".to_owned();
     }
     format!(
         "Received in interactive browser demo:\n\n> {trimmed}\n\nEverything you see is rendered by the **real desktop `native/hexu-ui` Rust/egui codebase** compiled to `wasm32-unknown-unknown`. Try switching agents in the sidebar, browsing **Files / Changes / Board** in the right Explorer, opening the **Command Palette** (`Ctrl+K`), or changing themes!"
@@ -1475,7 +1475,7 @@ fn seed_files() -> HashMap<(String, String), String> {
     );
     map.insert(
         (r.clone(), "README.md".to_owned()),
-        "# hexu\n\nUltra-fast native Paseo desktop & WebAssembly UI built with Rust, `egui`, and `fastframe`.\n\n- **Native speed**: sub-millisecond retained frame budget.\n- **16 built-in themes**: Light, Dark, Midnight, Liquid Glass, Windows Vista Aero, Windows 2000, Windows XP, Mac OS 9, and more.\n- **Runs in the browser**: full desktop hexu compiled to `wasm32-unknown-unknown`.\n".to_owned(),
+        "# hexu\n\nUltra-fast native desktop & WebAssembly UI built with Rust, `egui`, and `fastframe`.\n\n- **Native speed**: sub-millisecond retained frame budget.\n- **16 built-in themes**: Light, Dark, Midnight, Liquid Glass, Windows Vista Aero, Windows 2000, Windows XP, Mac OS 9, and more.\n- **Runs in the browser**: full desktop hexu compiled to `wasm32-unknown-unknown`.\n".to_owned(),
     );
     map.insert(
         (r.clone(), "native/hexu-ui/Cargo.toml".to_owned()),

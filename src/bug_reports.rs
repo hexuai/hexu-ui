@@ -502,7 +502,7 @@ impl Case {
         let is_hard = self.triage.as_ref().is_some_and(|triage| !triage.fixable);
         fix.map(|doubt| format!("{doubt}, so have a look"))
             .or_else(|| file.map(|file| format!("The change touches {file}, which can run on other computers")))
-            .or_else(|| self.is_daemon().then(|| "The change is for the Paseo daemon, so have a look".to_owned()))
+            .or_else(|| self.is_daemon().then(|| "The change is for the daemon, so have a look".to_owned()))
             .or_else(|| is_hard.then(|| "The diagnosis saw no simple fix, so have a look".to_owned()))
     }
 
@@ -951,7 +951,7 @@ impl Desk {
                 format!("# Crash of {whose}\n\nBug ID: {}\n\n{}\n", case.id, github::quoted(&clean(&log.report())))
             }
             None => {
-                let title = if case.is_ugit_failure() { "ugit failure reported by the Paseo daemon" } else { "Bug that the user reported" };
+                let title = if case.is_ugit_failure() { "ugit failure reported by the daemon" } else { "Bug that the user reported" };
                 format!("# {title}\n\nBug ID: {}\n\n{}\n\n## App\n\n{}\n",
                     case.id,
                     github::quoted(&clean(&case.report)),
@@ -1559,12 +1559,12 @@ impl BugReports {
         let ended = match (&found.pull, found.has_fix) {
             (Some(pull), _) if pull.state == LinkState::Open => Some("A pull request for this report is open"),
             (Some(pull), _) if pull.state == LinkState::Merged && case.is_ugit_failure() => {
-                case.note = "A pull request for this failure was merged. Check for newer versions of Paseo and ugit".into();
+                case.note = "A pull request for this failure was merged. Check for newer versions of the daemon and ugit".into();
                 None
             }
             // Whether the daemon has the change is not known.
             (Some(pull), _) if pull.state == LinkState::Merged && case.is_daemon() => {
-                case.note = "A pull request for this crash was merged, so an update of the Paseo daemon may help".into();
+                case.note = "A pull request for this crash was merged, so an update of the daemon may help".into();
                 None
             }
             (Some(pull), _) if pull.state == LinkState::Merged && case.component == Component::Hexu => {
@@ -1756,7 +1756,7 @@ impl BugReports {
         let held = if !is_automatic || next != Step::Fix {
             None
         } else if case.is_daemon() {
-            Some("The crash is in the Paseo daemon, so the agent goes on only when you say so")
+            Some("The crash is in the daemon, so the agent goes on only when you say so")
         } else {
             is_loose.then_some("The agent is not in a sandbox, so it goes on only when you say so")
         };

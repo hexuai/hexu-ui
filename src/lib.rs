@@ -317,7 +317,7 @@ impl eframe::egui_wgpu::CallbackTrait for WgpuDrawProbe {
     }
 }
 
-struct PaseoApp {
+struct HexuApp {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tabbar: Option<tabbar::Server>,
     deep_link_server: Option<deep_link::Server>,
@@ -345,7 +345,7 @@ struct PaseoApp {
     script: Option<bench::Script>,
 }
 
-impl PaseoApp {
+impl HexuApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
         daemon_url: String,
@@ -732,7 +732,7 @@ fn sync_surface_config(frame: &mut eframe::Frame, vsync: bool, low_latency: bool
     vsync_changed
 }
 
-impl eframe::App for PaseoApp {
+impl eframe::App for HexuApp {
     fn redraw_delay(&mut self) -> std::time::Duration {
         let started = Instant::now();
         let delay = self.state.frame_pacer.try_begin_frame(started);
@@ -1148,7 +1148,7 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
                 && subs_count.is_some()
                 && aliases_count.is_some()
             {
-                println!("Live Paseo daemon + plugins smoke test PASSED.");
+                println!("Live daemon + plugins smoke test PASSED.");
                 return;
             }
         }
@@ -1811,7 +1811,7 @@ pub fn run_native() -> eframe::Result {
         ui::APP_TITLE,
         options,
         Box::new(move |cc| {
-            Ok(Box::new(PaseoApp::new(
+            Ok(Box::new(HexuApp::new(
                 cc,
                 url,
                 args.password,
@@ -1945,4 +1945,4 @@ mod vsync_tests {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_app::run_native;
 #[cfg(target_os = "ios")]
-use native_app::{AppConfig, PaseoApp, StartupPreload};
+use native_app::{AppConfig, HexuApp, StartupPreload};
