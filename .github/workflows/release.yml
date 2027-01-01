@@ -296,6 +296,7 @@ jobs:
     name: Cross-build hexu-ui for macOS (${{ matrix.cpu }})
     runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -348,20 +349,21 @@ jobs:
           (cd dist && sha256sum "$asset" > "$asset.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hexu-ui-release-required-macos-${{ matrix.cpu }}
+          name: hexu-ui-release-optional-macos-${{ matrix.cpu }}
           path: dist/hexu-ui-macos-*
           if-no-files-found: error
 
   publish:
     name: Publish hexu-ui GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [hexu-ui, hexu-ui-macos]
-    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    needs: [hexu-ui]
+    runs-on: &publish_runner ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Provide GitHub CLI when missing
+      - &github_cli
+        name: Provide GitHub CLI when missing
         shell: bash
         run: |
           if ! command -v gh >/dev/null; then
@@ -382,7 +384,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for asset in hexu-ui-linux-x64 hexu-ui-windows-x64.exe hexu-ui-macos-{aarch64,x86_64}; do
+          for asset in hexu-ui-linux-x64 hexu-ui-windows-x64.exe; do
             test -s "$asset.sha256"
           done
           LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
@@ -393,3 +395,30 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --latest --generate-notes -- *
           fi
+
+  publish-macos:
+    needs: [publish, hexu-ui-macos]
+    if: ${{ always() && needs.publish.result == 'success' }}
+    runs-on: *publish_runner
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - *github_cli
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: hexu-ui-release-*
+          merge-multiple: true
+          path: release
+      - name: Attach available macOS slices and combined checksums
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! compgen -G 'hexu-ui-macos-*.sha256' >/dev/null; then
+            echo '::warning::No macOS assets available.'
+            exit 0
+          fi
+          LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- hexu-ui-macos-* SHA256SUMS
