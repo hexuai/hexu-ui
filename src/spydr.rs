@@ -1060,6 +1060,18 @@ impl Spydr {
         self.view.open_run_view(Some(root));
     }
 
+    /// Puts an agent to work on each of the first `count` tasks that wait for one.
+    #[cfg(feature = "bench")]
+    pub(crate) fn staff_bench(&mut self, count: usize) {
+        for call in self.saved.calls.iter_mut().take(count) {
+            call.stage = Stage::Running { since: 1_700_000_000 };
+        }
+        let busy: Vec<_> = self.saved.calls.iter().take(count).map(|call| call.task).collect();
+        for id in busy {
+            self.set_status(id, Status::Working);
+        }
+    }
+
     /// Moves every task as far as it gets without an agent, and queues the agents it needs.
     fn advance(&mut self) {
         while std::mem::take(&mut self.stirred) {
@@ -2192,6 +2204,21 @@ mod tests {
         pub(crate) fn add_test_attempt(&mut self, id: TaskId, attempt: Attempt) {
             self.saved.tasks.get_mut(&id).unwrap().attempts.push_back(attempt);
             self.touch();
+        }
+
+        /// Puts an agent to work on a task, or in the queue without a time at which it began.
+        pub(crate) fn staff(&mut self, id: TaskId, role: Role, seat: usize, agent: &str, since: Option<i64>) {
+            self.call(id, role, seat);
+            let call = self.saved.calls.last_mut().unwrap();
+            call.agent = Some(agent.to_owned());
+            if let Some(since) = since {
+                call.stage = Stage::Running { since };
+                self.set_status(id, match role {
+                    Role::Decomposer => Status::Decomposing,
+                    Role::Reviewer => Status::Reviewing,
+                    _ => Status::Working,
+                });
+            }
         }
 
         pub(crate) fn fail_test_task(&mut self, id: TaskId) {

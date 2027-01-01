@@ -363,7 +363,7 @@ fn show_rows(
             for row in &rows[shown] {
                 let response = show_row(ui, look, axis, row, &tasks[&row.task].title, now, height, cursor);
                 if cursor.is_none() {
-                    action = task_menu::show(ui, &response, state, row.task, row.chat).or(action.take());
+                    action = task_menu::show(ui, &response, state, row.task, row.chat, None).or(action.take());
                 }
                 if response.clicked() {
                     picked = Some(row.task);
