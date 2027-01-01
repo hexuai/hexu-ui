@@ -1,8 +1,11 @@
-//! The picture of a Hive run. The top-level task is the Queen cell at the center of a honeycomb
-//! cluster (or at the top of a tree), and each spawned subtask is worked by busy bees that zip
-//! down the path to its cell. Nectar light travels along a path while a bee works at its end, and
-//! streaks back up to the parent when a result is accepted.
+//! The picture of a Hive run: each task is a cell of the comb, or a plaque in a tree. Cells fill with
+//! honey as their tasks get done. A bee stands for each agent, flies out from the parent of its task
+//! and carries nectar back when it is done. The queen stays at the top-level task.
 
+use super::bee::{self, Mood, Pose};
+use super::comb::{self, CELL, Cell, Ground, Hex, Outline, PITCH, PLAQUE};
+use super::flight::{Flight, Goal};
+use super::ink::{Frame, Ink};
 use super::{Action, Group, look::Look, task_menu};
 use crate::agent_graph::chance;
 use crate::flow;
@@ -12,36 +15,42 @@ use crate::spydr::{Role, SparseSlots, Status, Task, TaskId};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono};
 use crate::ui::agent_graph::atlas::{Canvas, GLOW, NEBULAE, RAYS};
-use crate::ui::widgets::{elided_galley, lines_tooltip, paint_icon, paint_truncated_text};
+use crate::ui::widgets::{cached_no_wrap_galley, elided_galley, lines_tooltip, paint_icon, paint_truncated_text, truncated_galley};
 use egui::{
-    Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
-    WidgetInfo,
+    Align, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;
 
-/// Full-scale task card size (pt).
-pub const NODE: Vec2 = Vec2::new(208.0, 74.0);
-/// Free space around each task of a web.
-const AIR: Vec2 = Vec2::new(16.0, 22.0);
-/// Base ring spacing before expansion.
-const RING: f32 = 120.0;
-const GAP: Vec2 = Vec2::new(COLUMN_GAP, 56.0);
+const GAP: Vec2 = Vec2::new(COLUMN_GAP, 62.0);
 /// More subtasks than this that are not split stand in a column below their parent.
 const ROW_OF_LEAVES: usize = 2;
 const COLUMN_INDENT: f32 = 26.0;
-/// Wide enough for a bee orbiting one task of a tree to stay off the next, down to zoom 0.6.
-const COLUMN_GAP: f32 = 26.0;
+/// Room for a bee on top of a task, below the next one.
+const COLUMN_GAP: f32 = 30.0;
 const ZOOM: RangeInclusive<f32> = 0.12..=2.0;
-/// Zoom threshold below which cards show only readable title and icon.
+/// From this zoom on a task shows all that is known about it. Below it is a title, then an icon.
 const READABLE: f32 = 0.82;
+const TITLED: f32 = 0.44;
 const SMALLEST: f32 = 10.5;
 /// Seconds that a result takes to its parent, and that a flash takes to fade.
 const COMET: f64 = 1.1;
 const FLASH: f64 = 1.0;
+/// How long a bee waves for attention or cheers before it stands still, in seconds.
+const ATTENTION: f64 = 12.0;
+const CHEER: f64 = 0.9;
+/// Points per unit of a bee at full size.
+const BEE: f32 = 1.30;
+const QUEEN: f32 = 1.66;
+/// At most this many bees are on their way home.
+const MOST_LEAVING: usize = 24;
+/// How fast a picture that was let go slows down, and when it stands.
+const DRAG: f32 = 5.5;
+const STILL: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +59,25 @@ pub enum Mode {
     #[serde(rename = "hive")]
     Web,
     Tree,
+    /// An outline, see [`super::outline`]. Where the picture has to be something, it is a tree.
+    Text,
+}
+
+impl Mode {
+    /// The box around a task at full size.
+    pub const fn size(self) -> Vec2 {
+        match self {
+            Self::Web => CELL,
+            Self::Tree | Self::Text => PLAQUE,
+        }
+    }
+
+    fn outline(self) -> Outline {
+        match self {
+            Self::Web => Outline::cell(),
+            Self::Tree | Self::Text => Outline::plaque(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,8 +92,12 @@ impl Camera {
         free.center() + (at - self.target) * self.zoom
     }
 
-    fn node(self, free: Rect, at: Pos2) -> Rect {
-        Rect::from_center_size(self.see(free, at), NODE * self.zoom)
+    fn place(self, free: Rect, at: Pos2) -> Pos2 {
+        self.target + (at - free.center()) / self.zoom
+    }
+
+    fn node(self, free: Rect, at: Pos2, size: Vec2) -> Rect {
+        Rect::from_center_size(self.see(free, at), size * self.zoom)
     }
 
     /// Zooms while keeping `at` stationary.
@@ -93,12 +125,25 @@ pub struct Card {
     /// How long it has taken, such as "2m 4s".
     pub time: String,
     pub status: Status,
-    /// The share of the subtasks that are done.
-    pub done: Option<f32>,
+    /// How far it is, from 0 to 1. Its cell holds that much honey.
+    pub level: f32,
     /// Tasks below it that are folded away.
     pub hidden: usize,
     pub is_paused: bool,
     pub spiders: Vec<Spider>,
+    /// How the bee feels that stays when no agent is at work.
+    pub resident: Option<Mood>,
+}
+
+impl Card {
+    fn asks(&self) -> bool {
+        self.status == Status::AwaitingApproval || self.spiders.iter().any(|spider| spider.asks)
+    }
+
+    /// How busy its agents are, from 0 to 1.
+    fn energy(&self) -> f32 {
+        self.spiders.iter().map(|spider| spider.energy).fold(0.0, f32::max)
+    }
 }
 
 pub struct Spider {
@@ -109,6 +154,10 @@ pub struct Spider {
     pub asks: bool,
     /// It set out just now, so that it is seen to arrive.
     pub is_new: bool,
+    /// From 0, silent for a while, to 1, with a word or a tool call in the last seconds.
+    pub energy: f32,
+    /// Its chat can be opened.
+    pub has_chat: bool,
 }
 
 #[derive(Default)]
@@ -116,6 +165,50 @@ struct Places {
     key: u64,
     at: BTreeMap<TaskId, Pos2>,
     bounds: Option<Rect>,
+    /// The cells of the comb, kept for tasks that are folded away or not there yet in a replay.
+    homes: BTreeMap<TaskId, Hex>,
+    /// The run that they are for.
+    root: TaskId,
+    ground: Ground,
+}
+
+/// Which bee it is, among those at a task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Who {
+    Queen,
+    Agent(Role, usize),
+    Resident,
+}
+
+/// A bee that a task has in this frame.
+struct Wanted {
+    who: Who,
+    task: TaskId,
+    role: Role,
+    mood: Mood,
+    tint: Color32,
+    energy: f32,
+    is_new: bool,
+    has_chat: bool,
+}
+
+struct Bee {
+    flight: Flight,
+    role: Role,
+    tint: Color32,
+    /// Where it was, for the pollen it loses on its way.
+    trail: VecDeque<(Pos2, f64)>,
+    seen: u64,
+}
+
+/// A bee on its way home.
+struct Leaving {
+    bee: Bee,
+    since: f64,
+    from: TaskId,
+    to: TaskId,
+    /// It was accepted, so there is nectar to bring.
+    carries: bool,
 }
 
 /// Persistent canvas state across frames.
@@ -132,8 +225,15 @@ pub struct Stage {
     reveal: Option<TaskId>,
     /// The status each task had, and when it changed.
     seen: HashMap<TaskId, (Status, f64)>,
-    /// When each spider set out.
-    spiders: HashMap<(TaskId, Role, usize), f64>,
+    bees: HashMap<(TaskId, Who), Bee>,
+    leaving: Vec<Leaving>,
+    /// Counts the frames, and when the last one was.
+    frame: u64,
+    flown: Option<f64>,
+    /// How fast the picture still glides after it was let go, in points per second.
+    fling: Vec2,
+    /// Tasks that are lifted towards the pointer, or sink back.
+    lifted: Vec<TaskId>,
 }
 
 pub struct Clicked {
@@ -148,8 +248,6 @@ pub struct Scene<'a> {
     pub cards: &'a BTreeMap<TaskId, Card>,
     pub selected: Option<TaskId>,
     pub mode: Mode,
-    /// How much wider than tall a web is.
-    pub stretch: f32,
     pub look: &'a Look,
     pub texture: Option<TextureId>,
     /// Full canvas rect and uncovered rect.
@@ -159,10 +257,10 @@ pub struct Scene<'a> {
 }
 
 impl Stage {
-    /// Forgets where it was, for another run.
+    /// Forgets where it was, for another run or a replay. A run keeps the cells its tasks have.
     pub fn reset(&mut self) {
-        let follows = self.follows;
-        *self = Self { follows, ..Self::default() };
+        let places = Places { homes: std::mem::take(&mut self.places.homes), root: self.places.root, ..Places::default() };
+        *self = Self { follows: self.follows, places, ..Self::default() };
     }
 
     /// Pans view to an offscreen task.
@@ -188,6 +286,7 @@ impl Stage {
     pub(super) fn show(&mut self, ui: &mut Ui, scene: &Scene<'_>, folded: &HashSet<TaskId>, state: &AppState) -> (Option<Clicked>, Option<Action>) {
         let time = scene.replay_time.unwrap_or_else(|| ui.input(|i| i.time));
         let moves = motion::is_on();
+        let is_live = scene.replay_time.is_none();
         let resp = ui.interact(scene.view, ui.scope_id().with("web"), Sense::click_and_drag());
         self.place(scene, folded);
         if self.selected != scene.selected {
@@ -196,6 +295,7 @@ impl Stage {
         }
         let camera = self.steer(ui, &resp, scene);
         self.now = Some(camera);
+        let size = scene.mode.size();
 
         // A subtask comes out of its parent.
         let mut nodes = Nodes::new(&self.places.at);
@@ -203,13 +303,18 @@ impl Stage {
             let from = scene.tasks[id].parent.and_then(|parent| nodes.get(parent)).map_or(*goal, |node| node.at);
             let key = ui.scope_id().with(("node", *id));
             let glide = |axis: &str, from, to| {
-                if scene.replay_time.is_some() { to } else { flow::toward_from(key.with(axis), from, to, 0.5) }
+                if is_live { flow::toward_from(key.with(axis), from, to, 0.5) } else { to }
             };
             let at = Pos2::new(glide("x", from.x, goal.x), glide("y", from.y, goal.y));
-            nodes.push(*id, at, camera.node(scene.free, at));
+            nodes.push(*id, at, camera.node(scene.free, at, size));
         }
 
-        let mut clicked = resp.clicked().then_some(Clicked { task: None, is_double: false });
+        let under = ui.input(|i| i.pointer.latest_pos()).and_then(|at| task_at(&nodes, scene.mode, camera.zoom, at));
+        let mut clicked = resp.clicked().then(|| {
+            // A tap comes without a pointer that was there before, so the corners of a cell are not known yet.
+            let task = resp.interact_pointer_pos().and_then(|at| task_at(&nodes, scene.mode, camera.zoom, at));
+            Clicked { task, is_double: resp.double_clicked() }
+        });
         let mut hovered = None;
         let mut action = None;
         let menu_open = egui::Popup::is_any_open(ui.ctx());
@@ -217,7 +322,14 @@ impl Stage {
         for (slot, Node { id, rect, .. }) in nodes.rows.iter().enumerate() {
             let card = &scene.cards[id];
             let is_queen = *id == scene.root;
-            let node = ui.interact(*rect, ui.scope_id().with(("click", *id)), Sense::click());
+            // The boxes around two cells of the comb share their corners. Only the cell under the
+            // pointer has its whole box, and all others the part that is theirs alone.
+            let own = if scene.mode == Mode::Web && under != Some(*id) {
+                rect.shrink2(vec2(0.0, rect.height() * 0.25))
+            } else {
+                *rect
+            };
+            let node = ui.interact(own, ui.scope_id().with(("click", *id)), Sense::click());
             node.widget_info(|| {
                 let label = if is_queen {
                     format!("Queen, {}, {}, {}", scene.tasks[id].title, card.role.label(), card.text)
@@ -236,8 +348,9 @@ impl Stage {
             if node.clicked() {
                 clicked = Some(Clicked { task: Some(*id), is_double: node.double_clicked() });
             }
-            if scene.replay_time.is_none() && (menu_open || node.secondary_clicked()) {
-                action = task_menu::show(ui, &node, state, *id, task_menu::ChatTarget::Task).or(action);
+            if is_live && (menu_open || node.secondary_clicked()) {
+                let is_folded = (!scene.tasks[id].children.is_empty()).then(|| folded.contains(id));
+                action = task_menu::show(ui, &node, state, *id, task_menu::ChatTarget::Task, is_folded).or(action);
             }
             let node = if node.hovered() && !resp.dragged() && !menu_open {
                 let more = if is_queen {
@@ -245,25 +358,42 @@ impl Stage {
                 } else {
                     format!("{} · {}  {}", card.role.label(), card.text, card.time)
                 };
-                lines_tooltip(node, &scene.look.p, &[(scene.tasks[id].title.clone(), false), (more.trim_end().to_owned(), false)])
+                let mut lines = vec![(scene.tasks[id].title.clone(), false), (more.trim_end().to_owned(), false)];
+                let now = if is_live && node.hovered() { super::outline::now(state, &scene.tasks[id], *id, card) } else { None };
+                lines.extend(now.map(|now| (now, false)));
+                lines_tooltip(node, &scene.look.p, &lines)
             } else {
                 node
             };
-            if scene.view.intersects(*rect) {
+            if scene.view.intersects(rect.expand(12.0 * camera.zoom)) {
                 visible.push((slot, node));
             }
         }
         let near = near(scene, hovered);
-        let clear = |id: &TaskId| {
-            let is_near = near.as_ref().is_none_or(|near| near.contains(id));
-            let target = if is_near { 1.0 } else { 0.3 };
-            if scene.replay_time.is_some() { target } else { flow::toward(ui.scope_id().with(("clear", *id)), target, 0.01) }
-        };
         for node in &mut nodes.rows {
-            node.clear = clear(&node.id);
+            let is_near = near.as_ref().is_none_or(|near| near.contains(&node.id));
+            let target = if is_near { 1.0 } else { 0.5 };
+            node.clear = if is_live { flow::toward(ui.scope_id().with(("clear", node.id)), target, 0.01) } else { target };
+        }
+        if let Some(id) = hovered.filter(|id| !self.lifted.contains(id)) {
+            self.lifted.push(id);
+        }
+        self.lifted.retain(|id| {
+            let target = f32::from(u8::from(hovered == Some(*id)));
+            let lift = if is_live { flow::toward(ui.scope_id().with(("lift", *id)), target, 0.01) } else { target };
+            if let Some(node) = nodes.get_mut(*id) {
+                node.lift = lift;
+            }
+            lift > 0.0 || target > 0.0
+        });
+
+        let mut is_alive = is_live && self.watch(scene, time);
+        let wanted = wanted(scene, camera.zoom);
+        is_alive |= self.fly(scene, &nodes, &wanted, time, moves && is_live, camera);
+        if is_live && !menu_open {
+            action = self.show_bees(ui, scene, state, &wanted, camera).or(action);
         }
 
-        let is_alive = scene.replay_time.is_none() && self.watch(scene, time);
         let painter = ui.painter().clone();
         painter.rect_filled(scene.view, crate::ui::CARD_RADIUS, scene.look.p.surface0);
         let sight = Sight {
@@ -271,49 +401,45 @@ impl Stage {
             nodes: &nodes,
             focus: hovered.or(scene.selected),
             zoom: camera.zoom,
+            camera,
             // Without motion the lights stand still.
             time: if moves { time } else { 0.0 },
             moves,
+            outline: scene.mode.outline(),
         };
         if let Some(texture) = scene.texture {
             let mut canvas = Canvas::new(texture);
-            sight.draw_backdrop(&mut canvas, camera, self.places.bounds);
-            sight.draw_silk(&mut canvas);
-            sight.draw_threads(&mut canvas, &self.seen);
-            sight.draw_glows(&mut canvas, &self.seen);
+            sight.draw_backdrop(&mut canvas);
+            sight.draw_threads(&mut canvas, &self.places.homes);
+            sight.draw_glows(&mut canvas);
             painter.add(Shape::mesh(canvas.mesh));
         } else {
             sight.draw_lines(&painter);
         }
+        let mut comb = Ink::new(ui.ctx().pixels_per_point(), scene.look.id);
+        if scene.mode == Mode::Web {
+            sight.draw_ground(&mut comb, &self.places.ground);
+        }
+        sight.draw_cells(ui, &mut comb, &visible, &self.places.homes);
+        painter.add(Shape::mesh(comb.mesh));
         let has_active_ping = crate::ui::ping::active_target(ui.ctx()).is_some();
-        for (slot, response) in visible {
-            let node = &nodes.rows[slot];
-            sight.draw_card(ui, &painter, node, &response);
+        for (slot, _) in &visible {
+            let node = &nodes.rows[*slot];
+            sight.draw_label(ui, &painter, node);
             if has_active_ping {
                 crate::ui::ping::mark_viewport(ui, &format!("hive.task.{}", node.id), node.rect);
             }
         }
+        let mut swarm = Ink::new(ui.ctx().pixels_per_point(), scene.look.id);
         let mut lights = scene.texture.map(Canvas::new);
-        let any_worker_active = scene.cards.iter().any(|(id, card)| *id != scene.root && !card.spiders.is_empty());
-        for node in &nodes.rows {
-            let id = &node.id;
-            let is_queen = *id == scene.root;
-            let card = &scene.cards[id];
-            if card.spiders.is_empty() && is_queen && !card.status.is_terminal() {
-                sight.draw_presiding_queen(&painter, lights.as_mut(), node, card, any_worker_active);
-            }
-            for spider in &card.spiders {
-                let age = if scene.replay_time.is_some() {
-                    time + 3.0
-                } else {
-                    time - self.spiders.get(&(*id, spider.role, spider.seat)).copied().unwrap_or(time)
-                };
-                sight.draw_bee(&painter, lights.as_mut(), node, spider, age as f32, is_queen);
-            }
+        if let Some(lights) = &mut lights {
+            sight.draw_nectar(lights, &self.seen, &self.places.homes);
         }
+        self.draw_bees(&sight, &mut swarm, lights.as_mut(), &wanted, time);
         if let Some(lights) = lights {
             painter.add(Shape::mesh(lights.mesh));
         }
+        painter.add(Shape::mesh(swarm.mesh));
         if is_alive && moves {
             motion::next_frame(ui.ctx());
         }
@@ -326,23 +452,44 @@ impl Stage {
     fn place(&mut self, scene: &Scene<'_>, folded: &HashSet<TaskId>) {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
-        (scene.root, scene.mode, scene.stretch.to_bits()).hash(&mut hasher);
+        (scene.root, scene.mode).hash(&mut hasher);
         for id in scene.cards.keys() {
             (id, folded.contains(id), &scene.tasks[id].children).hash(&mut hasher);
         }
         let key = hasher.finish();
-        if self.places.key != key || self.places.at.is_empty() {
-            let at = layout(scene.tasks, scene.root, folded, scene.mode, scene.stretch);
-            let bounds = bounds_of(at.values());
-            self.places = Places { key, at, bounds: Some(bounds) };
+        if self.places.key == key && !self.places.at.is_empty() {
+            return;
         }
+        let mut homes = std::mem::take(&mut self.places.homes);
+        if self.places.root != scene.root {
+            homes.clear();
+        } else if scene.replay_time.is_none() {
+            homes.retain(|id, _| scene.tasks.contains_key(id));
+        }
+        let at = layout(scene.tasks, scene.root, folded, scene.mode, &mut homes);
+        let ground = if scene.mode == Mode::Web {
+            let shown = homes.iter().filter(|(id, _)| at.contains_key(id)).map(|(id, hex)| (*id, *hex)).collect();
+            Ground::new(&shown, |mut id| {
+                while let Some(parent) = scene.tasks[&id].parent.filter(|parent| *parent != scene.root) {
+                    id = parent;
+                }
+                (id != scene.root && !scene.tasks[&id].children.is_empty() && !folded.contains(&id)).then_some(id)
+            })
+        } else {
+            Ground::default()
+        };
+        // Bees stand on top of the tasks, and the queen is the largest.
+        let mut bounds = comb::bounds_of(at.values().copied(), scene.mode.size());
+        bounds.min.y -= 26.0;
+        self.places = Places { key, at, bounds: Some(bounds), homes, root: scene.root, ground };
     }
 
     /// Turns pointer and wheel into moves of the picture, and returns where it is now.
     fn steer(&mut self, ui: &Ui, resp: &Response, scene: &Scene<'_>) -> Camera {
         let key = |axis: &str| ui.scope_id().with(("camera", axis));
         let free = scene.free;
-        let whole = self.places.bounds.unwrap_or(Rect::from_center_size(Pos2::ZERO, NODE));
+        let size = scene.mode.size();
+        let whole = self.places.bounds.unwrap_or(Rect::from_center_size(Pos2::ZERO, size));
         let goal = if self.follows {
             let is_busy = |id: &&TaskId| {
                 let card = &scene.cards[id];
@@ -350,13 +497,13 @@ impl Stage {
                     || card.status == Status::AwaitingApproval
                     || scene.selected == Some(**id)
             };
-            let busy: Vec<_> = self.places.at.keys().filter(is_busy).map(|id| &self.places.at[id]).collect();
-            let near = if busy.is_empty() { whole } else { bounds_of(busy.into_iter()).expand(90.0) };
+            let busy: Vec<_> = self.places.at.keys().filter(is_busy).map(|id| self.places.at[id]).collect();
+            let near = if busy.is_empty() { whole } else { comb::bounds_of(busy.into_iter(), size).expand(70.0) };
             Camera::fitting(free, near)
         } else if let Some(camera) = &mut self.camera {
             // The panel covers more and more of the picture as it opens.
             if let Some(at) = self.reveal.and_then(|id| self.places.at.get(&id))
-                && !free.contains_rect(camera.node(free, *at))
+                && !free.contains_rect(camera.node(free, *at, size))
             {
                 camera.target = *at;
             }
@@ -372,9 +519,18 @@ impl Stage {
             zoom: glide("zoom", goal.zoom, 0.0005),
         };
         let before = camera;
+        let (dt, is_down) = ui.input(|i| (i.stable_dt.min(0.05), i.pointer.any_down()));
         if resp.dragged() {
             camera.target -= resp.drag_delta() / camera.zoom;
+            self.fling = ui.input(|i| i.pointer.velocity());
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if is_down || !motion::is_on() || self.fling.length() < STILL {
+            self.fling = Vec2::ZERO;
+        } else {
+            // It glides on when it was let go in the middle of a move.
+            camera.target -= self.fling * dt / camera.zoom;
+            self.fling *= (-DRAG * dt).exp();
+            motion::next_frame(ui.ctx());
         }
         // A task under the pointer must not stop the wheel, but a panel on top does.
         crate::pane::wheel(free, true);
@@ -398,22 +554,114 @@ impl Stage {
         // What is there when the page opens did not just happen.
         let is_first = self.seen.is_empty();
         let long_ago = time - 1_000.0;
+        let mut is_alive = false;
         for (id, card) in scene.cards {
             let new = (card.status, if is_first { long_ago } else { time });
             let seen = self.seen.entry(*id).or_insert(new);
             if seen.0 != card.status {
                 *seen = (card.status, time);
             }
+            let lasts = if card.status == Status::AwaitingApproval { ATTENTION } else { COMET + FLASH };
+            is_alive |= !card.spiders.is_empty() || time - seen.1 < lasts;
         }
-        let spiders = scene.cards.iter().flat_map(|(id, card)| {
-            card.spiders.iter().map(|spider| ((*id, spider.role, spider.seat), spider.is_new))
+        is_alive
+    }
+
+    /// Moves every bee on by one frame. Returns whether one of them is still on its way.
+    fn fly(&mut self, scene: &Scene<'_>, nodes: &Nodes, wanted: &[Wanted], time: f64, moves: bool, camera: Camera) -> bool {
+        let is_first = self.flown.is_none();
+        let dt = self.flown.map_or(0.0, |last| (time - last) as f32).clamp(0.0, 0.1);
+        self.flown = Some(time);
+        self.frame += 1;
+        let mut is_alive = false;
+        for bee in wanted {
+            let Some(node) = nodes.get(bee.task) else { continue };
+            let goal = goal(scene, node, bee, time, camera.zoom);
+            let entry = self.bees.entry((bee.task, bee.who));
+            let flying = entry.or_insert_with(|| {
+                let flight = if moves && (bee.is_new || !is_first) {
+                    // It sets out from the parent, and the queen comes in from above.
+                    let from = scene.tasks[&bee.task].parent.and_then(|id| nodes.get(id)).map_or_else(
+                        || camera.place(scene.free, pos2(camera.see(scene.free, node.at).x, scene.view.top() - 30.0)),
+                        |parent| parent.at - vec2(0.0, scene.mode.size().y * 0.5),
+                    );
+                    Flight::starting(from, goal.at.x < from.x)
+                } else {
+                    Flight::at_rest(&goal)
+                };
+                Bee { flight, role: bee.role, tint: bee.tint, trail: VecDeque::new(), seen: 0 }
+            });
+            (flying.role, flying.tint, flying.seen) = (bee.role, bee.tint, self.frame);
+            if moves {
+                flying.go(&goal, dt, bee.mood.beat() * (0.55 + 0.45 * bee.energy), time);
+                is_alive |= !flying.flight.is_there(&goal) || !flying.trail.is_empty();
+            } else {
+                flying.flight = Flight { beat: 0.0, ..Flight::at_rest(&goal) };
+                flying.trail.clear();
+            }
+        }
+        let frame = self.frame;
+        for ((task, who), bee) in self.bees.extract_if(|_, bee| bee.seen != frame) {
+            let home = scene.tasks.get(&task).and_then(|task| task.parent);
+            let Some(to) = home.filter(|home| moves && matches!(who, Who::Agent(..)) && nodes.get(*home).is_some()) else { continue };
+            if self.leaving.len() < MOST_LEAVING {
+                let carries = scene.cards.get(&task).is_some_and(|card| card.status == Status::Closed);
+                self.leaving.push(Leaving { bee, since: time, from: task, to, carries });
+            }
+        }
+        self.leaving.retain_mut(|gone| {
+            let Some(home) = nodes.get(gone.to).filter(|_| moves && time - gone.since < 6.0) else { return false };
+            let cheers = gone.carries && time - gone.since < CHEER;
+            let (to, lift) = if cheers { (nodes.get(gone.from).unwrap_or(home), 34.0) } else { (home, 6.0) };
+            let at = to.at - vec2(0.0, scene.mode.size().y * 0.5 + lift / camera.zoom.max(0.5));
+            let goal = Goal { at, ground: None, looks_left: gone.bee.flight.facing < 0.0, pace: 380.0 / camera.zoom.max(0.5) };
+            gone.bee.go(&goal, dt, Mood::Cheers.beat(), time);
+            cheers || gone.bee.flight.at.distance(at) > 16.0
         });
-        let spiders: HashMap<_, _> = spiders.collect();
-        self.spiders.retain(|spider, _| spiders.contains_key(spider));
-        for (spider, is_new) in &spiders {
-            self.spiders.entry(*spider).or_insert(if is_first && !is_new { long_ago } else { time });
+        is_alive || !self.leaving.is_empty()
+    }
+
+    /// Lets a click on a bee open the chat of its agent.
+    fn show_bees(&self, ui: &Ui, scene: &Scene<'_>, state: &AppState, wanted: &[Wanted], camera: Camera) -> Option<Action> {
+        let mut action = None;
+        for bee in wanted.iter().filter(|bee| bee.has_chat) {
+            let Some(flying) = self.bees.get(&(bee.task, bee.who)) else { continue };
+            let at = camera.see(scene.free, flying.flight.at);
+            let size = bee_size(bee.who, camera.zoom);
+            let rect = Rect::from_center_size(at - vec2(0.0, 3.0) * size, vec2(30.0, 24.0) * size);
+            if !scene.view.contains_rect(rect) {
+                continue;
+            }
+            let resp = ui.interact(rect, ui.scope_id().with(("bee", bee.task, bee.role as usize, seat(bee.who))), Sense::click());
+            let task = &scene.tasks[&bee.task];
+            let name = bee.role.label();
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Open the chat of the {name} on {}", task.title)));
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                action = task_menu::open_chat(state, bee.task, task_menu::ChatTarget::Active(bee.role, seat(bee.who)));
+            }
+            let hint = if bee.mood == Mood::Asks { "Click to answer it" } else { "Click to open its chat" };
+            lines_tooltip(resp, &scene.look.p, &[(format!("{name} on {}", task.title), false), (hint.to_owned(), false)]);
         }
-        !spiders.is_empty() || self.seen.values().any(|(_, since)| time - since < COMET + FLASH)
+        action
+    }
+
+    fn draw_bees(&self, sight: &Sight<'_>, ink: &mut Ink, mut lights: Option<&mut Canvas>, wanted: &[Wanted], time: f64) {
+        for bee in wanted {
+            let (Some(flying), Some(node)) = (self.bees.get(&(bee.task, bee.who)), sight.nodes.get(bee.task)) else { continue };
+            let since = self.seen.get(&bee.task).map_or(f64::INFINITY, |(_, since)| time - since);
+            ink.opacity = node.clear.max(0.45);
+            sight.draw_bee(ink, lights.as_deref_mut(), flying, bee.who, bee.mood, since as f32, false, time);
+        }
+        ink.opacity = 1.0;
+        for gone in &self.leaving {
+            let since = (time - gone.since) as f32;
+            let mood = if gone.carries { Mood::Cheers } else { Mood::Busy };
+            let who = Who::Agent(gone.bee.role, 0);
+            sight.draw_bee(ink, lights.as_deref_mut(), &gone.bee, who, mood, since, gone.carries, time);
+        }
     }
 
     /// The run in small with a frame around what is in view. A click moves there.
@@ -428,15 +676,21 @@ impl Stage {
         let on_map = |at: Pos2| inner.center() + (at - bounds.center()) * scale;
         let (painter, look) = (ui.painter(), scene.look);
         plate(painter, &look.p, map, look.p.border_accent);
-        for (id, at) in &self.places.at {
-            if let Some(parent) = scene.tasks[id].parent.and_then(|parent| self.places.at.get(&parent)) {
-                painter.line_segment([on_map(*parent), on_map(*at)], Stroke::new(1.0, look.silk.gamma_multiply(0.25)));
+        if scene.mode == Mode::Tree {
+            for (id, at) in &self.places.at {
+                if let Some(parent) = scene.tasks[id].parent.and_then(|parent| self.places.at.get(&parent)) {
+                    painter.line_segment([on_map(*parent), on_map(*at)], Stroke::new(1.0, look.silk.gamma_multiply(0.25)));
+                }
             }
         }
+        let mut dots = Ink::new(ui.ctx().pixels_per_point(), look.id);
+        let outline = scene.mode.outline();
         for (id, at) in &self.places.at {
-            let dot = Rect::from_center_size(on_map(*at), (NODE * scale).max(Vec2::new(4.0, 3.0)));
-            painter.rect_filled(dot, 1.0, scene.cards[id].tint);
+            let card = &scene.cards[id];
+            let color = look.wax.rim.lerp_to_gamma(card.tint, if card.group == Group::Waiting { 0.15 } else { 0.85 });
+            outline.stamp(&mut dots, &Frame::flat(on_map(*at), scale.max(0.02)), color);
         }
+        painter.add(Shape::mesh(dots.mesh));
         let frame = Rect::from_min_max(on_map(seen.min), on_map(seen.max)).intersect(map.shrink(2.0));
         painter.rect_stroke(frame, 3.0, Stroke::new(1.0, look.p.foreground.gamma_multiply(0.7)), StrokeKind::Inside);
         let resp = ui.interact(map, ui.scope_id().with("map"), Sense::click_and_drag());
@@ -451,6 +705,112 @@ impl Stage {
             let target = bounds.center() + (at - inner.center()) / scale;
             self.hold(Camera { target, zoom: camera.zoom });
         }
+    }
+}
+
+const fn seat(who: Who) -> usize {
+    match who {
+        Who::Agent(_, seat) => seat,
+        Who::Queen | Who::Resident => 0,
+    }
+}
+
+/// Points on screen per unit of a bee. In a hive that is far away bees stay large enough to be seen.
+fn bee_size(who: Who, zoom: f32) -> f32 {
+    zoom.clamp(0.46, 1.35) * if who == Who::Queen { QUEEN } else { BEE }
+}
+
+impl Bee {
+    /// Flies on, and loses a little pollen on the way.
+    fn go(&mut self, goal: &Goal, dt: f32, beat: f32, time: f64) {
+        self.flight.fly(goal, dt, beat);
+        while self.trail.front().is_some_and(|(_, at)| time - at > 0.75) {
+            self.trail.pop_front();
+        }
+        let is_due = self.trail.back().is_none_or(|(_, at)| time - at > 0.045);
+        if is_due && self.flight.speed.length() > 70.0 && self.flight.stands < 0.3 {
+            self.trail.push_back((self.flight.at, time));
+        }
+    }
+}
+
+/// The task whose cell or plaque is under a point on screen.
+fn task_at(nodes: &Nodes, mode: Mode, zoom: f32, at: Pos2) -> Option<TaskId> {
+    let is_in = |node: &&Node| match mode {
+        Mode::Web => comb::is_inside(at - node.rect.center(), comb::RADIUS * zoom),
+        Mode::Tree | Mode::Text => node.rect.contains(at),
+    };
+    nodes.rows.iter().find(is_in).map(|node| node.id)
+}
+
+/// The bees that the tasks have now.
+fn wanted(scene: &Scene<'_>, zoom: f32) -> Vec<Wanted> {
+    let look = scene.look;
+    let mut bees = Vec::new();
+    for (id, card) in scene.cards {
+        let is_root = *id == scene.root;
+        for (index, spider) in card.spiders.iter().enumerate() {
+            let who = if is_root && index == 0 { Who::Queen } else { Who::Agent(spider.role, spider.seat) };
+            bees.push(Wanted {
+                who,
+                task: *id,
+                role: spider.role,
+                mood: if spider.asks { Mood::Asks } else { Mood::Busy },
+                tint: if spider.asks { look.asks } else { look.role(spider.role) },
+                energy: spider.energy,
+                is_new: spider.is_new,
+                has_chat: spider.has_chat,
+            });
+        }
+        let Some(mood) = card.resident.filter(|_| card.spiders.is_empty()) else { continue };
+        // From far away, a bee that only waits would be noise.
+        if !is_root && mood == Mood::Idle && zoom < TITLED {
+            continue;
+        }
+        let tint = match mood {
+            Mood::Asks => look.asks,
+            Mood::Alarmed => look.failed,
+            _ => look.role(card.role),
+        };
+        let who = if is_root { Who::Queen } else { Who::Resident };
+        bees.push(Wanted { who, task: *id, role: card.role, mood, tint, energy: 0.4, is_new: false, has_chat: false });
+    }
+    bees
+}
+
+/// Where a bee wants to be now, in the canvas.
+fn goal(scene: &Scene<'_>, node: &Node, bee: &Wanted, time: f64, zoom: f32) -> Goal {
+    let outline = scene.mode.outline();
+    let half = scene.mode.size().x * 0.5;
+    let size = bee_size(bee.who, zoom) / zoom;
+    let seed = chance(node.id * 7 + seat(bee.who) as u32 * 13 + bee.role as u32);
+    // Work goes on in several spots along the top of the cell, and faster with more activity.
+    let hop = |dwell: f32| ((time as f32 / dwell + seed * 9.0).floor() * 0.618_034 + seed).rem_euclid(1.0) * 2.0 - 1.0;
+    let reach = if bee.who == Who::Queen { 0.42 } else { 0.72 };
+    let (x, hovers) = match bee.mood {
+        Mood::Busy => (reach * hop(egui::lerp(5.2..=2.3, bee.energy)), false),
+        Mood::Idle if bee.who == Who::Queen => (0.0, false),
+        Mood::Idle => (0.34, true),
+        Mood::Asks => (if bee.who == Who::Queen { 0.0 } else { 0.26 + 0.3 * seat(bee.who) as f32 }, false),
+        Mood::Rests => (if bee.who == Who::Queen { 0.0 } else { -0.34 }, false),
+        Mood::Cheers => (0.0, bee.who != Who::Queen),
+        Mood::Alarmed => (if bee.who == Who::Queen { 0.0 } else { 0.36 }, false),
+    };
+    let (roof, slope) = outline.roof(x.min(0.9) * half);
+    // On the very top there is no slope.
+    let slope = if x == 0.0 { 0.0 } else { slope };
+    let out = vec2(slope.sin(), -slope.cos());
+    let looks_left = match bee.mood {
+        Mood::Idle => (time as f32 * 0.19 + seed).fract() < 0.4,
+        _ => x > 0.0,
+    };
+    let sway = if hovers { vec2((time * 1.3 + f64::from(seed) * 9.0).sin() as f32 * 3.0, (time * 2.3).sin() as f32 * 2.4) * size } else { Vec2::ZERO };
+    let high = if hovers { 20.0 } else { bee::LEGS };
+    Goal {
+        at: node.at + roof + out * high * size + sway,
+        ground: (!hovers).then_some(slope),
+        looks_left,
+        pace: 430.0 / zoom.max(0.5),
     }
 }
 
@@ -470,19 +830,15 @@ fn near(scene: &Scene<'_>, hovered: Option<TaskId>) -> Option<HashSet<TaskId>> {
     Some(near.into_iter().collect())
 }
 
-fn bounds_of<'a>(places: impl Iterator<Item = &'a Pos2>) -> Rect {
-    places.fold(Rect::NOTHING, |all, at| all.union(Rect::from_center_size(*at, NODE)))
-}
-
 // -- Where the tasks stand -----------------------------------------------------------------------
 
-/// The middle of each task in view.
+/// The middle of each task in view. `homes` has the cells of a comb, and gets those of new tasks.
 pub fn layout(
     tasks: &BTreeMap<TaskId, Task>,
     root: TaskId,
     folded: &HashSet<TaskId>,
     mode: Mode,
-    stretch: f32,
+    homes: &mut BTreeMap<TaskId, Hex>,
 ) -> BTreeMap<TaskId, Pos2> {
     let children = |id: TaskId| -> &[TaskId] {
         if folded.contains(&id) { &[] } else { &tasks[&id].children }
@@ -495,85 +851,12 @@ pub fn layout(
         at += 1;
     }
     match mode {
-        Mode::Web => web(&order, children, stretch),
-        Mode::Tree => tree(&order, children),
-    }
-}
-
-/// Places tasks on depth rings centered in subtree sectors.
-fn web<'a>(
-    order: &[TaskId],
-    children: impl Fn(TaskId) -> &'a [TaskId],
-    stretch: f32,
-) -> BTreeMap<TaskId, Pos2> {
-    // Breadth-first order puts each parent's children in one contiguous slice.
-    let mut leaves = vec![0.0_f32; order.len()];
-    let mut end = order.len();
-    for (i, &id) in order.iter().enumerate().rev() {
-        let start = end - children(id).len();
-        leaves[i] = leaves[start..end].iter().sum::<f32>().max(1.0);
-        end = start;
-    }
-    debug_assert_eq!(end, 1);
-    // Rotate so root subtasks balance left/right of vertical.
-    let first = leaves.get(1).map_or(0.0, |child| TAU * child / leaves[0]);
-    let mut parts = Vec::with_capacity(order.len());
-    parts.push((-FRAC_PI_2 - first, TAU, 0.0_f32));
-    let mut polar = Vec::with_capacity(order.len());
-    for (i, &id) in order.iter().enumerate() {
-        let (mut from, wide, depth) = parts[i];
-        let angle = from + wide * 0.5;
-        polar.push((id, Pos2::new(angle.cos() * stretch, angle.sin()), depth));
-        let start = parts.len();
-        for child in &leaves[start..start + children(id).len()] {
-            let part = wide * child / leaves[i];
-            parts.push((from, part, depth + 1.0));
-            from += part;
+        Mode::Web => {
+            comb::settle(&order, children, homes);
+            order.into_iter().map(|id| (id, homes[&id].middle())).collect()
         }
+        Mode::Tree | Mode::Text => tree(&order, children),
     }
-    let mut ring = RING;
-    let mut places = Vec::with_capacity(order.len());
-    let point = |i: usize, ring: f32| {
-        let (_, direction, depth) = polar[i];
-        direction * (depth * ring)
-    };
-    loop {
-        places.clear();
-        places.extend((0..polar.len()).map(|i| (i, point(i, ring))));
-        let Some((a, b)) = overlap(&mut places) else {
-            return places.into_iter().map(|(i, at)| (polar[i].0, at)).collect();
-        };
-        // The same pair rules out every intermediate ring until it separates.
-        loop {
-            ring *= 1.08;
-            if !crowded(point(a, ring), point(b, ring)) {
-                break;
-            }
-        }
-    }
-}
-
-fn crowded(a: Pos2, b: Pos2) -> bool {
-    let room = NODE + AIR;
-    (a.x - b.x).abs() < room.x && (a.y - b.y).abs() < room.y
-}
-
-fn overlap(places: &mut [(usize, Pos2)]) -> Option<(usize, usize)> {
-    let sweep = places.len() > 128;
-    if sweep {
-        places.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
-    }
-    for (i, &(a, left)) in places.iter().enumerate() {
-        for &(b, right) in &places[i + 1..] {
-            if sweep && right.x - left.x >= NODE.x + AIR.x {
-                break;
-            }
-            if crowded(left, right) {
-                return Some((a, b));
-            }
-        }
-    }
-    None
 }
 
 /// Places parents centered above their children's span.
@@ -588,7 +871,7 @@ fn tree<'a>(order: &[TaskId], children: impl Fn(TaskId) -> &'a [TaskId]) -> BTre
     };
     let mut widths = BTreeMap::new();
     for id in order.iter().rev() {
-        let width = if is_column(*id) { NODE.x + COLUMN_INDENT } else { row_width(*id, &widths).max(NODE.x) };
+        let width = if is_column(*id) { PLAQUE.x + COLUMN_INDENT } else { row_width(*id, &widths).max(PLAQUE.x) };
         widths.insert(*id, width);
     }
     // The left edge and the top of the room each task has.
@@ -597,18 +880,18 @@ fn tree<'a>(order: &[TaskId], children: impl Fn(TaskId) -> &'a [TaskId]) -> BTre
     for id in order {
         let room = rooms[id];
         if is_column(*id) {
-            places.insert(*id, room + NODE * 0.5);
+            places.insert(*id, room + PLAQUE * 0.5);
             for (row, child) in children(*id).iter().enumerate() {
-                let y = (NODE.y + COLUMN_GAP) * (row + 1) as f32;
+                let y = (PLAQUE.y + COLUMN_GAP) * (row + 1) as f32;
                 rooms.insert(*child, room + Vec2::new(COLUMN_INDENT, y));
             }
             continue;
         }
         let middle = room.x + widths[id] * 0.5;
-        places.insert(*id, Pos2::new(middle, room.y + NODE.y * 0.5));
+        places.insert(*id, Pos2::new(middle, room.y + PLAQUE.y * 0.5));
         let mut x = middle - row_width(*id, &widths) * 0.5;
         for child in children(*id) {
-            rooms.insert(*child, Pos2::new(x, room.y + NODE.y + GAP.y));
+            rooms.insert(*child, Pos2::new(x, room.y + PLAQUE.y + GAP.y));
             x += widths[child] + GAP.x;
         }
     }
@@ -617,11 +900,17 @@ fn tree<'a>(order: &[TaskId], children: impl Fn(TaskId) -> &'a [TaskId]) -> BTre
 
 // -- Painting ------------------------------------------------------------------------------------
 
-/// A thread of silk, as the four points of a curve.
+/// A way from one task to another, as the four points of a curve.
 #[derive(Clone, Copy)]
 struct Thread([Pos2; 4]);
 
 impl Thread {
+    /// A way through the air, over what is between the two.
+    fn over(from: Pos2, to: Pos2) -> Self {
+        let up = vec2(0.0, -0.30 * from.distance(to));
+        Self([from, from.lerp(to, 0.25) + up, from.lerp(to, 0.75) + up, to])
+    }
+
     fn at(&self, way: f32) -> Pos2 {
         let [a, b, c, d] = self.0;
         let back = 1.0 - way;
@@ -638,6 +927,7 @@ struct Node {
     at: Pos2,
     rect: Rect,
     clear: f32,
+    lift: f32,
     thread: std::cell::OnceCell<Option<Thread>>,
 }
 
@@ -663,15 +953,23 @@ impl Nodes {
         if let Some(slots) = &mut self.sparse {
             slots.insert(id, self.rows.len());
         }
-        self.rows.push(Node { id, at, rect, clear: 1.0, thread: Default::default() });
+        self.rows.push(Node { id, at, rect, clear: 1.0, lift: 0.0, thread: Default::default() });
+    }
+
+    fn slot(&self, id: TaskId) -> Option<usize> {
+        match &self.sparse {
+            Some(slots) => slots.get(id),
+            None => id.checked_sub(self.rows.first()?.id).map(|slot| slot as usize),
+        }
     }
 
     fn get(&self, id: TaskId) -> Option<&Node> {
-        let slot = match &self.sparse {
-            Some(slots) => slots.get(id)?,
-            None => id.checked_sub(self.rows.first()?.id)? as usize,
-        };
-        self.rows.get(slot)
+        self.rows.get(self.slot(id)?)
+    }
+
+    fn get_mut(&mut self, id: TaskId) -> Option<&mut Node> {
+        let slot = self.slot(id)?;
+        self.rows.get_mut(slot)
     }
 }
 
@@ -682,8 +980,10 @@ struct Sight<'a> {
     /// The task whose way to the root is lit.
     focus: Option<TaskId>,
     zoom: f32,
+    camera: Camera,
     time: f64,
     moves: bool,
+    outline: Outline,
 }
 
 impl Sight<'_> {
@@ -697,21 +997,15 @@ impl Sight<'_> {
         Some(Thread(match self.scene.mode {
             Mode::Web => {
                 let (from, to) = (parent.center(), child.center());
-                let gap = to - from;
-                let side = if id % 2 == 0 { 0.07 } else { -0.07 };
-                // Silk trembles while someone is on it.
-                let is_busy = self.moves && !self.scene.cards[&id].spiders.is_empty();
-                let tremble = if is_busy { ((self.time * 8.0).sin() * 0.012) as f32 } else { 0.0 };
-                let bend = gap.rot90() * (side + tremble);
-                [from, from + gap / 3.0 + bend, from + gap * 2.0 / 3.0 + bend, to]
+                [from, from.lerp(to, 0.33), from.lerp(to, 0.67), to]
             }
-            Mode::Tree if self.has_column(parent_id) => {
-                let from = Pos2::new(parent.left() + COLUMN_INDENT * 0.5 * self.zoom, parent.bottom());
+            Mode::Tree | Mode::Text if self.has_column(parent_id) => {
+                let from = Pos2::new(parent.left() + COLUMN_INDENT * 0.5 * self.zoom, parent.center().y);
                 let to = child.left_center();
                 let corner = Pos2::new(from.x, to.y);
                 [from, corner, corner, to]
             }
-            Mode::Tree => {
+            Mode::Tree | Mode::Text => {
                 let (from, to) = (parent.center_bottom(), child.center_top());
                 let half = Vec2::new(0.0, (to.y - from.y) * 0.55);
                 [from, from + half, to - half, to]
@@ -725,78 +1019,59 @@ impl Sight<'_> {
         below(&id).count() > ROW_OF_LEAVES && below(&id).all(|child| below(child).next().is_none())
     }
 
-    /// The warm mist and drifting pollen behind everything, with a honeycomb lattice behind the hive.
-    fn draw_backdrop(&self, canvas: &mut Canvas, camera: Camera, bounds: Option<Rect>) {
+    /// Whether a task touches its parent in the comb, so that there is a door and no thread.
+    fn has_door(&self, id: TaskId, homes: &BTreeMap<TaskId, Hex>) -> bool {
+        let parent = self.scene.tasks[&id].parent;
+        self.scene.mode == Mode::Web
+            && parent.and_then(|parent| homes.get(&parent)).zip(homes.get(&id)).is_some_and(|(a, b)| {
+                Hex::AROUND.iter().any(|way| a.plus(*way, 1) == *b)
+            })
+    }
+
+    /// Warm mist, drifting pollen, and a comb far behind the hive that moves less than it.
+    fn draw_backdrop(&self, canvas: &mut Canvas) {
         let (view, look) = (self.scene.view, self.scene.look);
         let wide = view.size().max_elem();
         let middle = self.nodes.get(self.scene.root).map_or(view.center(), |node| node.rect.center());
-        let honey_mist = look.p.dot_warning.lerp_to_gamma(look.p.accent_bright, 0.35);
-        canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, look.mist(honey_mist, 0.34));
-        canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, look.mist(look.p.dot_running, 0.30));
-        canvas.glow(middle, wide * 0.5, look.mist(honey_mist, 0.28));
-        for i in 0..150_u32 {
+        canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, look.mist(look.coat.honey, 0.34));
+        canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, look.mist(look.coat.deep, 0.26));
+        canvas.glow(middle, wide * 0.5, look.mist(look.coat.honey, 0.24));
+        let drift = self.camera.target.to_vec2() * self.camera.zoom;
+        for i in 0..90_u32 {
             // Distant pollen motes drift more slowly than the hive.
-            let drift = camera.target.to_vec2() * camera.zoom * (0.05 + 0.1 * chance(i + 900));
+            let drift = drift * (0.05 + 0.1 * chance(i + 900));
+            let rise = if self.moves { self.time as f32 * (1.5 + 3.0 * chance(i + 700)) } else { 0.0 };
             let x = (chance(i * 3 + 1) * view.width() - drift.x).rem_euclid(view.width());
-            let y = (chance(i * 3 + 2) * view.height() - drift.y).rem_euclid(view.height());
-            let size = 1.2 + 1.8 * chance(i * 3 + 3).powi(3);
-            canvas.glow(view.min + Vec2::new(x, y), size, look.light(look.silk, 0.22 + 0.48 * chance(i + 500)));
+            let y = (chance(i * 3 + 2) * view.height() - drift.y - rise).rem_euclid(view.height());
+            let size = 1.2 + 2.0 * chance(i * 3 + 3).powi(3);
+            canvas.glow(view.min + Vec2::new(x, y), size, look.light(look.silk, 0.18 + 0.40 * chance(i + 500)));
         }
-        match self.scene.mode {
-            Mode::Web => {
-                let reach = bounds.map_or(RING, |bounds| bounds.height() * 0.5);
-                let cell = (46.0 * self.zoom).clamp(24.0, 68.0);
-                let rings = ((reach * self.zoom / (cell * 1.6)).ceil() as i32 + 2).clamp(4, 8);
-                let shape = Honeycomb { middle, cell, rings };
-                shape.draw(canvas, look, view, 0.16);
-            }
-            // A honeycomb cluster tucked into the corner behind the tree.
-            Mode::Tree => {
-                let cell = (view.size().min_elem() * 0.048).clamp(24.0, 48.0);
-                let shape = Honeycomb { middle: view.right_top(), cell, rings: 5 };
-                shape.draw(canvas, look, view, 0.22);
-            }
-        }
+        let (middle, cell, strength) = match self.scene.mode {
+            Mode::Web => (view.center() - drift * 0.35, 70.0, 0.085),
+            // A cluster in the corner behind the tree.
+            Mode::Tree | Mode::Text => (view.right_top(), (view.size().min_elem() * 0.06).clamp(28.0, 56.0), 0.20),
+        };
+        let rings = if self.scene.mode == Mode::Web { (wide / (cell * 2.6)).ceil().min(9.0) as i32 } else { 5 };
+        Honeycomb { middle, cell, rings }.draw(canvas, look, view, strength);
     }
 
-    /// The silk between neighbours. It shines where both are done.
-    fn draw_silk(&self, canvas: &mut Canvas) {
-        if self.scene.mode != Mode::Web {
-            return;
-        }
+    /// Empty cells around the run, and the line around each branch of it.
+    fn draw_ground(&self, ink: &mut Ink, ground: &Ground) {
         let look = self.scene.look;
-        for Node { id: parent, rect, .. } in &self.nodes.rows {
-            let below = &self.scene.tasks[parent].children;
-            // Folding hides all siblings together.
-            if below.len() < 2 || self.nodes.get(below[0]).is_none() {
-                continue;
+        let view = self.scene.view.expand(comb::RADIUS * self.zoom);
+        for (at, strength) in &ground.empty {
+            let at = self.camera.see(self.scene.free, *at);
+            if view.contains(at) {
+                comb::draw_empty(ink, look, &Frame::flat(at, self.zoom), &self.outline, *strength);
             }
-            let is_round = *parent == self.scene.root && below.len() > 2;
-            let pairs = below.windows(2).map(|pair| (&pair[0], &pair[1]));
-            let last = is_round.then(|| (&below[below.len() - 1], &below[0]));
-            for (a, b) in pairs.chain(last) {
-                let (Some(l), Some(r)) = (self.nodes.get(*a), self.nodes.get(*b)) else { continue };
-                let (Some(left), Some(right)) = (self.thread(l), self.thread(r)) else { continue };
-                let is_done = [a, b].iter().all(|id| self.scene.cards[id].status == Status::Closed);
-                let (tint, strength) = if is_done { (look.done, 0.42) } else { (look.silk, 0.22) };
-                let strength = strength * l.clear.min(r.clear);
-                for part in [0.5, 0.72, 0.96] {
-                    let (from, to) = (left.at(part), right.at(part));
-                    let middle = from + (to - from) * 0.5;
-                    // It sags towards the middle of the web.
-                    let pull = middle + (rect.center() - middle) * 0.24;
-                    if !self.scene.view.intersects(Rect::from_points(&[from, pull, to]).expand(4.0)) {
-                        continue;
-                    }
-                    let color = look.light(tint, strength);
-                    canvas.line((0..=10_u16).map(|step| {
-                        let way = f32::from(step) / 10.0;
-                        let at = from.lerp(pull, way).lerp(pull.lerp(to, way), way);
-                        (at, 1.0, color)
-                    }));
-                    canvas.glow(from, 3.2, look.light(tint, strength * 1.8));
-                }
-            }
+        }
+        for (id, ends) in &ground.borders {
+            let Some(node) = self.nodes.get(*id).filter(|node| view.contains(node.rect.center())) else { continue };
+            let color = look.coat.honey.gamma_multiply(0.50 * node.clear);
+            let frame = Frame::flat(node.rect.center(), self.zoom);
+            // Far away the line has to hold the branches apart by itself.
+            let wide = 2.0 / self.zoom.clamp(0.35, 1.0);
+            ink.line(&frame, ends.map(|end| (end.to_vec2(), wide, color)), false);
         }
     }
 
@@ -811,100 +1086,120 @@ impl Sight<'_> {
         false
     }
 
-    fn draw_threads(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>) {
+    /// The lines of a tree, and those to cells that do not touch their parent.
+    fn draw_threads(&self, canvas: &mut Canvas, homes: &BTreeMap<TaskId, Hex>) {
         let look = self.scene.look;
         for node in &self.nodes.rows {
             let id = &node.id;
+            if self.has_door(*id, homes) {
+                continue;
+            }
             let Some(thread) = self.thread(node) else { continue };
-            // The curve stays in its control bounds. The largest comet glow extends 30 × 1.4 pt.
-            if !self.scene.view.intersects(Rect::from_points(&thread.0).expand(43.0)) {
+            // The curve stays in its control bounds. The largest glow extends 9 × 1.4 pt.
+            if !self.scene.view.intersects(Rect::from_points(&thread.0).expand(13.0)) {
                 continue;
             }
             let card = &self.scene.cards[id];
             let is_lit = self.is_lit(*id);
             let is_busy = !card.spiders.is_empty();
             let clear = node.clear;
-            let strength = clear * if is_lit { 1.0 } else if is_busy || card.status.is_terminal() { 0.75 } else { 0.42 };
-            let width = if is_lit { 3.0 } else { 2.0 } * self.zoom.clamp(0.6, 1.3);
-            let tint = if is_lit && !is_busy && !card.status.is_terminal() { look.p.foreground } else { card.tint };
+            let strength = clear * if is_lit { 1.0 } else if is_busy || card.status.is_terminal() { 0.8 } else { 0.5 };
+            let width = if is_lit { 4.2 } else { 3.0 } * self.zoom.clamp(0.5, 1.3);
+            let honey = look.coat.honey;
+            let tint = if is_lit && !is_busy && !card.status.is_terminal() { look.coat.light } else { card.tint };
             canvas.line((0..=22_u16).map(|step| {
                 let way = f32::from(step) / 22.0;
-                (thread.at(way), width, look.light(look.silk.lerp_to_gamma(tint, 0.35 + 0.65 * way), strength))
+                (thread.at(way), width, look.light(honey.lerp_to_gamma(tint, 0.15 + 0.65 * way), strength))
             }));
-            if !self.moves {
-                continue;
-            }
-            let size = self.zoom.clamp(0.6, 1.4);
-            // Work goes down.
-            if is_busy {
+            if self.moves && is_busy {
+                let size = self.zoom.clamp(0.6, 1.4);
                 for i in 0..3_u16 {
                     let way = ((self.time * 0.42) as f32 + f32::from(i) / 3.0 + chance(*id)).fract();
                     let fade = (PI * way).sin().max(0.0).sqrt() * clear;
-                    canvas.glow(thread.at(way), 9.0 * size, look.light(card.tint, fade * 0.9));
+                    canvas.glow(thread.at(way), 9.0 * size, look.light(honey, fade * 0.9));
                     canvas.glow(thread.at(way), 3.6 * size, look.light(look.core, fade * 0.8));
                 }
-            }
-            // The result goes back up.
-            let since = seen.get(id).map_or(f64::INFINITY, |(_, since)| self.time - since);
-            if card.status == Status::Closed && since < COMET {
-                let head = 1.0 - ease((since / COMET) as f32);
-                let tail: Vec<_> = (0..=14_u16)
-                    .map(|i| {
-                        let part = f32::from(i) / 14.0;
-                        let way = (head + 0.34 * (1.0 - part)).min(1.0);
-                        (thread.at(way), (1.0 + 5.0 * part) * size, look.light(look.done, part * part))
-                    })
-                    .collect();
-                canvas.beam(&tail);
-                canvas.glow(thread.at(head), 30.0 * size, look.light(look.done, 0.9));
-                canvas.glow(thread.at(head), 10.0 * size, look.light(look.core, 1.0));
             }
         }
     }
 
     /// The light around tasks at which something happens.
-    fn draw_glows(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>) {
+    fn draw_glows(&self, canvas: &mut Canvas) {
         let look = self.scene.look;
         for Node { id, rect, clear, .. } in &self.nodes.rows {
             let card = &self.scene.cards[id];
-            let clear = *clear;
-            let asks = card.status == Status::AwaitingApproval || card.spiders.iter().any(|spider| spider.asks);
             let beat = if self.moves { 0.5 + 0.5 * (self.time * 2.6).sin() as f32 } else { 0.5 };
-            let strength = if asks {
-                0.55 + 0.25 * beat
+            let strength = if card.asks() {
+                0.60 + 0.30 * beat
             } else if !card.spiders.is_empty() {
-                0.42 + 0.14 * beat
+                0.40 + 0.16 * beat * card.energy()
             } else if card.status == Status::Failed {
-                0.4
+                0.42
             } else if card.status == Status::Closed {
-                0.2
+                0.16
             } else {
-                0.0
-            };
-            let half = Vec2::new(rect.width() * 0.86, rect.height() * 1.45);
-            canvas.sprite(GLOW, rect.center(), half, 0.0, look.light(card.tint, strength * clear));
-            if *id == self.scene.root && matches!(card.status, Status::AwaitingApproval | Status::Closed) {
-                let half = Vec2::new(rect.width() * 1.25, rect.width() * 0.8);
-                canvas.sprite(RAYS, rect.center(), half, 0.0, look.light(card.tint, 0.85 * clear));
-            }
-            if !self.moves {
                 continue;
+            };
+            let half = Vec2::new(rect.width() * 0.92, rect.height() * if self.scene.mode == Mode::Web { 0.86 } else { 1.45 });
+            let tint = if card.status == Status::Closed { look.coat.honey } else { card.tint };
+            canvas.sprite(GLOW, rect.center(), half, 0.0, look.light(tint, strength * clear));
+            if *id == self.scene.root && matches!(card.status, Status::AwaitingApproval | Status::Closed) {
+                let half = Vec2::splat(rect.width() * 1.35);
+                canvas.sprite(RAYS, rect.center(), half, 0.0, look.light(look.coat.honey, 0.85 * clear));
+            }
+        }
+    }
+
+    /// Nectar on its way through the doors, results on their way up, and the flash where one arrives.
+    fn draw_nectar(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>, homes: &BTreeMap<TaskId, Hex>) {
+        if !self.moves {
+            return;
+        }
+        let look = self.scene.look;
+        let size = self.zoom.clamp(0.5, 1.4);
+        for node in &self.nodes.rows {
+            let (id, card) = (&node.id, &self.scene.cards[&node.id]);
+            let parent = self.scene.tasks[id].parent.and_then(|parent| self.nodes.get(parent));
+            if let Some(parent) = parent.filter(|_| !card.spiders.is_empty() && self.has_door(*id, homes)) {
+                // Work goes down, in drops that swell in the middle of the door.
+                let (from, to) = (parent.rect.center(), node.rect.center());
+                for i in 0..3_u16 {
+                    let way = ((self.time * 0.55) as f32 + f32::from(i) / 3.0 + chance(*id)).fract();
+                    let fade = (PI * way).sin().max(0.0) * node.clear;
+                    let at = from.lerp(to, 0.5 + 0.22 * (way - 0.5));
+                    canvas.glow(at, 9.0 * size, look.light(look.coat.honey, fade));
+                    canvas.glow(at, 4.0 * size, look.light(look.core, fade * 0.9));
+                }
             }
             let since = seen.get(id).map_or(f64::INFINITY, |(_, since)| self.time - since);
+            if let Some(parent) = parent.filter(|_| card.status == Status::Closed && since < COMET) {
+                // The result goes back up in an arc over the comb.
+                let arc = Thread::over(node.rect.center(), parent.rect.center());
+                let head = ease((since / COMET) as f32);
+                let tail = (0..=14_u16).map(|i| {
+                    let part = f32::from(i) / 14.0;
+                    let way = (head - 0.34 * (1.0 - part)).max(0.0);
+                    (arc.at(way), (1.0 + 5.0 * part) * size, look.light(look.coat.honey, part * part))
+                });
+                canvas.line(tail);
+                canvas.glow(arc.at(head), 30.0 * size, look.light(look.coat.honey, 0.9));
+                canvas.glow(arc.at(head), 10.0 * size, look.light(look.core, 1.0));
+            }
             if card.status.is_terminal() || card.status == Status::AwaitingApproval {
-                self.draw_flash(canvas, *id, *rect, card.tint, since / FLASH);
+                let tint = if card.status == Status::Closed { look.coat.honey } else { card.tint };
+                self.draw_flash(canvas, *id, node.rect, tint, since / FLASH);
             }
             // A parent flashes as the result of a subtask arrives.
             for child in &self.scene.tasks[id].children {
                 if let Some((Status::Closed, since)) = seen.get(child) {
                     let part = (self.time - since - COMET + 0.1) / (FLASH * 0.7);
-                    self.draw_flash(canvas, *child, *rect, look.done, part);
+                    self.draw_flash(canvas, *child, node.rect, look.coat.honey, part);
                 }
             }
         }
     }
 
-    /// A hexagonal honeycomb pulse and pollen sparks radiating from a task. `part` goes from 0 to 1.
+    /// A hexagon that grows out of a task, and sparks around it. `part` goes from 0 to 1.
     fn draw_flash(&self, canvas: &mut Canvas, seed: TaskId, rect: Rect, tint: Color32, part: f64) {
         if !(0.0..1.0).contains(&part) {
             return;
@@ -913,20 +1208,20 @@ impl Sight<'_> {
         let part = part as f32;
         let out = 1.0 - (1.0 - part).powi(3);
         let fade = (1.0 - part).powi(2);
-        let half = rect.size() * 0.5 + Vec2::splat(rect.height() * (0.18 + 1.1 * out));
+        let reach = rect.width().min(rect.height() * 1.4);
+        let half = rect.size() * 0.5 + Vec2::splat(reach * (0.08 + 0.36 * out));
         let width = 1.0 + 3.0 * fade;
         let color = look.light(tint, fade);
         let ring = std::array::from_fn::<_, 7, _>(|step| {
             let angle = -FRAC_PI_2 + TAU * (step % 6) as f32 / 6.0;
-            let dir = Vec2::angled(angle);
-            (rect.center() + dir * half, width, color)
+            (rect.center() + Vec2::angled(angle) * vec2(half.x * 1.155, half.y), width, color)
         });
         canvas.beam(&ring);
-        canvas.glow(rect.center(), rect.width() * 0.9, look.light(tint, fade * 0.8));
+        canvas.glow(rect.center(), rect.width() * 0.9, look.light(tint, fade * 0.7));
         for i in 0..18_u32 {
             let turn = TAU * (i as f32 + chance(seed * 31 + i)) / 18.0;
-            let far = 0.5 + (0.3 + 0.7 * chance(seed * 17 + i)) * out;
-            let at = rect.center() + Vec2::new(turn.cos() * rect.width() * far, turn.sin() * rect.height() * 1.6 * far);
+            let far = 0.5 + (0.25 + 0.5 * chance(seed * 17 + i)) * out;
+            let at = rect.center() + Vec2::angled(turn) * (rect.size() + Vec2::splat(reach * 0.3)) * far;
             canvas.glow(at, 6.0 * self.zoom.max(0.6), look.light(tint.lerp_to_gamma(look.core, 0.5), fade));
         }
     }
@@ -942,227 +1237,259 @@ impl Sight<'_> {
         }
     }
 
-    fn draw_card(&self, ui: &Ui, painter: &Painter, node: &Node, resp: &Response) {
-        let (id, rect) = (node.id, node.rect);
-        let card = &self.scene.cards[&id];
+    /// Where a task is drawn. Under the pointer it rises a little.
+    fn face(&self, node: &Node) -> Rect {
+        let rise = vec2(0.0, -4.0 * node.lift * self.zoom);
+        Rect::from_center_size(node.rect.center() + rise, node.rect.size() * (1.0 + 0.025 * node.lift))
+    }
+
+    fn draw_cells(&self, ui: &Ui, ink: &mut Ink, visible: &[(usize, Response)], homes: &BTreeMap<TaskId, Hex>) {
         let look = self.scene.look;
-        let (bright, soft, label) = (look.p.foreground, look.p.foreground_muted, look.text(card.tint));
-        let zoom = self.zoom;
+        // What is lifted lies over its neighbours.
+        let (high, low): (Vec<_>, Vec<_>) = visible.iter().partition(|(slot, _)| self.nodes.rows[*slot].lift > 0.0);
+        for (slot, resp) in low.into_iter().chain(high) {
+            let node = &self.nodes.rows[*slot];
+            let card = &self.scene.cards[&node.id];
+            let rect = self.face(node);
+            let is_quiet = card.spiders.is_empty() && card.group == Group::Waiting;
+            let strength = match card.group {
+                Group::Waiting if is_quiet => 0.10,
+                Group::Done => 0.0,
+                Group::AtWork | Group::Waiting => 0.60,
+                Group::NeedsYou | Group::Failed => 0.85,
+            };
+            let level = if self.scene.replay_time.is_some() {
+                card.level
+            } else {
+                flow::toward(ui.scope_id().with(("level", node.id)), card.level, 0.002)
+            };
+            let is_selected = self.scene.selected == Some(node.id);
+            let ring = if resp.has_focus() {
+                Some(look.p.border_focus)
+            } else if is_selected {
+                Some(look.p.foreground)
+            } else {
+                None
+            };
+            let cell = Cell {
+                tint: if card.status == Status::Closed { look.coat.honey } else { card.tint },
+                strength: if card.status == Status::Closed { 0.72 } else { strength },
+                level,
+                energy: if self.moves { card.energy() } else { 0.0 },
+                is_root: node.id == self.scene.root,
+                is_dry: card.status == Status::Failed,
+                lift: node.lift,
+                ring,
+                seed: chance(node.id) * 40.0,
+            };
+            ink.opacity = node.clear;
+            let frame = Frame::flat(rect.center(), self.zoom * rect.width() / node.rect.width());
+            comb::draw(ink, look, &frame, &self.outline, &cell, self.time as f32);
+        }
+        // Doors go through the walls of both cells, so they come last.
+        for node in &self.nodes.rows {
+            let card = &self.scene.cards[&node.id];
+            let parent = self.scene.tasks[&node.id].parent.and_then(|parent| self.nodes.get(parent));
+            let Some(parent) = parent.filter(|_| self.has_door(node.id, homes)) else { continue };
+            let middle = parent.rect.center().lerp(node.rect.center(), 0.5);
+            if !self.scene.view.expand(30.0).contains(middle) {
+                continue;
+            }
+            ink.opacity = node.clear.min(parent.clear);
+            let flows = !card.spiders.is_empty() || card.status == Status::Closed || self.is_lit(node.id);
+            let tint = if card.status == Status::Closed || flows && card.spiders.is_empty() { look.coat.honey } else { card.tint };
+            let (from, to) = (homes[&parent.id], homes[&node.id]);
+            let way = Hex { q: to.q - from.q, r: to.r - from.r };
+            comb::draw_door(ink, look, &Frame::flat(middle, self.zoom), way, flows, tint);
+        }
+        ink.opacity = 1.0;
+    }
+
+    /// What is written on a task. The closer it is, the more.
+    fn draw_label(&self, ui: &Ui, painter: &Painter, node: &Node) {
+        let card = &self.scene.cards[&node.id];
+        let look = self.scene.look;
+        let rect = self.face(node);
         let mut painter = painter.clone();
         painter.set_opacity(node.clear);
-        let is_queen = id == self.scene.root;
-        let role = look.task_role(card.role);
-        let radius = role.radius(rect);
-        let is_quiet = card.spiders.is_empty() && card.group == Group::Waiting;
-        // The honey trails below shine through a little.
-        let fill = if resp.hovered() { look.p.surface2 } else { look.p.surface1 }.gamma_multiply(0.94);
-        let edge = role.ink;
-        let border_width = if is_queen { 1.5 } else { 1.0 };
-        painter.rect(rect, radius, fill, Stroke::new(border_width, edge), StrokeKind::Inside);
-        if is_queen {
-            painter.rect_filled(rect.shrink(1.5), radius, look.p.dot_warning.gamma_multiply(0.08));
-            painter.rect_stroke(
-                rect.shrink(2.5),
-                radius,
-                Stroke::new(1.0, look.p.dot_warning.gamma_multiply(0.45)),
-                StrokeKind::Inside,
-            );
-        } else if !is_quiet {
-            painter.rect_filled(rect.shrink(1.0), radius, card.tint.gamma_multiply(0.07));
-        }
-        if self.scene.selected == Some(id) || resp.has_focus() {
-            let ring = role.radius(rect.expand(3.5));
-            painter.rect_stroke(rect.expand(3.5), ring, Stroke::new(1.5, bright), StrokeKind::Inside);
-        }
-        let ink = if card.status == Status::Closed || card.is_paused { soft } else { bright };
-        if zoom < READABLE {
-            // A title needs room for a few letters.
-            let has_title = rect.width() > 84.0;
-            let icon = if has_title { Pos2::new(rect.left() + 13.0, rect.center().y) } else { rect.center() };
-            if rect.height() > 9.0 {
-                if rect.height() > 20.0 {
-                    paint_hex_ring(&painter, icon, 9.5, Stroke::new(1.0, edge.gamma_multiply(0.35 * node.clear)));
-                    if is_queen {
-                        paint_hex_ring(&painter, icon, 12.0, Stroke::new(1.0, look.p.dot_warning.gamma_multiply(0.65 * node.clear)));
-                    }
-                }
-                paint_icon(ui, role.icon, icon, 13.0, edge.gamma_multiply(node.clear));
+        if self.zoom < TITLED {
+            // From far away only the state is left.
+            if rect.width() > 26.0 {
+                let size = (rect.height() * 0.34).clamp(11.0, 22.0);
+                let ink = look.p.status_text(card.tint, self.ground(card));
+                paint_icon(ui, card.icon, rect.center(), size, ink.gamma_multiply(node.clear));
             }
-            if has_title {
-                let font = ui_font(Weight::Medium, (13.5 * zoom).max(SMALLEST));
-                let mut job = egui::text::LayoutJob::simple(self.scene.tasks[&id].title.clone(), font, ink, rect.width() - 31.0);
-                job.wrap.max_rows = if rect.height() > 32.0 { 2 } else { 1 };
-                let title = elided_galley(&painter, job);
-                let at = Pos2::new(rect.left() + 24.0, rect.center().y - title.size().y * 0.5);
-                painter.galley(at, title, ink);
-            }
-            self.draw_done(ui, &painter, id, rect);
             return;
         }
-        // Whole half points, so that a zoom does not fill the font atlas with sizes.
-        let size = |points: f32| (points * zoom * 2.0).round() * 0.5;
-        let pad = 13.0 * zoom;
-        let crown_room = if is_queen { 18.0 * zoom } else { 0.0 };
-        let font = ui_font(Weight::Medium, size(13.5));
-        let mut job = egui::text::LayoutJob::simple(
-            self.scene.tasks[&id].title.clone(),
-            font,
-            ink,
-            (rect.width() - 2.0 * pad - crown_room).max(20.0),
-        );
-        job.wrap.max_rows = 1;
-        painter.galley(rect.min + Vec2::new(pad, 7.0 * zoom), elided_galley(&painter, job), ink);
-        if is_queen {
-            paint_crown_emblem(
-                &painter,
-                Pos2::new(rect.right() - pad - 6.0 * zoom, rect.top() + 14.5 * zoom),
-                zoom,
-                look.honey_art(),
-            );
+        match self.scene.mode {
+            Mode::Web => self.draw_cell_label(ui, &painter, node, card, rect),
+            Mode::Tree | Mode::Text => self.draw_plaque_label(ui, &painter, node, card, rect),
         }
-        let badge_label = if is_queen {
-            std::borrow::Cow::Owned(format!("Queen · {}", card.role.label()))
-        } else {
-            std::borrow::Cow::Borrowed(card.role.label())
-        };
-        let badge_galley = role.badge_text(&painter, &badge_label, zoom);
-        let badge = Rect::from_min_size(rect.min + Vec2::new(pad, 29.0 * zoom), Vec2::new(badge_galley.size().x + 26.0 * zoom, 17.0 * zoom));
-        role.badge(ui, &painter, look.p.surface1, badge, badge_galley, zoom);
+    }
 
-        let y = rect.bottom() - 17.0 * zoom;
-        let mark = Pos2::new(rect.left() + pad + 6.0 * zoom, y);
-        paint_icon(ui, card.icon, mark, 13.0 * zoom, label.gamma_multiply(node.clear));
-        let left = mark.x + 12.0 * zoom;
-        let mut right = rect.right() - pad;
+    /// The colour behind the text of a task, at its hardest to read.
+    fn ground(&self, card: &Card) -> Color32 {
+        let wax = &self.scene.look.wax;
+        if card.level > 0.3 { wax.honey_top } else { wax.floor }
+    }
+
+    fn inks(&self, card: &Card) -> (Color32, Color32, Color32) {
+        let p = &self.scene.look.p;
+        let ground = self.ground(card);
+        let soft = p.status_text(p.foreground_muted, ground);
+        let bright = if card.is_paused { soft } else { p.foreground };
+        let is_quiet = card.spiders.is_empty() && matches!(card.group, Group::Waiting | Group::Done);
+        (bright, soft, if is_quiet { soft } else { p.status_text(card.tint, ground) })
+    }
+
+    fn draw_cell_label(&self, ui: &Ui, painter: &Painter, node: &Node, card: &Card, rect: Rect) {
+        let look = self.scene.look;
+        let scale = self.zoom * comb::RADIUS;
+        let at = |y: f32| rect.center() + vec2(0.0, y * scale);
+        let (bright, soft, label) = self.inks(card);
+        let is_root = node.id == self.scene.root;
+        let role_ink = look.p.status_text(look.task_role(card.role).ink, self.ground(card));
+        let size = |points: f32| ((points * self.zoom * 2.0).round() * 0.5).max(SMALLEST);
+        let is_close = self.zoom >= READABLE;
+        // One line of text at a height, cut to the width that the cell has there.
+        let line = |y: f32, text: &str, font: egui::FontId, ink: Color32, room: f32| {
+            let galley = truncated_galley(painter, text, font, ink, room);
+            painter.galley(at(y) - galley.size() * 0.5, galley, ink);
+        };
+
+        let title = ui_font(Weight::Medium, size(13.5));
+        let mut job = egui::text::LayoutJob::simple(self.scene.tasks[&node.id].title.clone(), title, bright, scale * 1.44);
+        job.halign = Align::Center;
+        job.wrap.max_rows = if is_close { 2 } else { 3 };
+        let title = elided_galley(painter, job);
+        let middle = if is_close { -0.12 } else { 0.08 };
+        painter.galley(at(middle) - vec2(0.0, title.size().y * 0.5), title, bright);
+
+        let icon = if is_close { -0.66 } else { -0.60 };
+        if is_root {
+            crown(painter, at(icon), self.zoom.clamp(0.6, 1.4), look.p.status_text(look.coat.honey, self.ground(card)).gamma_multiply(node.clear));
+        } else {
+            paint_icon(ui, look.task_role(card.role).icon, at(icon), (15.0 * self.zoom).max(11.0), role_ink.gamma_multiply(node.clear));
+        }
+        if !is_close {
+            return;
+        }
+        let name = if is_root { std::borrow::Cow::Owned(format!("Queen · {}", card.role.label())) } else { card.role.label().into() };
+        line(-0.455, &name, ui_font(Weight::Medium, size(10.5)), role_ink, scale * 1.1);
+
+        let font = ui_font(Weight::Regular, size(11.5));
+        let gap = 15.0 * self.zoom;
+        let galley = truncated_galley(painter, &card.text, font, label, scale * 1.44 - gap);
+        let left = at(0.30).x - (galley.size().x + gap) * 0.5;
+        paint_icon(ui, card.icon, pos2(left + 5.5 * self.zoom, at(0.30).y), 12.0 * self.zoom, label.gamma_multiply(node.clear));
+        painter.galley(pos2(left + gap, at(0.30).y - galley.size().y * 0.5), galley, label);
+        let mut foot = card.time.clone();
+        if card.hidden > 0 {
+            if !foot.is_empty() {
+                foot.push_str("  ");
+            }
+            foot.push_str(&format!("+{}", card.hidden));
+        }
+        if !foot.is_empty() {
+            line(0.555, &foot, ui_mono(size(10.5)), soft, scale * 1.2);
+        }
+    }
+
+    fn draw_plaque_label(&self, ui: &Ui, painter: &Painter, node: &Node, card: &Card, rect: Rect) {
+        let look = self.scene.look;
+        let zoom = self.zoom;
+        let (bright, soft, label) = self.inks(card);
+        let role = look.task_role(card.role);
+        let role_ink = look.p.status_text(role.ink, self.ground(card));
+        let is_root = node.id == self.scene.root;
+        // Whole half points, so that a zoom does not fill the font atlas with sizes.
+        let size = |points: f32| ((points * zoom * 2.0).round() * 0.5).max(SMALLEST);
+        let emblem = pos2(rect.left() + 27.0 * zoom, rect.center().y);
+        let left = emblem.x + 17.0 * zoom;
+        let right = rect.right() - 22.0 * zoom;
+        if is_root {
+            crown(painter, emblem, zoom.clamp(0.6, 1.4) * 1.15, look.p.status_text(look.coat.honey, self.ground(card)).gamma_multiply(node.clear));
+        } else {
+            paint_icon(ui, role.icon, emblem, (17.0 * zoom).max(11.0), role_ink.gamma_multiply(node.clear));
+        }
+        let mut job = egui::text::LayoutJob::simple(
+            self.scene.tasks[&node.id].title.clone(), ui_font(Weight::Medium, size(13.5)), bright, (right - left).max(20.0),
+        );
+        if zoom < READABLE {
+            job.wrap.max_rows = 2;
+            let title = elided_galley(painter, job);
+            painter.galley(pos2(left, rect.center().y - title.size().y * 0.5), title, bright);
+            return;
+        }
+        job.wrap.max_rows = 1;
+        painter.galley(pos2(left, rect.top() + 10.0 * zoom), elided_galley(painter, job), bright);
+        let name = if is_root { std::borrow::Cow::Owned(format!("Queen · {}", card.role.label())) } else { card.role.label().into() };
+        let name = cached_no_wrap_galley(painter, &name, ui_font(Weight::Medium, size(10.5)), role_ink);
+        painter.galley(pos2(left, rect.top() + 29.5 * zoom), name, role_ink);
+
+        let y = rect.bottom() - 18.0 * zoom;
+        paint_icon(ui, card.icon, pos2(left + 6.0 * zoom, y), 12.5 * zoom, label.gamma_multiply(node.clear));
+        let mut edge = right;
         let hidden = if card.hidden > 0 { format!("+{}", card.hidden) } else { String::new() };
         for text in [&hidden, &card.time] {
             if !text.is_empty() {
-                let galley = painter.layout_no_wrap(text.clone(), ui_mono(size(10.5)), soft);
-                right -= galley.size().x;
-                painter.galley(Pos2::new(right, y - galley.size().y * 0.5), galley, soft);
-                right -= 8.0 * zoom;
+                let galley = cached_no_wrap_galley(painter, text, ui_mono(size(10.5)), soft);
+                edge -= galley.size().x;
+                painter.galley(pos2(edge, y - galley.size().y * 0.5), galley, soft);
+                edge -= 8.0 * zoom;
             }
         }
-        let font = ui_font(Weight::Regular, size(12.0));
-        let tint = if is_quiet { soft } else { label };
-        paint_truncated_text(&painter, left, y, right - left, &card.text, font, tint);
-        self.draw_done(ui, &painter, id, rect);
+        let from = left + 17.0 * zoom;
+        paint_truncated_text(painter, from, y, edge - from, &card.text, ui_font(Weight::Regular, size(11.5)), label);
     }
 
-    /// Subtask completion bar along bottom edge.
-    fn draw_done(&self, ui: &Ui, painter: &Painter, id: TaskId, rect: Rect) {
-        let Some(done) = self.scene.cards[&id].done else { return };
+    #[allow(clippy::too_many_arguments)]
+    fn draw_bee(&self, ink: &mut Ink, lights: Option<&mut Canvas>, bee: &Bee, who: Who, mood: Mood, since: f32, carries: bool, time: f64) {
         let look = self.scene.look;
-        let pad = 11.0 * self.zoom;
-        let y = rect.bottom() - 4.0..=rect.bottom() - 2.0;
-        let track = Rect::from_x_y_ranges(rect.left() + pad..=rect.right() - pad, y);
-        painter.rect_filled(track, 1.0, look.p.foreground.gamma_multiply(0.12));
-        let done = if self.scene.replay_time.is_some() { done } else { flow::toward(ui.scope_id().with(("done", id)), done, 0.002) };
-        painter.rect_filled(track.with_max_x(egui::lerp(track.x_range(), done)), 1.0, look.done);
-    }
-
-    /// The Queen Bee presiding at the top-level orchestrator cell while worker bees execute subtasks
-    /// or while the final result awaits approval.
-    fn draw_presiding_queen(
-        &self,
-        painter: &Painter,
-        lights: Option<&mut Canvas>,
-        node: &Node,
-        card: &Card,
-        workers_busy: bool,
-    ) {
-        let look = self.scene.look;
-        let size = 1.25 * self.zoom.clamp(0.8, 1.3);
-        let active_hover = self.moves && !card.is_paused && (workers_busy || card.status == Status::AwaitingApproval);
-        let sway = if active_hover {
-            Vec2::new((self.time * 1.4).sin() as f32 * 5.0 * size, (self.time * 2.8).sin() as f32 * 2.0 * size)
-        } else {
-            Vec2::ZERO
-        };
-        let at = Pos2::new(node.rect.center().x, node.rect.top() - 7.0 * size) + sway;
-        let heading = -FRAC_PI_2 + if active_hover { (self.time * 1.4).cos() as f32 * 0.14 } else { 0.0 };
-        let wing_phase = if active_hover { (self.time * 24.0) as f32 } else { 0.0 };
-        let tint = if card.status == Status::AwaitingApproval { look.asks } else { look.role(card.role) };
-        let mut painter = painter.clone();
-        painter.set_opacity(node.clear.max(0.65));
+        let flight = &bee.flight;
+        let see = |at: Pos2| self.camera.see(self.scene.free, at);
+        let size = bee_size(who, self.zoom);
+        let mut at = see(flight.at);
+        if !self.scene.view.expand(40.0 * size).contains(at) {
+            return;
+        }
+        let clock = if self.moves { time as f32 } else { 0.0 };
+        if mood == Mood::Alarmed && self.moves && since < 0.9 {
+            at.x += (since * 46.0).sin() * 2.4 * size * (1.0 - since / 0.9);
+        }
+        // Pollen falls behind it and fades.
+        for (i, (place, when)) in bee.trail.iter().enumerate() {
+            let age = ((time - when) / 0.75) as f32;
+            let seed = i as f32 * 2.4 + *when as f32 * 31.0;
+            let off = vec2(seed.sin() * 3.0, 5.0 + 9.0 * age * age) * size;
+            let color = look.coat.light.lerp_to_gamma(look.coat.honey, seed.sin().abs()).gamma_multiply((1.0 - age).clamp(0.0, 1.0));
+            ink.dot(&Frame::flat(see(*place) + off, size), Vec2::ZERO, 1.25 * (1.0 - 0.6 * age), color);
+        }
         if let Some(lights) = lights {
-            lights.glow(at, 30.0 * size, look.light(tint, 0.52));
+            lights.glow(at, 26.0 * size, look.light(bee.tint, 0.42 * ink.opacity));
         }
-        paint_bee(&painter, look, at, heading, size, wing_phase, card.role, tint, true);
-    }
+        // Its shadow is further away the higher it is.
+        let high = 1.0 - flight.stands;
+        let ground = at + vec2(4.0 * high, bee::LEGS + 1.0 + 13.0 * high) * size;
+        let shadow = Frame::flat(ground, size);
+        let oval = (0..16_u8).map(|i| Vec2::angled(TAU * f32::from(i) / 16.0) * vec2(8.5, 1.8 + 1.0 * high));
+        ink.blur(&shadow, Vec2::ZERO, oval, 3.5 + 2.5 * high, look.shadow.gamma_multiply(0.85 - 0.35 * high));
 
-    /// Busy bee zipping along the edge to its cell, then orbiting while active. The top-level task
-    /// renders as the crowned Queen Bee.
-    fn draw_bee(
-        &self,
-        painter: &Painter,
-        lights: Option<&mut Canvas>,
-        node: &Node,
-        bee: &Spider,
-        age: f32,
-        is_queen: bool,
-    ) {
-        let look = self.scene.look;
-        let rect = node.rect;
-        let size = 1.22 * self.zoom.clamp(0.8, 1.3);
-        let tint = if bee.asks { look.asks } else { look.role(bee.role) };
-        let edge = rect.expand(3.0 * size);
-        let mut painter = painter.clone();
-        painter.set_opacity(node.clear.max(0.55));
-        let way_in = self.thread(node).unwrap_or_else(|| {
-            // The Queen Bee glides in from above the hive.
-            let to = rect.center();
-            let from = Pos2::new(to.x, self.scene.view.top() - 10.0);
-            Thread([from, from.lerp(to, 0.33), from.lerp(to, 0.67), to])
-        });
-        // Where the path meets the task cell.
-        let steps = 40_u16;
-        let entry = (0..=steps).map(|step| f32::from(step) / f32::from(steps));
-        let entry = entry.into_iter().find(|way| edge.contains(way_in.at(*way))).unwrap_or(1.0);
-        let door = way_in.at(entry);
-        let long = way_in.0[0].distance(door);
-        let trip = (long / 260.0).clamp(0.5, 2.0);
-        let flight = age.max(0.0) - trip - 0.35 * bee.seat as f32;
-        let wing_phase = if self.moves { (self.time * 28.0) as f32 + bee.seat as f32 * 1.7 } else { 0.0 };
-        let (at, heading) = if bee.asks {
-            let hover = if self.moves { Vec2::new(0.0, (self.time * 5.0).sin() as f32 * 2.0 * size) } else { Vec2::ZERO };
-            let at = Pos2::new(edge.right() - 26.0 * size, edge.top()) + hover;
-            (at, -FRAC_PI_2)
-        } else if !self.moves {
-            let at = Pos2::new(edge.right() - (22.0 + 26.0 * bee.seat as f32) * size, edge.top());
-            (at, PI)
-        } else if flight < 0.0 {
-            let part = ease((1.0 + flight / trip).clamp(0.0, 1.0)) * entry;
-            let base = way_in.at(part);
-            let ahead = way_in.at((part + 0.02).min(1.0)) - way_in.at((part - 0.02).max(0.0));
-            let dir = ahead.normalized();
-            let weave = dir.rot90() * ((part * TAU * 2.0 + bee.seat as f32).sin() * 4.0 * size * (1.0 - part));
-            let at = base + weave;
-            (at, ahead.angle())
-        } else {
-            // Busy bees cruise briskly around their active cell; reviewers and synthesizers orbit counter-clockwise.
-            let cruise = flight + 0.42 * (flight * 0.95).sin();
-            let turn = if matches!(bee.role, Role::Reviewer | Role::Synthesizer) { -1.0 } else { 1.0 };
-            let pace = 34.0 * self.zoom.max(0.5);
-            let start = where_on(edge, door) + bee.seat as f32 * 31.0 * size;
-            let (base, heading) = around(edge, start + turn * cruise * pace);
-            let heading = if turn < 0.0 { heading + PI } else { heading };
-            let bob = Vec2::angled(heading).rot90() * ((flight * 5.4 + bee.seat as f32).sin() * 1.4 * size);
-            (base + bob, heading)
+        let works = mood == Mood::Busy && self.moves;
+        // On its feet, it dips into the cell.
+        let dip = if works { flight.stands * 0.13 * (1.0 + (clock * 5.0 + bee.role as u8 as f32).sin()) } else { 0.0 };
+        let pose = Pose {
+            mood,
+            role: bee.role,
+            is_queen: who == Who::Queen,
+            facing: flight.facing,
+            pitch: flight.pitch + dip,
+            beat: flight.beat,
+            clock,
+            stands: flight.stands,
+            carries,
         };
-        if let Some(lights) = lights {
-            lights.glow(at, if is_queen { 30.0 } else { 22.0 } * size, look.light(tint, if is_queen { 0.56 } else { 0.48 }));
-        }
-        if self.moves && !bee.asks {
-            let ahead = Vec2::angled(heading);
-            let trail_color = look.silk;
-            for step in 1..=2_u8 {
-                let back = at - ahead * (8.5 + 4.2 * f32::from(step)) * size;
-                let alpha = 0.55 - 0.2 * f32::from(step);
-                painter.circle_filled(back, (1.4 - 0.3 * f32::from(step)) * size, trail_color.gamma_multiply(alpha));
-            }
-        }
-        paint_bee(&painter, look, at, heading, size, wing_phase, bee.role, tint, is_queen);
+        bee::paint(ink, &look.coat, at, size, &pose, bee.tint);
     }
 }
 
@@ -1214,228 +1541,21 @@ impl Honeycomb {
     }
 }
 
-fn paint_crown_emblem(painter: &Painter, center: Pos2, scale: f32, color: Color32) {
-    let s = scale.clamp(0.7, 1.4);
-    let stroke = Stroke::new((1.35 * s).max(1.0), color);
-    let bl = center + Vec2::new(-5.2 * s, 3.0 * s);
-    let br = center + Vec2::new(5.2 * s, 3.0 * s);
-    let tl = center + Vec2::new(-6.0 * s, -2.2 * s);
-    let vl = center + Vec2::new(-2.4 * s, 0.6 * s);
-    let tm = center + Vec2::new(0.0, -3.6 * s);
-    let vr = center + Vec2::new(2.4 * s, 0.6 * s);
-    let tr = center + Vec2::new(6.0 * s, -2.2 * s);
-    painter.line_segment([bl, tl], stroke);
-    painter.line_segment([tl, vl], stroke);
-    painter.line_segment([vl, tm], stroke);
-    painter.line_segment([tm, vr], stroke);
-    painter.line_segment([vr, tr], stroke);
-    painter.line_segment([tr, br], stroke);
-    painter.line_segment([br, bl], stroke);
-    painter.circle_filled(tm, 1.15 * s, color);
-}
-
-fn paint_hex_ring(painter: &Painter, center: Pos2, radius: f32, stroke: Stroke) {
-    let mut prev = center + Vec2::new(0.0, -radius);
-    for k in 1..=6_u8 {
-        let a = -FRAC_PI_2 + TAU * f32::from(k % 6) / 6.0;
-        let next = center + Vec2::new(a.cos() * radius, a.sin() * radius);
-        painter.line_segment([prev, next], stroke);
-        prev = next;
-    }
+/// A small crown, the mark of the top-level task.
+fn crown(painter: &Painter, center: Pos2, scale: f32, color: Color32) {
+    let points = [(-5.4, 4.0), (-6.4, -3.0), (-2.8, 0.2), (0.0, -5.0), (2.8, 0.2), (6.4, -3.0), (5.4, 4.0)];
+    let points = points.map(|(x, y)| center + vec2(x, y) * scale);
+    let stroke = Stroke::new((1.4 * scale).max(1.0), color);
+    painter.add(Shape::closed_line(points.to_vec(), stroke));
+    painter.circle_filled(points[3], 1.3 * scale, color);
 }
 
 fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The point after `way` points along the edge of `rect` from its left top corner, clockwise, and
-/// the direction there.
-fn around(rect: Rect, way: f32) -> (Pos2, f32) {
-    let (wide, tall) = (rect.width(), rect.height());
-    let mut way = way.rem_euclid(2.0 * (wide + tall));
-    for (from, along, long) in [
-        (rect.left_top(), Vec2::RIGHT, wide),
-        (rect.right_top(), Vec2::DOWN, tall),
-        (rect.right_bottom(), Vec2::LEFT, wide),
-        (rect.left_bottom(), Vec2::UP, tall),
-    ] {
-        if way <= long {
-            return (from + along * way, along.angle());
-        }
-        way -= long;
-    }
-    (rect.left_top(), 0.0)
-}
-
-/// Perimeter offset along `rect` nearest `at`.
-fn where_on(rect: Rect, at: Pos2) -> f32 {
-    let x = (at.x - rect.left()).clamp(0.0, rect.width());
-    let y = (at.y - rect.top()).clamp(0.0, rect.height());
-    let (wide, tall) = (rect.width(), rect.height());
-    let sides = [
-        (y, x),
-        (wide - x, wide + y),
-        (tall - y, wide + tall + (wide - x)),
-        (x, 2.0 * wide + tall + (tall - y)),
-    ];
-    sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |(_, way)| way)
-}
-
-/// A busy bee flying towards `heading`. Its wings flutter with `wing_phase`. When `is_queen` is
-/// true (the root high-level orchestrator task), she paints larger with a golden royal crown and
-/// elongated 3-stripe abdomen; spawned subtask bees paint with distinct role silhouettes.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_bee(
-    painter: &Painter,
-    look: &Look,
-    at: Pos2,
-    heading: f32,
-    size: f32,
-    wing_phase: f32,
-    role: Role,
-    tint: Color32,
-    is_queen: bool,
-) {
-    let s = if is_queen {
-        size * 1.28
-    } else if role == Role::Decomposer {
-        size * 1.12
-    } else {
-        size
-    };
-    let ahead = Vec2::angled(heading);
-    let right = ahead.rot90();
-    let honey = look.honey_art();
-    let ink = look.bee_ink();
-    let (wing_fill, wing_edge) = look.bee_wings();
-    let wing_stroke = Stroke::new((0.8 * s).max(0.6), wing_edge);
-    let flap = wing_phase.sin();
-    let wing_scale = if is_queen { 1.15 } else { 1.0 };
-
-    // Translucent forewings and hindwings flutter while motion is on, fold calmly when off.
-    for side in [-1.0_f32, 1.0] {
-        let fore_dir = Vec2::angled(heading + side * (1.26 + 0.28 * flap));
-        let fore_center = at + ahead * 0.4 * s + fore_dir * 3.7 * s * wing_scale;
-        painter.circle(fore_center, 2.55 * s * wing_scale, wing_fill, wing_stroke);
-        let hind_dir = Vec2::angled(heading + side * (1.88 + 0.20 * flap));
-        let hind_center = at - ahead * 0.9 * s + hind_dir * 2.8 * s * wing_scale;
-        painter.circle(hind_center, 1.75 * s * wing_scale, wing_fill, wing_stroke);
-    }
-
-    // Tail stinger tip.
-    let tail_end = if is_queen { 9.2 } else { 8.0 };
-    painter.line_segment(
-        [at - ahead * (tail_end - 1.8) * s, at - ahead * tail_end * s],
-        Stroke::new((1.15 * s).max(0.8), ink),
-    );
-
-    // Plump honey-gold striped abdomen (elongated 3-stripe regal abdomen for the Queen Bee).
-    let outline = Stroke::new((0.95 * s).max(0.7), ink);
-    if is_queen {
-        painter.circle(at - ahead * 5.6 * s, 2.65 * s, honey, outline);
-    }
-    painter.circle(at - ahead * 4.2 * s, 3.0 * s, honey, outline);
-    painter.circle(at - ahead * 2.3 * s, 3.55 * s, honey, outline);
-    let stripe1 = Stroke::new((1.4 * s).max(1.0), ink);
-    let stripe2 = Stroke::new((1.25 * s).max(0.9), ink);
-    painter.line_segment(
-        [at - ahead * 2.0 * s - right * 3.1 * s, at - ahead * 2.0 * s + right * 3.1 * s],
-        stripe1,
-    );
-    painter.line_segment(
-        [at - ahead * 4.1 * s - right * 2.55 * s, at - ahead * 4.1 * s + right * 2.55 * s],
-        stripe2,
-    );
-    if is_queen {
-        painter.line_segment(
-            [at - ahead * 5.8 * s - right * 2.0 * s, at - ahead * 5.8 * s + right * 2.0 * s],
-            stripe2,
-        );
-    }
-
-    // Role-colored thorax collar so each role reads clearly alongside its silhouette.
-    let thorax = at + ahead * 1.3 * s;
-    painter.circle(thorax, 2.7 * s, ink, Stroke::new((1.4 * s).max(0.9), tint));
-    painter.circle_filled(thorax, 1.2 * s, tint);
-
-    // Head and eyes.
-    let head = at + ahead * 4.3 * s;
-    painter.circle_filled(head, 2.05 * s, ink);
-    for side in [-1.0_f32, 1.0] {
-        let eye = head + ahead * 0.75 * s + right * side * 1.05 * s;
-        painter.circle_filled(eye, 0.65 * s, Color32::WHITE);
-    }
-
-    // Antennae (longer forward-swept scout feelers for Reviewer).
-    let ant_len = if role == Role::Reviewer { 4.2 * s } else { 3.0 * s };
-    let ant_bob = (wing_phase * 0.25).sin() * 0.08;
-    let ant_stroke = Stroke::new((0.95 * s).max(0.7), ink);
-    for side in [-1.0_f32, 1.0] {
-        let root = head + ahead * 1.3 * s + right * side * 0.8 * s;
-        let tip = root + Vec2::angled(heading + side * (0.48 + ant_bob)) * ant_len;
-        painter.line_segment([root, tip], ant_stroke);
-        if role == Role::Reviewer {
-            painter.circle_filled(tip, 0.8 * s, tint);
-        }
-    }
-
-    // Royal golden crown for the Queen Bee (root task), plus role-distinct accents for busy bees.
-    if is_queen {
-        let base = head - ahead * 0.1 * s;
-        let crown_stroke = Stroke::new((1.35 * s).max(1.0), honey);
-        let bl = base - right * 1.7 * s;
-        let br = base + right * 1.7 * s;
-        let left_pt = base - right * 2.3 * s + ahead * 2.0 * s;
-        let vl = base - right * 0.9 * s + ahead * 0.8 * s;
-        let mid_pt = base + ahead * 2.9 * s;
-        let vr = base + right * 0.9 * s + ahead * 0.8 * s;
-        let right_pt = base + right * 2.3 * s + ahead * 2.0 * s;
-        painter.line_segment([bl, left_pt], crown_stroke);
-        painter.line_segment([left_pt, vl], crown_stroke);
-        painter.line_segment([vl, mid_pt], crown_stroke);
-        painter.line_segment([mid_pt, vr], crown_stroke);
-        painter.line_segment([vr, right_pt], crown_stroke);
-        painter.line_segment([right_pt, br], crown_stroke);
-        painter.line_segment([br, bl], crown_stroke);
-        painter.circle_filled(mid_pt, 0.95 * s, Color32::WHITE);
-    } else {
-        match role {
-            Role::Decomposer => {
-                // Small chevron crest for a sub-branch splitter bee.
-                let base = head + ahead * 0.4 * s;
-                let crest = Stroke::new((1.05 * s).max(0.8), honey);
-                let mid = base + ahead * 1.8 * s;
-                painter.line_segment([base - right * 1.4 * s, mid], crest);
-                painter.line_segment([mid, base + right * 1.4 * s], crest);
-            }
-            Role::Worker => {
-                // Golden pollen baskets on the worker's hind sides.
-                for side in [-1.0_f32, 1.0] {
-                    let pollen = at - ahead * 1.6 * s + right * side * 3.6 * s;
-                    painter.circle_filled(pollen, 1.05 * s, honey);
-                }
-            }
-            Role::Synthesizer => {
-                // Twin comb-builder spark dots beside the thorax.
-                for side in [-1.0_f32, 1.0] {
-                    let spark = thorax + right * side * 3.6 * s;
-                    painter.circle_filled(spark, 0.9 * s, tint);
-                }
-            }
-            Role::Aggregator => {
-                // Twin nectar orbs carried near the abdomen.
-                for side in [-1.0_f32, 1.0] {
-                    let orb = at - ahead * 5.0 * s + right * side * 3.1 * s;
-                    painter.circle_filled(orb, 1.0 * s, tint);
-                }
-            }
-            Role::Reviewer => {}
-        }
-    }
-}
-
-/// The backdrop of the form: honeycomb clusters in the corners, and a Queen bee hovering above the
-/// form. It rises eagerly as `ready` goes to 1.
+/// The backdrop of the form: a comb in both upper corners, partly full, and the queen over the form.
+/// She rises as `ready` goes to 1.
 pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>, anchor: Pos2, ready: f32) {
     let painter = ui.painter();
     painter.rect_filled(view, crate::ui::CARD_RADIUS, look.p.surface0);
@@ -1444,45 +1564,65 @@ pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>,
     }
     let moves = motion::is_on();
     let time = if moves { ui.input(|i| i.time) } else { 0.0 };
-    let sway = if moves {
-        Vec2::new((time * 1.1).sin() as f32 * 9.0, (time * 2.2).sin() as f32 * 4.0 - 22.0 * ready)
-    } else {
-        Vec2::new(0.0, -22.0 * ready)
-    };
-    let at = anchor + sway;
-    let tint = look.role(Role::Decomposer).lerp_to_gamma(look.done, ready);
+    let sway = if moves { vec2((time * 1.1).sin() as f32 * 8.0, (time * 2.2).sin() as f32 * 4.0) } else { Vec2::ZERO };
+    let at = anchor + sway - vec2(0.0, 16.0 * ready);
     if let Some(texture) = texture {
         let mut canvas = Canvas::new(texture);
         let wide = view.size().max_elem();
-        let honey_mist = look.p.dot_warning.lerp_to_gamma(look.p.accent_bright, 0.35);
-        canvas.sprite(NEBULAE[0], view.center_top(), Vec2::splat(wide * 0.6), 0.7, look.mist(honey_mist, 0.42));
-        canvas.sprite(NEBULAE[1], view.left_bottom(), Vec2::splat(wide * 0.5), 1.2, look.mist(look.p.dot_running, 0.34));
-        for i in 0..130_u32 {
+        canvas.sprite(NEBULAE[0], view.center_top(), Vec2::splat(wide * 0.6), 0.7, look.mist(look.coat.honey, 0.40));
+        canvas.sprite(NEBULAE[1], view.left_bottom(), Vec2::splat(wide * 0.5), 1.2, look.mist(look.coat.deep, 0.30));
+        for i in 0..90_u32 {
             let place = Vec2::new(chance(i * 3 + 1) * view.width(), chance(i * 3 + 2) * view.height());
             let size = 1.2 + 1.8 * chance(i * 3 + 3).powi(3);
             canvas.glow(view.min + place, size, look.light(look.silk, 0.22 + 0.48 * chance(i + 500)));
         }
-        let cell = (view.size().min_elem() * 0.052).clamp(24.0, 48.0);
-        for middle in [view.right_top(), view.left_top()] {
-            let shape = Honeycomb { middle, cell, rings: 5 };
-            shape.draw(&mut canvas, look, view, 0.28);
-        }
-        canvas.glow(at, 86.0, look.light(tint, 0.35));
+        canvas.glow(at, 92.0, look.light(look.coat.honey, 0.30));
         painter.add(Shape::mesh(canvas.mesh));
     }
-    // Gentle dotted flight arc behind the hovering bee.
-    for step in 1..=4_u8 {
-        let t = f32::from(step) * 0.32;
-        let back = Pos2::new(
-            at.x + 14.0 * t + (t * 2.0).sin() * 4.0,
-            at.y + 8.0 * t + (time as f32 - t).sin() * if moves { 2.5 } else { 0.0 },
-        );
-        let alpha = (0.55 - 0.11 * f32::from(step)).max(0.1);
-        painter.circle_filled(back, 2.0 - 0.25 * f32::from(step), look.silk.gamma_multiply(alpha));
+    let mut ink = Ink::new(ui.ctx().pixels_per_point(), look.id);
+    let outline = Outline::cell();
+    let scale = (view.size().min_elem() * 0.00058).clamp(0.34, 0.62);
+    for (corner, side) in [(view.left_top(), 1.0), (view.right_top(), -1.0)] {
+        for r in 0..4 {
+            for q in -2..4 {
+                let hex = Hex { q, r };
+                let off = hex.middle().to_vec2() * scale * vec2(side, 1.0);
+                let far = off.length() / (PITCH * scale);
+                let fade = 1.0 - far / 3.3;
+                let seed = (q + 9) as u32 * 31 + r as u32 * 7 + if side > 0.0 { 0 } else { 400 };
+                if fade <= 0.05 {
+                    continue;
+                }
+                let frame = Frame::flat(corner + off, scale);
+                if chance(seed) > 0.52 || far > 2.2 {
+                    comb::draw_empty(&mut ink, look, &frame, &outline, fade);
+                    continue;
+                }
+                let level = (chance(seed + 1) * 1.5).min(1.0);
+                let cell = Cell {
+                    tint: look.coat.honey, strength: 0.35 * level, level, energy: if moves && level < 1.0 { 0.25 } else { 0.0 },
+                    is_root: false, is_dry: false, lift: 0.0, ring: None, seed: seed as f32,
+                };
+                ink.opacity = (fade * 1.5).min(1.0);
+                comb::draw(&mut ink, look, &frame, &outline, &cell, time as f32);
+                ink.opacity = 1.0;
+            }
+        }
     }
-    let heading = PI - 0.28 + if moves { (time * 1.1).cos() as f32 * 0.16 } else { 0.0 };
-    let wing_phase = if moves { (time * 26.0) as f32 } else { 0.0 };
-    paint_bee(painter, look, at, heading, 1.85, wing_phase, Role::Decomposer, tint, true);
+    let is_ready = ready > 0.5;
+    let pose = Pose {
+        mood: if is_ready { Mood::Busy } else { Mood::Idle },
+        role: Role::Decomposer,
+        is_queen: true,
+        facing: -1.0,
+        pitch: if moves { 0.07 + 0.06 * (time * 1.1).cos() as f32 } else { 0.0 },
+        beat: if moves { (time * 30.0 % f64::from(TAU)) as f32 + 0.001 } else { 0.0 },
+        clock: time as f32,
+        stands: 0.0,
+        carries: false,
+    };
+    bee::paint(&mut ink, &look.coat, at, 2.15, &pose, look.role(Role::Decomposer).lerp_to_gamma(look.done, ready));
+    painter.add(Shape::mesh(ink.mesh));
     if moves {
         motion::next_frame(ui.ctx());
     }
@@ -1539,131 +1679,135 @@ mod tests {
         let cards = page.cards(root, state.spydr.tasks(), None, None);
         let area = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
         let scene = Scene {
-            tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode: Mode::Web,
-            stretch: 1.0, look: &look, texture: None, view: area, free: area, replay_time: None,
+            tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode: Mode::Tree,
+            look: &look, texture: None, view: area, free: area, replay_time: None,
         };
         let vertices = |x: f32| {
             let mut nodes = Nodes::new(&cards);
             for &id in cards.keys() {
                 let at = pos2(if id == first[0] { x } else { -300.0 }, 50.0);
-                nodes.push(id, at, Rect::from_center_size(at, NODE));
+                nodes.push(id, at, Rect::from_center_size(at, PLAQUE));
             }
-            let sight = Sight { scene: &scene, nodes: &nodes, focus: None, zoom: 1.0, time: 0.0, moves: false };
+            let sight = Sight {
+                scene: &scene, nodes: &nodes, focus: None, zoom: 1.0, camera: Camera { target: Pos2::ZERO, zoom: 1.0 },
+                time: 0.0, moves: false, outline: Outline::plaque(),
+            };
             let mut canvas = Canvas::new(TextureId::default());
-            sight.draw_silk(&mut canvas);
-            let silk = canvas.mesh.vertices.len();
-            sight.draw_threads(&mut canvas, &HashMap::new());
+            sight.draw_threads(&mut canvas, &BTreeMap::new());
             assert!(nodes.rows.iter().all(|node| node.thread.get().is_some()));
-            (silk, canvas.mesh.vertices.len() - silk)
+            canvas.mesh.vertices.len()
         };
-        assert_eq!(vertices(-200.0), (0, 0));
-        let (silk, threads) = vertices(400.0);
-        assert!(silk > 0 && threads > 0);
-    }
-
-    #[test]
-    fn overlap_sweep_matches_all_pairs_at_card_boundaries() {
-        let room = NODE + AIR;
-        for n in [4, 128, 129, 500] {
-            let mut places: Vec<_> = (0..n)
-                .map(|i| (i, pos2((i % 10) as f32 * room.x, (i / 10) as f32 * room.y)))
-                .collect();
-            for dx in [0.0, -0.01, 0.01] {
-                places[n - 1].1.x = ((n - 1) % 10) as f32 * room.x + dx;
-                let expected = places.iter().enumerate().any(|(i, &(_, a))| {
-                    places[i + 1..].iter().any(|&(_, b)| {
-                        (a.x - b.x).abs() < room.x && (a.y - b.y).abs() < room.y
-                    })
-                });
-                let mut copy = places.clone();
-                copy.reverse();
-                assert_eq!(overlap(&mut copy).is_some(), expected);
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "release microbenchmark"]
-    fn bench_radial_layout() {
-        use std::hint::black_box;
-        use crate::time::Instant;
-
-        for n in [7, 40, 100, 500, 4000] {
-            let order: Vec<TaskId> = (0..n).collect();
-            let mut tasks = vec![Vec::new(); n as usize];
-            for id in 1..n {
-                tasks[((id - 1) / 4) as usize].push(id);
-            }
-            let start = Instant::now();
-            let mut reps = 0;
-            loop {
-                black_box(web(black_box(&order), |id| &tasks[id as usize], 1.4));
-                reps += 1;
-                if start.elapsed().as_millis() >= 50 {
-                    break;
-                }
-            }
-            eprintln!("{n} tasks, {} ns/layout", start.elapsed().as_nanos() / reps);
-        }
+        assert_eq!(vertices(-200.0), 0);
+        assert!(vertices(400.0) > 0);
     }
 
     #[test]
     fn tasks_never_overlap_and_folding_hides_what_is_below() {
         let (spydr, root, first) = run();
         for mode in [Mode::Web, Mode::Tree] {
-            let places = layout(spydr.tasks(), root, &HashSet::new(), mode, 1.6);
+            let mut homes = BTreeMap::new();
+            let places = layout(spydr.tasks(), root, &HashSet::new(), mode, &mut homes);
             assert_eq!(places.len(), spydr.tasks().len());
-            let rects: Vec<_> = places.values().map(|at| Rect::from_center_size(*at, NODE)).collect();
-            for (at, rect) in rects.iter().enumerate() {
-                assert!(rects[at + 1..].iter().all(|other| !rect.intersects(other.shrink(0.1))), "{mode:?} {rects:?}");
-                let room = rect.expand(if mode == Mode::Tree { COLUMN_GAP - 0.1 } else { 0.0 });
-                assert!(rects[at + 1..].iter().all(|other| !room.intersects(other.shrink(0.1))), "{mode:?} {rects:?}");
+            let all: Vec<_> = places.values().copied().collect();
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    match mode {
+                        Mode::Web => assert!(a.distance(*b) > PITCH - 0.1, "{places:?}"),
+                        Mode::Tree | Mode::Text => {
+                            let room = Rect::from_center_size(*a, PLAQUE).expand(COLUMN_GAP - 0.1);
+                            assert!(!room.intersects(Rect::from_center_size(*b, PLAQUE).shrink(0.1)), "{places:?}");
+                        }
+                    }
+                }
             }
-            let folded = layout(spydr.tasks(), root, &HashSet::from([first[1], first[3]]), mode, 1.6);
+            let folded = layout(spydr.tasks(), root, &HashSet::from([first[1], first[3]]), mode, &mut homes);
             assert_eq!(folded.keys().copied().collect::<Vec<_>>(), [vec![root], first.clone()].concat());
+            // What stays in view stays where it was.
+            assert!(mode == Mode::Tree || folded.iter().all(|(id, at)| places[id] == *at));
         }
-    }
-
-    #[test]
-    fn the_first_ring_of_a_web_is_even_around_the_root() {
-        let mut spydr = Spydr::default();
-        let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
-        let root = spydr.submit(&Draft { title: "t".into(), ..Default::default() }, place);
-        let below = spydr.grow(root, &["a", "b", "c", "d"]);
-        let places = layout(spydr.tasks(), root, &HashSet::new(), Mode::Web, 1.6);
-        assert_eq!(places[&root], Pos2::ZERO);
-        let sum = below.iter().fold(Vec2::ZERO, |sum, id| sum + places[id].to_vec2());
-        assert!(sum.length() < 0.1, "{places:?}");
     }
 
     #[test]
     fn everything_fits_and_zoom_keeps_the_point_under_the_pointer() {
         let free = Rect::from_min_size(pos2(40.0, 60.0), vec2(700.0, 500.0));
         let places = [Pos2::ZERO, pos2(2000.0, 300.0)];
-        let mut camera = Camera::fitting(free, bounds_of(places.iter()));
+        let mut camera = Camera::fitting(free, comb::bounds_of(places.into_iter(), CELL));
         for at in places {
-            assert!(free.expand(0.1).contains_rect(camera.node(free, at)));
+            assert!(free.expand(0.1).contains_rect(camera.node(free, at, CELL)));
         }
         let pointer = pos2(200.0, 150.0);
-        let under = camera.target + (pointer - free.center()) / camera.zoom;
+        let under = camera.place(free, pointer);
         camera.zoom_at(free, pointer, 1.7);
         assert!((camera.see(free, under) - pointer).length() < 0.1);
     }
 
     #[test]
-    fn a_bee_stays_on_the_edge_and_starts_where_it_came_in() {
-        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 80.0));
-        for i in 0..60 {
-            let (at, _) = around(rect, i as f32 * 23.0 - 500.0);
-            assert!(rect.expand(0.1).contains(at) && !rect.shrink(0.1).contains(at), "{at:?}");
-            assert!((around(rect, where_on(rect, at)).0 - at).length() < 0.1, "{at:?}");
+    fn the_corners_around_a_cell_belong_to_its_neighbours() {
+        let homes = [(1, Hex::default()), (2, Hex { q: 1, r: 0 }), (3, Hex { q: 0, r: 1 })];
+        for zoom in [0.2, 1.0, 1.7] {
+            let mut nodes = Nodes::new(&BTreeMap::from(homes));
+            for (id, hex) in homes {
+                let at = (hex.middle().to_vec2() * zoom).to_pos2();
+                nodes.push(id, hex.middle(), Rect::from_center_size(at, CELL * zoom));
+            }
+            for (id, hex) in homes {
+                let middle = hex.middle().to_vec2() * zoom;
+                assert_eq!(task_at(&nodes, Mode::Web, zoom, middle.to_pos2()), Some(id));
+                for way in Hex::AROUND {
+                    let near = middle + way.middle().to_vec2() * zoom * 0.45;
+                    assert_eq!(task_at(&nodes, Mode::Web, zoom, near.to_pos2()), Some(id));
+                }
+            }
+            // In the box of the first cell, and in the cell below it.
+            let corner = pos2(CELL.x * 0.5 - 4.0, CELL.y * 0.5 - 6.0);
+            let first = Rect::from_center_size(Pos2::ZERO, CELL);
+            assert!(first.contains(corner));
+            assert_eq!(task_at(&nodes, Mode::Web, zoom, (corner.to_vec2() * zoom).to_pos2()), Some(3));
         }
     }
 
     #[test]
-    fn hive_mode_and_state_deserialize_cleanly_and_bees_paint_in_dark_and_light() {
+    fn a_bee_works_on_the_roof_and_a_faster_one_moves_more_often() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (spydr, root, first) = run();
+        state.spydr = spydr;
+        let p = state.palette;
+        let look = Look::new(p);
+        let mut view = std::mem::take(&mut state.spydr.view);
+        let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view };
+        let cards = page.cards(root, state.spydr.tasks(), None, None);
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut nodes = Nodes::new(&cards);
+        for &id in cards.keys() {
+            nodes.push(id, Pos2::ZERO, Rect::from_center_size(Pos2::ZERO, CELL));
+        }
+        for mode in [Mode::Web, Mode::Tree] {
+            let scene = Scene {
+                tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode,
+                look: &look, texture: None, view: area, free: area, replay_time: None,
+            };
+            let hops = |energy: f32| {
+                let bee = Wanted {
+                    who: Who::Agent(Role::Worker, 0), task: first[0], role: Role::Worker, mood: Mood::Busy,
+                    tint: look.done, energy, is_new: false, has_chat: false,
+                };
+                let places: Vec<_> = (0..600).map(|i| goal(&scene, nodes.get(first[0]).unwrap(), &bee, f64::from(i) * 0.1, 1.0)).collect();
+                for place in &places {
+                    assert!(place.ground.is_some() && place.at.y < 0.0);
+                    assert!(place.at.x.abs() <= mode.size().x * 0.5 + bee::LEGS * 2.0, "{:?}", place.at);
+                }
+                places.windows(2).filter(|pair| pair[0].at != pair[1].at).count()
+            };
+            assert!(hops(0.0) >= 8);
+            assert!(hops(1.0) > hops(0.0) * 3 / 2);
+        }
+    }
+
+    #[test]
+    fn hive_mode_and_state_deserialize_cleanly() {
         assert_eq!(serde_json::from_str::<Mode>("\"hive\"").unwrap(), Mode::Web);
         assert_eq!(serde_json::from_str::<Mode>("\"tree\"").unwrap(), Mode::Tree);
+        assert_eq!(serde_json::from_str::<Mode>("\"text\"").unwrap(), Mode::Text);
         assert!(serde_json::from_str::<Mode>("\"web\"").is_err());
         assert_eq!(
             serde_json::from_str::<crate::config::GraphMode>("\"hive\"").unwrap(),
@@ -1678,32 +1822,5 @@ mod tests {
             crate::state::ActiveView::Spydr
         );
         assert!(serde_json::from_str::<crate::state::ActiveView>("\"Spydr\"").is_err());
-
-        let ctx = egui::Context::default();
-        for theme in [crate::theme::ThemeKind::PaseoDark, crate::theme::ThemeKind::Light] {
-            let look = Look::new(Palette::for_theme_resolved(theme, false));
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                for (idx, role) in Role::ALL.into_iter().enumerate() {
-                    paint_bee(
-                        ui.painter(),
-                        &look,
-                        pos2(80.0 + idx as f32 * 40.0, 80.0),
-                        0.4,
-                        1.4,
-                        0.7,
-                        role,
-                        look.role(role),
-                        idx == 0,
-                    );
-                }
-                let mut canvas = Canvas::new(TextureId::default());
-                let view = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
-                Honeycomb { middle: view.center(), cell: 40.0, rings: 5 }.draw(&mut canvas, &look, view, 0.2);
-                assert!(!canvas.mesh.vertices.is_empty());
-            });
-            out.textures_delta.clear();
-            assert!(!out.shapes.is_empty());
-            ctx.tessellate(out.shapes, out.pixels_per_point);
-        }
     }
 }

@@ -2,7 +2,12 @@
 //! form for a new run, and the settings.
 
 use crate::benchmarks;
+mod bee;
+mod comb;
+mod flight;
+mod ink;
 mod look;
+mod outline;
 mod replay;
 mod role_style;
 mod task_menu;
@@ -37,6 +42,7 @@ use fastframe_fonts::Weight;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use look::{Look, PILL};
+use bee::Mood;
 use web::{Card, Mode, Scene, Spider, Stage, plate};
 
 const PAGE_WIDTH: f32 = 740.0;
@@ -134,6 +140,7 @@ pub struct View {
     timeline_projection: timeline::Projection,
     folded: HashSet<TaskId>,
     stage: Stage,
+    outline: outline::Outline,
     asking: Option<Asking>,
     notes: String,
     draft: Option<Draft>,
@@ -185,6 +192,13 @@ impl View {
         }
     }
 
+    /// Hides the subtasks of a task in the picture, or shows them again.
+    fn fold(&mut self, id: TaskId) {
+        if !self.folded.remove(&id) {
+            self.folded.insert(id);
+        }
+    }
+
     /// Selects a task and brings it into view.
     fn go_to(&mut self, id: TaskId, tasks: &BTreeMap<TaskId, Task>) {
         let mut above = tasks.get(&id).and_then(|task| task.parent);
@@ -194,6 +208,7 @@ impl View {
         }
         self.select(Some(id));
         self.stage.go_to(id);
+        self.outline.reveal = Some(id);
     }
 
     fn open_run(&mut self, run: Option<TaskId>) {
@@ -290,6 +305,7 @@ pub(crate) fn set_view_mode(view: &mut View, mode_name: &str) -> bool {
     let mode = match mode_name.trim().to_ascii_lowercase().as_str() {
         "hive" => Mode::Web,
         "tree" => Mode::Tree,
+        "text" => Mode::Text,
         _ => return false,
     };
     remember(MODE_KEY, mode);
@@ -383,6 +399,8 @@ enum Action {
     Inspect(TaskId, Option<Asking>),
     Stop(TaskId),
     Open(String),
+    /// Hides or shows the subtasks of a task in the picture.
+    Fold(TaskId),
     Start(Box<Settings>),
     Set(Box<Settings>),
     Pause(TaskId, bool),
@@ -464,6 +482,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         Some(Action::Stop(id)) => {
             spydr.stop(id);
         }
+        Some(Action::Fold(id)) => view.fold(id),
         Some(Action::RetrySave) => spydr.retry_save(),
         Some(Action::Set(settings)) => spydr.set_settings(*settings),
         Some(Action::Pause(id, paused)) => spydr.set_paused(id, paused),
@@ -704,8 +723,6 @@ impl Page<'_> {
             Pos2::new(right - 30.0, view.bottom() - low),
         );
         let free = Rect::from_min_size(free.min, free.size().max(Vec2::splat(40.0)));
-        // In steps, so that the web is not woven anew for every point of a resize.
-        let stretch = ((free.aspect_ratio() * 1.15 * 5.0).round() / 5.0).clamp(1.0, 2.2);
         let mode = recall::<Mode>(MODE_KEY).unwrap_or_default();
         let mut stage = std::mem::take(&mut self.view.stage);
         let look = self.look;
@@ -715,21 +732,29 @@ impl Page<'_> {
             cards: &cards,
             selected: self.view.selected,
             mode,
-            stretch,
             look: &look,
             texture: self.texture,
             view: if replay.is_some() { view.with_min_y(header_bottom) } else { view },
             free,
             replay_time: self.view.replay.as_ref().map(replay::Playback::animation_time),
         };
-        let (clicked, mut action) = stage.show(ui, &scene, &self.view.folded, self.state);
+        let (clicked, mut action) = if mode == Mode::Text {
+            let area = Rect::from_min_max(Pos2::new(view.left() + MARGIN + 4.0, free.top() - 10.0), Pos2::new(right - MARGIN, free.bottom() + 8.0));
+            self.view.outline.show(ui, &scene, &self.view.folded, self.state, area)
+        } else {
+            stage.show(ui, &scene, &self.view.folded, self.state)
+        };
         if let Some(clicked) = clicked {
             match clicked.task {
-                Some(id) if clicked.is_double && !tasks[&id].children.is_empty() => self.fold(id),
+                Some(id) if clicked.is_double && !tasks[&id].children.is_empty() => self.view.fold(id),
+                Some(id) if clicked.is_double && replay.is_none() => {
+                    self.view.select(Some(id));
+                    action = task_menu::open_chat(self.state, id, task_menu::ChatTarget::Task).or(action);
+                }
                 task => self.view.select(task),
             }
         }
-        if !is_narrow && free.height() > 2.0 * MAP.y {
+        if mode != Mode::Text && !is_narrow && free.height() > 2.0 * MAP.y {
             let corner = Pos2::new(right - MARGIN, view.bottom() - MARGIN);
             stage.show_map(ui, &scene, Rect::from_min_max(corner - MAP, corner));
         }
@@ -746,7 +771,7 @@ impl Page<'_> {
                 action = self.show_banner(ui, free, &banner).or(action);
             }
         }
-        self.steer(ui, run, tasks, replay.is_none());
+        action = self.steer(ui, run, tasks, mode, replay.is_none()).or(action);
         if !has_panel {
             return action;
         }
@@ -861,14 +886,18 @@ impl Page<'_> {
             let spider = |call: &Call| {
                 let (role, seat) = call.seat();
                 let is_new = call.since().is_some_and(|since| self.state.frame_now_secs - since < 3);
-                Spider { role, seat, asks: self.asks(call), is_new }
+                let chat = call.agent_id();
+                // Words and tool calls of the last seconds make a bee hurry.
+                let quiet = self.state.agent_quiet_secs(chat, self.state.frame_now_secs);
+                let energy = quiet.map_or(0.35, |secs| 1.0 - (secs as f32 / 40.0).min(0.85));
+                Spider { role, seat, asks: self.asks(call), is_new, energy, has_chat: self.state.agents.contains_key(chat) }
             };
             let is_closed = |id: &&TaskId| tasks[id].status == Status::Closed;
             let share = || task.children.iter().filter(is_closed).count() as f32 / task.children.len() as f32;
             let mut queued_role = None;
             let spiders: Vec<_> = if let Some(frame) = replay {
                 frame.agents.get(&id).into_iter().flatten().map(|agent| Spider {
-                    role: agent.role, seat: agent.seat, asks: false, is_new: false,
+                    role: agent.role, seat: agent.seat, asks: false, is_new: false, energy: 0.6, has_chat: false,
                 }).collect()
             } else {
                 spydr.calls(id).filter_map(|call| {
@@ -879,6 +908,14 @@ impl Page<'_> {
                         Some(spider(call))
                     }
                 }).collect()
+            };
+            let is_paused = replay.is_none() && spydr.is_held(id);
+            let resident = match task.status {
+                Status::AwaitingApproval => Some(Mood::Asks),
+                Status::Failed => Some(Mood::Alarmed),
+                Status::Closed => (id == run).then_some(Mood::Cheers),
+                _ if is_paused && (id == run || task.paused) => Some(Mood::Rests),
+                _ => (id == run || queued_role.is_some()).then_some(Mood::Idle),
             };
             Card {
                 role: role_style::task_role(task, spiders.first().map(|spider| spider.role).or(queued_role)),
@@ -893,7 +930,15 @@ impl Page<'_> {
                     secs.map(format_duration_secs).unwrap_or_default()
                 }),
                 status: task.status,
-                done: (!task.children.is_empty()).then(share),
+                level: if task.children.is_empty() { self.level(task, spiders.first(), id, replay.is_some()) } else {
+                    match task.status {
+                        Status::Closed => 1.0,
+                        Status::AwaitingApproval => 0.94,
+                        Status::Failed => 0.0,
+                        // The last of it is the work of putting the results together.
+                        _ => 0.06 + 0.84 * share(),
+                    }
+                },
                 hidden: if !self.view.folded.contains(&id) {
                     0
                 } else if replay.is_some() {
@@ -907,11 +952,38 @@ impl Page<'_> {
                 } else {
                     task.descendants
                 },
-                is_paused: replay.is_none() && spydr.is_held(id),
+                is_paused,
                 spiders,
+                resident,
             }
         };
         order.into_iter().map(|id| (id, card(id))).collect()
+    }
+
+    /// How far a task without subtasks is, from 0 to 1: its stage, and for a worker also how much of its
+    /// context window is in use.
+    fn level(&self, task: &Task, spider: Option<&Spider>, id: TaskId, is_replay: bool) -> f32 {
+        match task.status {
+            Status::Closed => return 1.0,
+            Status::AwaitingApproval => return 0.94,
+            Status::Failed => return 0.0,
+            Status::Reviewing => return 0.82,
+            _ => {}
+        }
+        match spider.map(|spider| spider.role) {
+            None => 0.10,
+            Some(Role::Worker) => {
+                let used = |call: &Call| {
+                    let usage = self.state.agents.get(call.agent_id())?.snapshot.last_usage.as_ref()?;
+                    let most = usage.context_window_max_tokens.filter(|most| *most > 0)?;
+                    Some((usage.context_window_used_tokens? as f32 / most as f32).min(1.0))
+                };
+                let used = if is_replay { None } else { self.spydr().calls(id).filter_map(used).reduce(f32::max) };
+                0.25 + 0.45 * used.unwrap_or(0.35)
+            }
+            Some(Role::Decomposer) => 0.16,
+            Some(_) => 0.82,
+        }
     }
 
     /// Elapsed or total agent time on a task.
@@ -1102,24 +1174,27 @@ impl Page<'_> {
         let builder = UiBuilder::new().max_rect(rect.shrink(6.0)).layout(Layout::left_to_right(Align::Center));
         let used = ui.scope_builder(builder, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if let Some(mode) = segmented_control(ui, &p, &[(Mode::Web, "Hive"), (Mode::Tree, "Tree")], mode) {
+            if let Some(mode) = segmented_control(ui, &p, &[(Mode::Web, "Hive"), (Mode::Tree, "Tree"), (Mode::Text, "Text")], mode) {
                 remember(MODE_KEY, mode);
                 self.view.stage.reset();
             }
-            ui.add_space(4.0);
-            if IconButton::new(Icon::Minus, "Zoom out").shortcut("-").small_icon().show(ui, &p).clicked() {
-                self.view.stage.zoom_by(free, 0.8);
-            }
-            if IconButton::new(Icon::Plus, "Zoom in").shortcut("+").small_icon().show(ui, &p).clicked() {
-                self.view.stage.zoom_by(free, 1.25);
-            }
-            if IconButton::new(Icon::Maximize2, "Show all of it").shortcut("F").small_icon().show(ui, &p).clicked() {
-                (self.view.stage.camera, self.view.stage.follows) = (None, false);
-            }
-            let follows = self.view.stage.follows;
-            let follow = IconButton::new(Icon::Route, "Follow the agents").shortcut("A").active(follows);
-            if follow.small_icon().show(ui, &p).clicked() {
-                self.view.stage.follows = !follows;
+            // Text has one size and stays where it is scrolled to.
+            if mode != Mode::Text {
+                ui.add_space(4.0);
+                if IconButton::new(Icon::Minus, "Zoom out").shortcut("-").small_icon().show(ui, &p).clicked() {
+                    self.view.stage.zoom_by(free, 0.8);
+                }
+                if IconButton::new(Icon::Plus, "Zoom in").shortcut("+").small_icon().show(ui, &p).clicked() {
+                    self.view.stage.zoom_by(free, 1.25);
+                }
+                if IconButton::new(Icon::Maximize2, "Show all of it").shortcut("F").small_icon().show(ui, &p).clicked() {
+                    (self.view.stage.camera, self.view.stage.follows) = (None, false);
+                }
+                let follows = self.view.stage.follows;
+                let follow = IconButton::new(Icon::Route, "Follow the agents").shortcut("A").active(follows);
+                if follow.small_icon().show(ui, &p).clicked() {
+                    self.view.stage.follows = !follows;
+                }
             }
             if live && view.width() >= 440.0 {
                 ui.add_space(4.0);
@@ -1138,19 +1213,22 @@ impl Page<'_> {
         })
     }
 
-    /// Keys for the web: arrows go from task to task.
-    fn steer(&mut self, ui: &Ui, run: TaskId, tasks: &BTreeMap<TaskId, Task>, live: bool) {
+    /// Keys for the hive: arrows go from task to task, and Enter opens the chat of the one selected.
+    fn steer(&mut self, ui: &Ui, run: TaskId, tasks: &BTreeMap<TaskId, Task>, mode: Mode, live: bool) -> Option<Action> {
         if !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
-            return;
+            return None;
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if live && pressed(Key::N) {
             self.view.open_new_screen();
-            return;
+            return None;
         }
-        if pressed(Key::Enter) && self.view.selected.is_none() {
-            self.view.go_to(run, tasks);
-            return;
+        if pressed(Key::Enter) {
+            let Some(id) = self.view.selected else {
+                self.view.go_to(run, tasks);
+                return None;
+            };
+            return if live { task_menu::open_chat(self.state, id, task_menu::ChatTarget::Task) } else { None };
         }
         if pressed(Key::F) {
             (self.view.stage.camera, self.view.stage.follows) = (None, false);
@@ -1182,6 +1260,10 @@ impl Page<'_> {
             if !(is_line || pressed(key)) {
                 continue;
             }
+            if mode == Mode::Text && let Some(id) = selected {
+                self.step(id, key, run, tasks);
+                continue;
+            }
             let next = match (selected, key) {
                 (None, _) => Some(run),
                 (Some(id), Key::ArrowUp) => tasks[&id].parent,
@@ -1193,11 +1275,28 @@ impl Page<'_> {
                 self.view.go_to(next, tasks);
             }
         }
+        None
     }
 
-    fn fold(&mut self, id: TaskId) {
-        if !self.view.folded.remove(&id) {
-            self.view.folded.insert(id);
+    /// Arrows in the outline: up and down go from line to line, left folds or goes to the parent, right
+    /// unfolds or goes to the first subtask.
+    fn step(&mut self, id: TaskId, key: Key, run: TaskId, tasks: &BTreeMap<TaskId, Task>) {
+        let task = &tasks[&id];
+        let is_folded = self.view.folded.contains(&id);
+        if !task.children.is_empty() && (key == Key::ArrowLeft && !is_folded || key == Key::ArrowRight && is_folded) {
+            self.view.fold(id);
+            return;
+        }
+        let order = outline::order(tasks, run, &self.view.folded);
+        let at = order.iter().position(|other| *other == id);
+        let next = match key {
+            Key::ArrowUp => at.and_then(|at| order.get(at.checked_sub(1)?)).copied(),
+            Key::ArrowDown => at.and_then(|at| order.get(at + 1)).copied(),
+            Key::ArrowLeft => task.parent,
+            _ => task.children.first().copied(),
+        };
+        if let Some(next) = next {
+            self.view.go_to(next, tasks);
         }
     }
 
@@ -1338,7 +1437,7 @@ impl Page<'_> {
         } else {
             resp
         };
-        let action = if live { task_menu::show(ui, &resp, self.state, event.task, task_menu::ChatTarget::Task) } else { None };
+        let action = if live { task_menu::show(ui, &resp, self.state, event.task, task_menu::ChatTarget::Task, None) } else { None };
         (resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked(), action)
     }
 
@@ -1405,7 +1504,7 @@ impl Page<'_> {
         let title_bounds = Rect::from_min_size(rect.min, title.size());
         let mut title_ui = ui.new_child(UiBuilder::new().max_rect(title_bounds));
         let title = title_ui.add(egui::Label::new(title).selectable(true));
-        let mut action = task_menu::show(ui, &header.union(title), state, id, task_menu::ChatTarget::Task);
+        let mut action = task_menu::show(ui, &header.union(title), state, id, task_menu::ChatTarget::Task, None);
         let corner = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
         let close = IconButton::new(Icon::X, "Close").small();
         if close.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked() {
@@ -1584,7 +1683,7 @@ impl Page<'_> {
                 let is_folded = self.view.folded.contains(&id);
                 let (icon, label) = if is_folded { (Icon::ChevronDown, "Unfold") } else { (Icon::ChevronUp, "Fold") };
                 if button(ui, ButtonKind::Secondary, icon, label) {
-                    self.fold(id);
+                    self.view.fold(id);
                 }
             }
             if button(ui, ButtonKind::Danger, Icon::Trash, "Delete") {
@@ -2473,6 +2572,7 @@ mod tests {
     use crate::ask::Ask;
     use crate::client::{DaemonClientHandle, UiCommand};
     use egui::{Event, PointerButton, Shape, pos2, vec2};
+    use std::collections::HashMap;
 
     type Texts = Vec<(String, Rect)>;
 
@@ -2481,6 +2581,15 @@ mod tests {
         state: AppState,
         time: f64,
         size: Vec2,
+        /// What a renderer has to load before it can draw a frame.
+        textures: egui::TexturesDelta,
+    }
+
+    impl Drop for App {
+        /// Textures that nothing draws with have to be given up by name.
+        fn drop(&mut self) {
+            self.textures.clear();
+        }
     }
 
     impl App {
@@ -2498,7 +2607,7 @@ mod tests {
             state.active_view = ActiveView::Spydr;
             // Beside the sidebar there is no room in a narrow window.
             state.show_left_sidebar = size.x > 600.0;
-            let mut app = Self { ctx, state, time: 0.0, size };
+            let mut app = Self { ctx, state, time: 0.0, size, textures: Default::default() };
             app.frame(Vec::new());
             app
         }
@@ -2514,6 +2623,62 @@ mod tests {
             (app, root)
         }
 
+        /// An agent of this name with its chat, in this status.
+        fn agent(&mut self, id: &str, status: &str) -> &mut crate::state::AgentEntry {
+            let snapshot = crate::protocol::AgentSnapshot {
+                id: id.into(), workspace_id: Some("ws".into()), status: status.into(), ..Default::default()
+            };
+            let entry = crate::state::AgentEntry::from_snapshot(snapshot, None);
+            self.state.agents.insert(id.into(), entry);
+            self.state.agents.get_mut(id).unwrap()
+        }
+
+        /// A run with a task in every state, and its tasks by title.
+        fn with_busy_run(size: Vec2) -> (Self, HashMap<&'static str, TaskId>) {
+            let mut app = Self::new(size);
+            let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
+            let draft = Draft { title: "Ship offline mode".into(), ..Draft::default() };
+            let root = app.state.spydr.submit(&draft, place);
+            let mut ids = HashMap::from([("Ship offline mode", root)]);
+            let rows: [(&str, &[&'static str]); 4] = [
+                ("Ship offline mode", &["Map the sync protocol", "Local write queue", "Resolve conflicts", "Settings and status UI", "Release notes"]),
+                ("Local write queue", &["Journal format", "Replay after restart", "Back-pressure", "Queue metrics"]),
+                ("Resolve conflicts", &["Three-way merge", "Conflict dialog", "Property tests"]),
+                ("Settings and status UI", &["Offline banner", "Storage limits"]),
+            ];
+            for (parent, titles) in rows {
+                let children = app.state.spydr.grow(ids[parent], titles);
+                ids.extend(titles.iter().copied().zip(children));
+            }
+            let now = jiff::Timestamp::now().as_second();
+            for (title, role, agent) in [
+                ("Replay after restart", Role::Worker, "replay"),
+                ("Back-pressure", Role::Worker, "pressure"),
+                ("Three-way merge", Role::Worker, "merge"),
+                ("Conflict dialog", Role::Reviewer, "dialog"),
+                ("Offline banner", Role::Decomposer, "banner"),
+            ] {
+                app.state.spydr.staff(ids[title], role, 0, agent, Some(now - 95));
+                let entry = app.agent(agent, "running");
+                entry.updated_secs = Some(now);
+                entry.snapshot.last_usage = Some(crate::protocol::AgentUsage {
+                    context_window_used_tokens: Some(120_000), context_window_max_tokens: Some(200_000), ..Default::default()
+                });
+            }
+            let request = crate::protocol::AgentPermissionRequest { id: "ask".into(), ..Default::default() };
+            app.state.agents.get_mut("pressure").unwrap().snapshot.pending_permissions = Some(vec![request]);
+            app.state.spydr.staff(ids["Queue metrics"], Role::Worker, 0, "metrics", None);
+            for title in ["Map the sync protocol", "Journal format"] {
+                app.state.spydr.offer(ids[title], "done");
+                app.state.spydr.approve(ids[title]);
+            }
+            app.state.spydr.offer(ids["Storage limits"], "done");
+            app.state.spydr.fail_test_task(ids["Property tests"]);
+            app.state.spydr.set_paused(ids["Release notes"], true);
+            app.state.spydr.view.open_run_view(Some(root));
+            (app, ids)
+        }
+
         fn render(&mut self, events: Vec<Event>) -> egui::FullOutput {
             self.time += 0.1;
             let input = egui::RawInput {
@@ -2524,7 +2689,7 @@ mod tests {
             };
             let state = &mut self.state;
             let mut out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
-            out.textures_delta.clear();
+            self.textures.append(std::mem::take(&mut out.textures_delta));
             out
         }
 
@@ -2612,6 +2777,65 @@ mod tests {
 
     fn find(texts: &Texts, text: &str) -> Option<Rect> {
         texts.iter().rev().find(|(shown, _)| shown == text).map(|(_, rect)| *rect)
+    }
+
+    /// Pictures of the hive to look at, in the folder `HEXU_UI_SHOTS`.
+    #[test]
+    #[ignore = "saves pictures"]
+    fn save_pictures_of_the_hive() {
+        use crate::theme::ThemeKind;
+        let folder = std::env::var_os("HEXU_UI_SHOTS").expect("HEXU_UI_SHOTS names a folder");
+        let only = std::env::var("HEXU_UI_SCENES").unwrap_or_default();
+        let Some(render) = crate::ui::shader::offscreen::render_state() else { return };
+        let scale = 1.5;
+        for theme in [ThemeKind::PaseoDark, ThemeKind::Light, ThemeKind::VistaAero, ThemeKind::LiquidGlass] {
+            for scene in ["hive", "tree", "text", "phone", "far", "near", "form", "large", "done"] {
+                let name = format!("{scene}-{theme:?}");
+                if !only.is_empty() && !only.split(',').any(|part| name.starts_with(part)) {
+                    continue;
+                }
+                let size = if scene == "phone" { vec2(430.0, 820.0) } else { vec2(1280.0, 820.0) };
+                let (mut app, ids) = App::with_busy_run(size);
+                app.ctx.set_pixels_per_point(scale);
+                app.state.show_left_sidebar = false;
+                (app.state.theme, app.state.config.theme) = (theme, theme);
+                app.state.sync_theme(&app.ctx);
+                let view = &mut app.state.spydr.view;
+                set_view_mode(view, match scene { "tree" => "tree", "text" | "phone" => "text", _ => "hive" });
+                set_activity_open(view, false);
+                let at = Pos2::ZERO;
+                match scene {
+                    "far" => view.stage.camera = Some(web::Camera { target: at, zoom: 0.33 }),
+                    "near" => view.stage.camera = Some(web::Camera { target: pos2(90.0, -60.0), zoom: 1.55 }),
+                    "form" => {
+                        view.open_new_screen();
+                        view.set_draft(Draft { title: "Ship offline mode".into(), ..Draft::default() });
+                    }
+                    "large" => app.state.spydr.populate_bench("url"),
+                    "done" => {
+                        for title in ["Replay after restart", "Conflict dialog", "Offline banner"] {
+                            app.state.spydr.offer(ids[title], "done");
+                        }
+                    }
+                    _ => {}
+                }
+                for i in 0..70 {
+                    if scene == "done" && i == 58 {
+                        for title in ["Replay after restart", "Conflict dialog", "Offline banner"] {
+                            app.state.spydr.approve(ids[title]);
+                        }
+                    }
+                    let events = if i == 50 && scene == "hive" { vec![Event::PointerMoved(pos2(500.0, 560.0))] } else { Vec::new() };
+                    app.render(events);
+                }
+                let mut out = app.render(Vec::new());
+                out.textures_delta = std::mem::take(&mut app.textures);
+                let size = app.size * scale;
+                let pixels = crate::ui::shader::offscreen::pixels(&app.ctx, &render, out, size, eframe::wgpu::Color::BLACK);
+                let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+                image::save_buffer(path, &pixels, size.x as u32, size.y as u32, image::ColorType::Rgba8).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -3313,6 +3537,205 @@ mod tests {
         assert_eq!(app.state.spydr.tasks().len(), 1);
         assert!(find(&texts, "1 waiting").is_some(), "{texts:?}");
         assert_eq!(app.state.spydr.settings().model.provider, "codex");
+    }
+
+    /// What the button with this label covers, if it is there.
+    fn button(app: &mut App, label: &str) -> Option<Rect> {
+        app.ctx.enable_accesskit();
+        let tree = app.render(Vec::new()).platform_output.accesskit_update.take().unwrap();
+        let (_, node) = tree.nodes.iter().find(|(_, node)| node.label() == Some(label))?;
+        let rect = node.bounds()?;
+        Some(Rect::from_min_max(pos2(rect.x0 as f32, rect.y0 as f32), pos2(rect.x1 as f32, rect.y1 as f32)))
+    }
+
+    #[test]
+    fn a_double_click_opens_the_chat_of_a_task_and_folds_one_with_subtasks() {
+        for mode in ["hive", "tree", "text"] {
+            let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
+            app.state.config.animate_interface = false;
+            set_view_mode(&mut app.state.spydr.view, mode);
+            let twice = |app: &mut App, title: &str| {
+                let at = find(&app.settle(), title).unwrap_or_else(|| panic!("{mode}: {title}")).center();
+                app.pointer_click(at, PointerButton::Primary);
+                app.pointer_click(at, PointerButton::Primary);
+                app.settle()
+            };
+            let texts = twice(&mut app, "Resolve conflicts");
+            assert!(app.state.spydr.view.folded.contains(&ids["Resolve conflicts"]), "{mode}");
+            assert!(find(&texts, "Three-way merge").is_none());
+            let texts = twice(&mut app, "Resolve conflicts");
+            assert!(find(&texts, "Three-way merge").is_some(), "{mode}");
+
+            // Nobody has worked on this one yet, so there is no chat.
+            twice(&mut app, "Release notes");
+            assert_eq!(app.state.active_view, ActiveView::Spydr);
+            twice(&mut app, "Three-way merge");
+            assert_eq!(app.state.selected_agent_id.as_deref(), Some("merge"), "{mode}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_bee_opens_the_chat_of_its_agent() {
+        let (mut app, _) = App::with_busy_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        app.settle();
+        assert!(button(&mut app, "Open the chat of the Worker on Queue metrics").is_none());
+        let bee = button(&mut app, "Open the chat of the Worker on Back-pressure").expect("the bee that asks");
+        assert!(bee.width() > 14.0 && bee.height() > 12.0, "{bee:?}");
+        app.click_at(bee.center());
+        assert_eq!(app.state.selected_agent_id.as_deref(), Some("pressure"));
+    }
+
+    #[test]
+    fn the_text_view_has_a_line_for_every_task_with_what_its_agent_does() {
+        for size in [vec2(1280.0, 820.0), vec2(430.0, 1100.0)] {
+            let (mut app, ids) = App::with_busy_run(size);
+            app.state.config.animate_interface = false;
+            set_view_mode(&mut app.state.spydr.view, "text");
+            set_activity_open(&mut app.state.spydr.view, false);
+            app.state.agents.get_mut("pressure").unwrap().snapshot.pending_permissions.as_mut().unwrap()[0].title = Some("Run the load test".into());
+            let texts = app.settle();
+            let mut last = 0.0;
+            for title in ["Map the sync protocol", "Local write queue", "Journal format", "Back-pressure", "Resolve conflicts", "Property tests", "Release notes"] {
+                let top = texts.iter().find(|(text, _)| text == title).unwrap_or_else(|| panic!("{title}: {texts:?}")).1.top();
+                assert!(top > last, "{title}");
+                last = top;
+            }
+            for text in ["An agent asks you", "Run the load test", "Attempt failed", "Thinking"] {
+                assert!(find(&texts, text).is_some(), "{text}: {texts:?}");
+            }
+            // The lines fold where they stand.
+            let fold = button(&mut app, "Hide the subtasks of Local write queue").unwrap();
+            let texts = app.click_at(fold.center());
+            assert!(find(&texts, "Journal format").is_none() && find(&texts, "+4").is_some());
+            assert_eq!(app.state.spydr.view.selected, None);
+            app.click("Conflict dialog");
+            assert_eq!(app.state.spydr.view.selected, Some(ids["Conflict dialog"]));
+        }
+    }
+
+    #[test]
+    fn arrows_go_through_the_text_view_line_by_line() {
+        let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        set_view_mode(&mut app.state.spydr.view, "text");
+        app.settle();
+        let mut go = |key: Key| {
+            app.press(key);
+            app.state.spydr.view.selected
+        };
+        assert_eq!(go(Key::ArrowDown), Some(ids["Ship offline mode"]));
+        assert_eq!(go(Key::ArrowDown), Some(ids["Map the sync protocol"]));
+        assert_eq!(go(Key::ArrowDown), Some(ids["Local write queue"]));
+        assert_eq!(go(Key::ArrowDown), Some(ids["Journal format"]));
+        assert_eq!(go(Key::ArrowUp), Some(ids["Local write queue"]));
+        // The first press folds it, and the next goes to its parent.
+        assert_eq!(go(Key::ArrowLeft), Some(ids["Local write queue"]));
+        assert_eq!(go(Key::ArrowDown), Some(ids["Resolve conflicts"]));
+        assert_eq!(go(Key::ArrowUp), Some(ids["Local write queue"]));
+        assert_eq!(go(Key::ArrowLeft), Some(ids["Ship offline mode"]));
+        app.state.spydr.view.select(Some(ids["Three-way merge"]));
+        app.press(Key::Enter);
+        assert_eq!(app.state.selected_agent_id.as_deref(), Some("merge"));
+    }
+
+    #[test]
+    fn enter_opens_the_chat_of_the_selected_task() {
+        let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        app.settle();
+        app.press(Key::Enter);
+        assert_eq!(app.state.spydr.view.selected, Some(ids["Ship offline mode"]));
+        app.state.spydr.view.select(Some(ids["Conflict dialog"]));
+        app.press(Key::Enter);
+        assert_eq!(app.state.selected_agent_id.as_deref(), Some("dialog"));
+    }
+
+    #[test]
+    fn the_menu_of_a_task_hides_and_shows_its_subtasks() {
+        let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        let parent = ids["Local write queue"];
+        for (item, is_folded) in [("Hide subtasks", true), ("Show subtasks", false)] {
+            let at = find(&app.settle(), "Local write queue").unwrap().center();
+            let menu = app.click_with(at, PointerButton::Secondary);
+            app.click_at(find(&menu, item).unwrap_or_else(|| panic!("{item}")).center());
+            assert_eq!(app.state.spydr.view.folded.contains(&parent), is_folded);
+        }
+        let leaf = find(&app.settle(), "Release notes").unwrap().center();
+        let menu = app.click_with(leaf, PointerButton::Secondary);
+        assert!(find(&menu, "Copy task ID").is_some() && find(&menu, "Hide subtasks").is_none());
+    }
+
+    #[test]
+    fn a_cell_says_less_from_further_away() {
+        let (mut app, _) = App::with_busy_run(vec2(1280.0, 820.0));
+        app.state.config.animate_interface = false;
+        for (zoom, has_title, has_state) in [(1.0, true, true), (0.6, true, false), (0.3, false, false)] {
+            app.state.spydr.view.stage.camera = Some(web::Camera { target: Pos2::ZERO, zoom });
+            let texts = app.settle();
+            assert_eq!(find(&texts, "Ship offline mode").is_some_and(|rect| rect.width() > 20.0 && rect.top() > 150.0), has_title, "{zoom}");
+            assert_eq!(find(&texts, "An agent asks you").is_some() || find(&texts, "1 of 4 subtasks done").is_some(), has_state, "{zoom}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_let_go_glides_on_and_then_stands_still() {
+        let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
+        app.settle();
+        let from = pos2(330.0, 700.0);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        app.frame(vec![Event::PointerMoved(from)]);
+        app.frame(vec![press(from, true)]);
+        for i in 1..=6 {
+            app.frame(vec![Event::PointerMoved(from + vec2(40.0 * i as f32, 0.0))]);
+        }
+        app.frame(vec![press(from + vec2(240.0, 0.0), false)]);
+        let target = |app: &App| app.state.spydr.view.stage.camera.unwrap().target;
+        let released = target(&app);
+        app.settle();
+        let rest = target(&app);
+        assert!(rest.x < released.x - 15.0, "{released:?} {rest:?}");
+        app.settle();
+        assert_eq!(target(&app), rest);
+    }
+
+    #[test]
+    fn honey_rises_with_the_work_that_is_done() {
+        let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
+        let level = |app: &mut App, title: &str| {
+            let root = ids["Ship offline mode"];
+            let mut view = std::mem::take(&mut app.state.spydr.view);
+            let p = app.state.palette;
+            let page = Page { state: &app.state, p, look: Look::new(p), texture: None, view: &mut view };
+            let level = page.cards(root, app.state.spydr.tasks(), None, None)[&ids[title]].level;
+            app.state.spydr.view = view;
+            assert!((0.0..=1.0).contains(&level));
+            level
+        };
+        assert_eq!((level(&mut app, "Journal format"), level(&mut app, "Property tests")), (1.0, 0.0));
+        let before = level(&mut app, "Three-way merge");
+        app.state.agents.get_mut("merge").unwrap().snapshot.last_usage.as_mut().unwrap().context_window_used_tokens = Some(190_000);
+        assert!(level(&mut app, "Three-way merge") > before + 0.1);
+        assert!(level(&mut app, "Conflict dialog") > before);
+        let parent = level(&mut app, "Settings and status UI");
+        app.state.spydr.approve(ids["Storage limits"]);
+        assert!(level(&mut app, "Settings and status UI") > parent + 0.3);
+    }
+
+    #[test]
+    fn a_hive_without_work_asks_for_no_frames() {
+        let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
+        for _ in 0..3 {
+            app.settle();
+        }
+        let wait = |app: &mut App| app.render(Vec::new()).viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(wait(&mut app) > std::time::Duration::from_millis(200));
+        let (mut app, _) = App::with_busy_run(vec2(1280.0, 820.0));
+        for _ in 0..3 {
+            app.settle();
+        }
+        assert!(wait(&mut app) < std::time::Duration::from_millis(50));
     }
 
     #[test]

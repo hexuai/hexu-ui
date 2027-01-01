@@ -245,10 +245,13 @@ pub(super) fn scene(name: &str) -> App {
             state.timelines.insert("ag-1".into(), history(203));
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("ag-1".into()));
         }
-        "Spydr.Loaded" => {
+        "Spydr.Loaded" | "Spydr.Busy" => {
             state.open_view(ActiveView::Spydr);
             assert_eq!(state.active_view, ActiveView::Spydr);
             state.spydr.populate_bench(&state.daemon_url);
+            if name == "Spydr.Busy" {
+                state.spydr.staff_bench(32);
+            }
             state.graph.view.prepare_bench_texture(&app.ctx);
         }
         "Vibe" => state.vibe.active = true,
@@ -342,8 +345,9 @@ pub fn run() {
         "AeroBoard",
         "AeroSpydr",
         "Arena",
-        "Spydr",
+        "Hive",
         "Spydr.Loaded",
+        "Spydr.Busy",
         "Schedules",
         "Vibe",
         "BetterPaseoTasks",
