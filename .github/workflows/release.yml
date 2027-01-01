@@ -130,7 +130,7 @@ jobs:
         if: matrix.host == 'linux-x64'
         run: |
           packages=(
-            binutils jq squashfs-tools zstd mesa-vulkan-drivers xauth xvfb weston
+            binutils jq zstd mesa-vulkan-drivers xauth xvfb weston
             libxi6 libxcursor1 libxrandr2 libxkbcommon0 libxkbcommon-x11-0
             libwayland-client0 libegl1 libgl1 libx11-xcb1 libxcb-render0
             libxcb-shape0 libxcb-xfixes0 libfontconfig1 libdbus-1-3
@@ -139,7 +139,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y "${packages[@]}"
           fi
-          for tool in nm objcopy objdump strip zstd mksquashfs xauth Xvfb xvfb-run weston; do
+          for tool in nm objcopy objdump strip zstd xauth Xvfb xvfb-run weston; do
             if ! command -v "$tool" >/dev/null; then
               echo "::error::Linux release runner is missing $tool"
               exit 1
@@ -233,19 +233,20 @@ jobs:
           path: ${{ runner.temp }}/prior-training
           run-id: ${{ steps.prior.outputs.run-id }}
           github-token: ${{ github.token }}
-      - name: Build and verify Linux binary and AppImage
+      - name: Build and verify Linux binary
         if: matrix.host == 'linux-x64'
         run: |
           if [[ '${{ steps.prior_download.outcome }}' == success ]]; then
             export HEXU_UI_PGO_PREVIOUS="$RUNNER_TEMP/prior-training"
           fi
-          make -j2 dist appimage HEXU_UI_PGO=1
+          make -j2 dist HEXU_UI_PGO=1
+          cp builds/hexu-ui/hexu-ui-licenses.txt dist/hexu-ui-linux-x64-licenses.txt
+          (cd dist && sha256sum hexu-ui-linux-x64-licenses.txt > hexu-ui-linux-x64-licenses.txt.sha256)
           (cd dist && sha256sum -c ./*.sha256)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           newest=$(objdump -T builds/hexu-ui/hexu-ui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
           test "$(dist/hexu-ui-linux-x64 --version)" = "hexu-ui $version"
-          test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage --version)" = "hexu-ui $version"
       - name: Verify the PGO cache contents
         id: pgo_ready
         if: ${{ !cancelled() && matrix.host == 'linux-x64' && steps.pgo_cache.outputs.cache-hit != 'true' }}
@@ -290,70 +291,11 @@ jobs:
           name: hexu-ui-release-required-${{ matrix.host }}
           path: dist/hexu-ui-*
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: matrix.host == 'linux-x64'
-        with:
-          name: hexu-ui-flatpak-input
-          path: |
-            builds/hexu-ui/hexu-ui
-            builds/hexu-ui/hexu-ui-licenses.txt
-          retention-days: 1
-          if-no-files-found: error
-
-  hexu-ui-flatpak:
-    name: Package hexu-ui Flatpak (Linux x64)
-    needs: [hexu-ui]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.22.3'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: hexu-ui-flatpak-input
-          path: builds/hexu-ui
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: flatpak
-        with:
-          path: ~/.local/share/flatpak/repo
-          key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('linux/ai.hexu.app.yml') }}
-          restore-keys: flatpak-runtime-${{ runner.arch }}-
-      - name: Install Flatpak tools and runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder mesa-vulkan-drivers xvfb
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name != 'pull_request' && steps.flatpak.outputs.cache-hit != 'true'
-        with:
-          path: ~/.local/share/flatpak/repo
-          key: ${{ steps.flatpak.outputs.cache-primary-key }}
-      - name: Build and verify Flatpak
-        run: |
-          chmod 755 builds/hexu-ui/hexu-ui
-          make -o release flatpak
-          (cd dist && sha256sum -c ./*.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          flatpak install --user -y --noninteractive dist/hexu-ui-*.flatpak
-          test "$(flatpak run ai.hexu.app --version)" = "hexu-ui $version"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hexu-ui-release-required-linux-x64-flatpak
-          path: dist/hexu-ui-*.flatpak*
-          if-no-files-found: error
 
   hexu-ui-macos:
     name: Cross-build hexu-ui for macOS (${{ matrix.cpu }})
     runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
-    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -400,50 +342,21 @@ jobs:
         shell: bash
         run: |
           bash macos/cross-build.sh hexu-ui "$TARGET"
-          mkdir -p slices
-          cp "$CARGO_TARGET_DIR/$TARGET/release/hexu-ui" "slices/$TARGET"
+          mkdir -p dist
+          asset="hexu-ui-macos-${{ matrix.cpu }}"
+          cp "$CARGO_TARGET_DIR/$TARGET/release/hexu-ui" "dist/$asset"
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: hexu-ui-macos-slice-${{ matrix.cpu }}
-          path: slices/
-          if-no-files-found: error
-
-  package-macos:
-    name: Package universal macOS DMG on Linux
-    needs: [hexu-ui-macos]
-    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: hexu-ui-macos-slice-*
-          merge-multiple: true
-          path: slices
-      - name: Create and verify DMG
-        shell: bash
-        run: |
-          if ! dpkg -s cmake g++ llvm-18 zlib1g-dev libbz2-dev liblzma-dev >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends cmake g++ llvm-18 zlib1g-dev libbz2-dev liblzma-dev
-          fi
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          bash macos/package-cross.sh dist/hexu-ui-macos.dmg slices/aarch64-apple-darwin slices/x86_64-apple-darwin
-          (cd dist && sha256sum hexu-ui-macos.dmg > hexu-ui-macos.dmg.sha256 && sha256sum -c hexu-ui-macos.dmg.sha256)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: hexu-ui-release-optional-macos
-          path: dist/hexu-ui-macos.dmg*
+          name: hexu-ui-release-required-macos-${{ matrix.cpu }}
+          path: dist/hexu-ui-macos-*
           if-no-files-found: error
 
   publish:
     name: Publish hexu-ui GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [hexu-ui, hexu-ui-flatpak]
-    runs-on: ubuntu-24.04
+    needs: [hexu-ui, hexu-ui-macos]
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -459,39 +372,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp hexu-ui-windows-x64.exe hexu-ui.exe
-          sha256sum hexu-ui.exe > hexu-ui.exe.sha256
+          for asset in hexu-ui-linux-x64 hexu-ui-windows-x64.exe hexu-ui-macos-{aarch64,x86_64}; do
+            test -s "$asset.sha256"
+          done
           LC_ALL=C sort -k2 -- *.sha256 > SHA256SUMS
           sha256sum --check SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --generate-notes -- *
-
-  publish-macos:
-    name: Add macOS DMG to hexu-ui release
-    if: ${{ always() && needs.publish.result == 'success' }}
-    needs: [publish, package-macos]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: hexu-ui-release-optional-macos
-          merge-multiple: true
-          path: release
-      - name: Upload verified macOS assets
-        working-directory: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! compgen -G '*macos*.sha256' > /dev/null; then
-            echo '::warning::No macOS assets available.'
-            exit 0
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --latest --generate-notes -- *
           fi
-          sha256sum --check ./*macos*.sha256
-          if gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output SHA256SUMS.existing; then
-            grep -v 'hexu-ui-macos' SHA256SUMS.existing > SHA256SUMS.base || true
-            cat SHA256SUMS.base ./*macos*.sha256 | LC_ALL=C sort -k2 > SHA256SUMS
-          fi
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *macos* SHA256SUMS
