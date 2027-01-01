@@ -1,5 +1,8 @@
 use super::*;
-use SettingsSection::*;
+use SettingsSection::{
+    Agents, Animations, Appearance, BetterPaseo, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
+    LocalDaemon, Manager, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
+};
 use egui::{Id, Key, Modifiers};
 
 #[derive(Clone, Copy)]
@@ -14,29 +17,45 @@ const fn group(section: SettingsSection, heading: &'static str, keywords: &'stat
     Destination { section, heading, level: section.minimum(), keywords }
 }
 
-const fn advanced(mut item: Destination, level: SettingsLevel) -> Destination {
+/// A group or row that its page shows only from `level` on.
+const fn at(level: SettingsLevel, mut item: Destination) -> Destination {
     item.level = level;
     item
 }
 
 use SettingsLevel::{Expert, Standard};
 
+/// Every group of settings, and single rows that people look for by name. `heading` is the title that the page
+/// paints, which is where the result leads.
 const GROUPS: &[Destination] = &[
     group(
         Appearance,
         "Theme",
         "colors colours gallery auto system light dark zinc midnight claude ghostty nikus pure black antigravity afterburner vista aero liquid glass windows xp win2k winxp 2000 mac os 9 macos9 platinum classic-mac os9 plugin themes retro accessibility pair high contrast catppuccin mocha latte tokyo night gruvbox rosé rose pine dawn nextstep openstep e-ink eink paper",
     ),
-    group(Appearance, "Window", "window titlebar title bar frame system custom native"),
-    group(Appearance, "Density", "compact comfortable default spacing rows"),
+    group(Appearance, "Density", "compact comfortable default spacing rows sidebar messages"),
     group(
         Appearance,
         "Terminal style",
         "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord catppuccin mocha latte rose rosé pine dawn",
     ),
-    #[cfg(not(target_arch = "wasm32"))]
-    group(Appearance, "Editor", "spellcheck spelling autocorrect dictionary suggestions corrections composer"),
     group(Appearance, "Calm", "zen mode grayscale grey distractions effects"),
+    at(Standard, group(Appearance, "Window", "window titlebar title bar frame system custom native")),
+    group(
+        Typography,
+        "Text size",
+        "font size specimen typography zoom scale interface ui conversation chat code terminal",
+    ),
+    at(Standard, group(Typography, "Code font", "typography terminal monospace family installed jetbrains mono")),
+    at(
+        Standard,
+        group(
+            Typography,
+            "Reading width",
+            "chat conversation width focus default wide full user bubble percent % your messages",
+        ),
+    ),
+    at(Standard, group(Typography, "Split view", "split pane gap divider spacing resize layout")),
     group(Animations, "Animations & effects", "motion animate animation reduced motion"),
     group(Animations, "Theme transition", "reveal curtain wipe"),
     group(Animations, "Zen transition", "calm mode grayscale docks panels"),
@@ -47,36 +66,20 @@ const GROUPS: &[Destination] = &[
     group(Animations, "Arena visualizations", "agent arena duel battle sounds"),
     group(Animations, "Status motion", "working spinner pulse lightbox"),
     group(Animations, "Agent graph and arena", "agent graph orbit travel arena"),
-    group(Appearance, "Frame rate", "vsync max fps custom limit uncapped display refresh power"),
-    group(
-        Typography,
-        "Text size",
-        "font size specimen typography zoom scale interface ui conversation chat code terminal",
-    ),
-    group(Typography, "Split view", "split pane gap divider spacing resize layout"),
-    advanced(group(Typography, "Code font", "typography terminal monospace family installed jetbrains mono"), Standard),
-    advanced(
-        group(
-            Typography,
-            "Reading width",
-            "chat conversation width focus default wide full user bubble percent % your messages",
-        ),
-        Standard,
-    ),
     group(
         Sidebar,
         "Layout & rows",
-        "preview density spacing compact comfortable default sort by status recent created alphabetical order workspace names title branch trailing indicator row detail timestamp changes provider",
+        "preview sort by status recent created alphabetical order workspace names title branch trailing indicator row detail timestamp changes provider",
+    ),
+    group(
+        Sidebar,
+        "Sections",
+        "order move top level visibility show hide inbox working tasks card tools expand collapse remember default startup pin manager chat shortcut tabs rail",
     ),
     group(
         Sidebar,
         "Tools & categories",
         "customize customise configure category groups show hide visibility pin unpin favorites favourites badges counts reset defaults automation skills shortcuts views insights system accounts safety cleanup plugins",
-    ),
-    group(
-        Sidebar,
-        "Sections & Manager",
-        "order move top level visibility show hide inbox working tasks card tools expand collapse remember default startup pin chat assistant name dictation shortcut tabs rail",
     ),
     group(Sidebar, "Workspace list details", "agents subagents cpu use nest projects grouping nested workspaces"),
     group(
@@ -84,27 +87,34 @@ const GROUPS: &[Destination] = &[
         "Keyboard shortcuts",
         "keybindings shortcuts hotkeys chords remap bindings conflicts reset split maximize",
     ),
+    group(Chat, "New chats", "default agent model provider harness choose start codex claude opencode"),
     group(
         Chat,
         "Composer",
-        "send with shortcut enter ctrl cmd newline while agent running steer queue interrupt behavior",
+        "send with shortcut enter ctrl cmd newline spellcheck spelling autocorrect dictionary suggestions corrections",
+    ),
+    at(
+        Standard,
+        group(Chat, "While an agent is running", "composer send steer queue interrupt turn follow up behavior"),
     ),
     group(Chat, "Links", "open links in browser external built in web default url"),
-    advanced(
+    at(
+        Standard,
         group(
             Chat,
             "Conversation",
             "display mode collapse turns tools tool calls full expand reasoning thinking overview card",
         ),
-        Standard,
     ),
-    group(BetterPaseo, "Better Paseo", "use enable basic timeline tasks"),
+    group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode hide previews privacy sensitive titles messages send test"),
+    at(Standard, group(Notifications, "Events", "alerts permission question agent failed error finished plugins")),
+    group(BetterPaseo, "Timeline & tasks", "better paseo use enable basic"),
     group(
         BetterPaseo,
         "Timeline",
-        "chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
+        "better paseo chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
     ),
-    group(BetterPaseo, "Tasks", "board kanban sidebar card fold empty lanes"),
+    group(BetterPaseo, "Tasks", "better paseo board kanban fold empty lanes"),
     group(
         Voice,
         super::VOICE_INPUT,
@@ -123,7 +133,7 @@ const GROUPS: &[Destination] = &[
     group(
         Voice,
         "Dictation",
-        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode instant interface commands log manager requests slow failed context biasing custom vocabulary",
+        "enable speech to text stt transcription review before sending manager dictation chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode context biasing custom vocabulary",
     ),
     group(
         Voice,
@@ -140,66 +150,46 @@ const GROUPS: &[Destination] = &[
         "Voice mode",
         "enable hands free listening speaking voice text to speech tts stt compute device provider local language openai api key base url model",
     ),
-    group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode hide previews privacy sensitive titles messages send test"),
-    advanced(
-        group(Notifications, "Events", "alerts permission question agent failed error finished plugins"),
-        Standard,
-    ),
-    group(Agents, "Agent profiles", "create edit duplicate delete provider model mode thinking system prompt notes"),
+    group(Agents, "Agent profiles", "create edit duplicate delete provider model mode thinking system prompt notes presets"),
     group(Agents, "Running agents", "resume after restart prompt release idle cleanup archive merged workspaces check provider usage account terminal agent hooks notifications"),
-    advanced(group(Agents, "Running agents", "shell executable path login custom bash zsh"), Expert),
-    advanced(
+    group(
+        Agents,
+        "Providers",
+        "enable provider instance settings model codex claude opencode antigravity queued messages",
+    ),
+    at(Expert, group(Agents, "Shell", "agent shell executable path login custom bash zsh")),
+    at(Expert, group(Agents, "Metadata generation", "instructions workspace titles branch names commits pull request drafts")),
+    at(Expert, group(Agents, "System prompt", "paseo instructions append default")),
+    at(
+        Expert,
+        group(Agents, "Tools", "give tools plugins orchestration schedules heartbeats pull requests browser"),
+    ),
+    at(
+        Expert,
         group(
             Agents,
             "Workspace limits",
             "sandbox keep together memory ram cpu swap tasks processes threads resource limits cgroup systemd job process group containment",
         ),
-        Expert,
     ),
-    advanced(group(Agents, "Metadata generation", "instructions workspace titles branch names commits pull request drafts"), Expert),
-    advanced(group(Agents, "System prompt", "paseo instructions append default"), Expert),
-    advanced(
-        group(Agents, "Tools", "give tools plugins orchestration schedules heartbeats pull requests browser"),
-        Expert,
-    ),
-    advanced(
-        group(
-            Agents,
-            "Providers",
-            "enable provider instance settings model codex claude opencode antigravity queued messages",
-        ),
-        Expert,
-    ),
-    group(
-        Budgets,
-        "Budgets",
-        "session tokens input output limit cost usd dollars spending stop the active turn warn cap apply reset default",
-    ),
+    group(Manager, "Manager", "assistant name install chat instant interface commands ctrl+space"),
+    at(Expert, group(Manager, "Log Manager requests", "log private file slow failed steps")),
     group(Skills, "Skills", "install update outdated hexu-ui hexu paseo daemon computer"),
-    group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
-    group(Git, "Worktrees", "worktree root directory folder path managed"),
-    group(BugReports, "Bug reports", "crashes logs hexu-ui hexud daemon hexu cli"),
-    group(BugReports, "Steps", "triage cause fix issue pull request full auto automatic approval"),
-    group(BugReports, "Agent", "provider model time limit crashes per day instructions folder sandbox"),
-    group(BugReports, "GitHub", "repository known crashes look up draft pull requests git name address"),
-    group(BugReports, "Privacy", "remove personal data redact words secrets"),
-    group(BugReports, "Requirements", "checks dependencies"),
-    group(BugReports, "Try it", "test crash"),
     group(
         Plugins,
         "Plugins",
         "extensions installed enabled discover catalog directory install updates reload remove logs source author built in pages browser yolo subscriptions aliases computer use ui",
     ),
-    advanced(
-        group(
-            Plugins,
-            "Compiled plugins",
-            "cache build from source compile all",
-        ),
-        SettingsLevel::Experimental,
+    at(SettingsLevel::Experimental, group(Plugins, "Build from source", "compiled plugins cache compile all")),
+    group(
+        Budgets,
+        "Budgets",
+        "session tokens input output limit cost usd dollars spending stop the active turn warn cap apply reset default",
     ),
+    group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
+    group(Git, "Worktrees", "worktree root directory folder path managed"),
+    group(Connection, "Connection", "daemon websocket ws wss url host port address pairing link password save reconnect status fingerprint default 6767"),
     group(Connection, "Pair another device", "show pairing qr code copy link phone scan relay"),
-    group(Connection, "Daemon", "websocket ws wss url host port address pairing link password save reconnect status fingerprint default 6767"),
     group(
         Connection,
         "Clipboard sync",
@@ -218,25 +208,44 @@ const GROUPS: &[Destination] = &[
         "Daemon runtime",
         "switch daemon standard paseo hexu build daemon runtime hexud native",
     ),
-    group(
-        LocalDaemon,
-        "Resource limits and hexu config",
-        "launcher memory cpu ram mounts swap tasks sandbox configuration reset workspace containment cgroup systemd job process group ulimit tmpfs bind var tmp npm scratch cache ugit worktrees root",
-    ),
-    group(LocalDaemon, "Logs and diagnostics", "daemon logs lines doctor migration check safe fixes copy refresh"),
+    group(LocalDaemon, "Logs", "daemon logs lines copy refresh"),
     group(LocalDaemon, "Installed releases", "local versions release history roll back rollback"),
-    group(Doctor, "Doctor", "health check issues warnings outdated skills report json run again"),
+    at(
+        Expert,
+        group(
+            LocalDaemon,
+            "Resource limits and hexu config",
+            "launcher memory cpu ram mounts swap tasks sandbox configuration reset workspace containment cgroup systemd job process group ulimit tmpfs bind var tmp npm scratch cache ugit worktrees root",
+        ),
+    ),
+    at(Expert, group(LocalDaemon, "Migration check", "hexu migrate other installations path services conflicts safe fixes")),
+    group(
+        Updates,
+        "Updates",
+        "hexu-ui check auto update download updates restart automatically install version release github rollback roll back earlier skipped",
+    ),
+    group(Updates, "hexu daemon", "paseo hexud launcher cli check install restart reload update rollback roll back skipped"),
+    group(BugReports, "Bug reports", "crashes logs hexu-ui hexud daemon hexu cli"),
+    group(BugReports, "Steps", "triage cause fix issue pull request full auto automatic approval"),
+    group(BugReports, "Agent", "provider model time limit crashes per day instructions folder sandbox"),
+    group(BugReports, "GitHub", "repository known crashes look up draft pull requests git name address"),
+    group(BugReports, "Privacy", "remove personal data redact words secrets"),
+    group(BugReports, "Requirements", "checks dependencies"),
+    group(BugReports, "Try it", "test crash"),
+    group(Performance, "Frame rate", "vsync max fps custom limit uncapped display refresh power"),
+    group(Performance, "Frame timing", "diagnostics fps hud cpu graphs overlay"),
+    group(Doctor, "Doctor", "health check diagnostics issues warnings outdated skills report json run again"),
     group(Doctor, "Daemon", "endpoint listener port executable"),
     group(Doctor, "Installation", "release prefix paseo home folders executable another installation restart reload"),
     group(
         SettingsSection::Experimental,
         "Experimental",
-        "experimental preview beta labs flags unstable opt in reset all",
+        "experimental preview beta labs flags unstable opt in reset turn all off",
     ),
     group(
         SettingsSection::Experimental,
-        "Features",
-        "porffor aot compiled plugins tsx ts native shared library official daemon plugin catalog bundles registry",
+        "Run agents in microVMs",
+        "microvm sandbox docker sbx edera firecracker libkrun isolation smolvm tart lima apple container suspend resume offline",
     ),
     group(
         SettingsSection::Experimental,
@@ -245,17 +254,23 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         SettingsSection::Experimental,
-        "Run agents in microVMs",
-        "microvm sandbox docker sbx edera firecracker libkrun isolation smolvm tart lima apple container suspend resume offline",
+        "Compiled plugins",
+        "porffor aot tsx ts native shared library",
     ),
-    group(
-        Updates,
-        "Updates",
-        "hexu-ui check auto update download updates restart automatically install version release github rollback roll back earlier skipped",
-    ),
-    group(Updates, "hexu daemon", "paseo hexud launcher cli check install restart reload update rollback roll back skipped"),
-    advanced(group(Updates, "Diagnostics", "frame timing performance fps hud cpu graphs"), Expert),
+    group(SettingsSection::Experimental, "Plugin catalog", "official daemon plugin catalog client bundles registry"),
+    group(SettingsSection::Experimental, "Agent Freeze", "pause suspend to disk checkpoint criu memory plugin"),
+    group(SettingsSection::Experimental, "Shared Board", "shared message board tailcat host join people plugin"),
 ];
+
+/// What the page of `section` leaves out at `level`: the next level that shows more, and a button label for it.
+pub(super) fn hidden_groups(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, String)> {
+    let hidden = || GROUPS.iter().filter(move |item| item.section == section && item.level > level);
+    let next = hidden().map(|item| item.level).min()?;
+    let mut shown = hidden().filter(|item| item.level == next);
+    let first = shown.next()?;
+    let what = if shown.next().is_some() { "more" } else { first.heading };
+    Some((next, format!("Show {what} in {}", next.label())))
+}
 
 fn search_settings(query: &str) -> impl Iterator<Item = Destination> + '_ {
     let exact = SettingsSection::ALL.into_iter().find(|section| section.label().eq_ignore_ascii_case(query.trim()));
@@ -289,6 +304,8 @@ struct Search {
 struct Target {
     heading: &'static str,
     picked_on: Option<u64>,
+    /// The page does not paint the heading, so its title is outlined instead.
+    is_missing: bool,
 }
 
 fn target_id() -> Id {
@@ -296,19 +313,44 @@ fn target_id() -> Id {
 }
 
 pub(super) fn targeting(ui: &Ui, heading: &str) -> bool {
-    ui.data(|d| d.get_temp::<Target>(target_id())).is_some_and(|target| target.heading == heading)
+    Target::get(ui).is_some_and(|target| target.heading == heading)
 }
 
-pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
-    if let Some(target) = ui.data(|d| d.get_temp::<Target>(target_id()))
-        && target.heading == title
-    {
-        // The results above the page disappear on the pass after selection.
-        if target.picked_on.is_some_and(|pass| ui.ctx().cumulative_pass_nr() > pass) {
+/// Whether a search result is outlined now. A part of a page that is painted from a cache has to be live then.
+pub(super) fn is_pointing(ui: &Ui) -> bool {
+    Target::get(ui).is_some()
+}
+
+impl Target {
+    fn get(ui: &Ui) -> Option<Self> {
+        ui.data(|d| d.get_temp(target_id()))
+    }
+
+    /// The results above the page disappear on the pass after selection.
+    fn is_due(self, ui: &Ui) -> bool {
+        self.picked_on.is_some_and(|pass| ui.ctx().cumulative_pass_nr() > pass)
+    }
+
+    fn outline(self, ui: &mut Ui, p: &Palette, rect: Rect, is_missing: bool) {
+        if self.is_due(ui) {
             ui.scroll_to_rect_animation(rect.expand(12.0), Some(Align::Min), egui::style::ScrollAnimation::none());
-            ui.data_mut(|d| d.insert_temp(target_id(), Target { picked_on: None, ..target }));
+            ui.data_mut(|d| d.insert_temp(target_id(), Target { picked_on: None, is_missing, ..self }));
         }
         ui.painter().rect_stroke(rect.expand(4.0), 4, Stroke::new(1.5, p.border_focus), StrokeKind::Outside);
+    }
+}
+
+/// Outlines the heading or row called `title` if it is the search result that was picked.
+pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
+    if let Some(target) = Target::get(ui).filter(|target| target.heading == title && !target.is_missing) {
+        target.outline(ui, p, rect, false);
+    }
+}
+
+/// Outlines the title of the page if the page did not paint the result that was picked. Call it after the page.
+pub(super) fn show_title_instead(ui: &mut Ui, p: &Palette, title: Rect) {
+    if let Some(target) = Target::get(ui).filter(|target| target.is_missing || target.is_due(ui)) {
+        target.outline(ui, p, title, true);
     }
 }
 
@@ -383,18 +425,14 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
                     match item.level {
                         SettingsLevel::Experimental => "Switch to Experimental",
                         Expert => "Switch to Expert",
-                        Standard => "Switch to Standard",
-                        SettingsLevel::Simple => item.section.label(),
+                        _ => "Switch to Standard",
                     }
                 } else if item.section.label() != item.heading {
                     item.section.label()
                 } else {
                     item.section.category().1
                 };
-                let label = match (item.section, item.heading, item.level) {
-                    (Agents, "Running agents", Expert) => "Agent shell",
-                    _ => item.heading,
-                };
+                let label = item.heading;
                 let row = MenuRow { icon: Some(item.section.icon()), label, detail, selected, ..Default::default() };
                 let response = menu_row(ui, p, row);
                 if selected {
@@ -431,7 +469,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
         crate::session::remember_flag(section.category().0, false);
         field.surrender_focus();
         let picked_on = Some(ui.ctx().cumulative_pass_nr());
-        ui.data_mut(|d| d.insert_temp(target_id(), Target { heading: item.heading, picked_on }));
+        ui.data_mut(|d| d.insert_temp(target_id(), Target { heading: item.heading, picked_on, is_missing: false }));
         ui.ctx().request_repaint();
     } else {
         ui.data_mut(|d| d.insert_temp(id, state));
@@ -495,21 +533,13 @@ mod tests {
             ("customize", "Tools & categories"),
             ("sidebar badges", "Tools & categories"),
             ("reset sidebar", "Tools & categories"),
-            ("pin manager", "Sections & Manager"),
-            ("inbox startup", "Sections & Manager"),
+            ("pin manager", "Sections"),
+            ("inbox startup", "Sections"),
             ("sidebar cpu", "Workspace list details"),
         ] {
             let result = search_settings(query).next().unwrap();
             assert_eq!((result.section, result.heading, result.level), (Sidebar, heading, Standard), "{query}");
         }
-    }
-
-    #[test]
-    fn split_pane_gap_is_searchable_from_simple_settings() {
-        let item = search_settings("split pane gap").next().unwrap();
-        assert_eq!(item.section, Typography);
-        assert_eq!(item.heading, "Split view");
-        assert_eq!(item.level, SettingsLevel::Simple);
     }
 
     #[test]
@@ -522,65 +552,124 @@ mod tests {
         }
         assert!(GROUPS.iter().all(|item| item.level >= item.section.minimum()));
         for (query, heading, level) in [
+            ("split pane gap", "Split view", Standard),
             ("bubble WIDTH", "Reading width", Standard),
-            ("bubble width", "Reading width", Standard),
             ("Your messages", "Reading width", Standard),
+            ("titlebar", "Window", Standard),
+            ("theme", "Theme", SettingsLevel::Simple),
+            ("density", "Density", SettingsLevel::Simple),
+            ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("Ctrl+Enter", "Composer", SettingsLevel::Simple),
+            ("spellcheck", "Composer", SettingsLevel::Simple),
+            ("default model", "New chats", SettingsLevel::Simple),
+            ("harness", "New chats", SettingsLevel::Simple),
+            ("steer queue", "While an agent is running", Standard),
+            ("hide previews", "Notifications", SettingsLevel::Simple),
+            ("auto update", "Updates", SettingsLevel::Simple),
+            ("better paseo", "Timeline & tasks", Standard),
+            ("kanban", "Tasks", Standard),
             ("mic delay", super::super::VOICE_INPUT, Standard),
-            ("manager name", "Sections & Manager", Standard),
             ("enable dictation", "Dictation", Standard),
             ("context biasing", "Context biasing", Standard),
             ("custom vocabulary", "Context biasing", Standard),
             ("review before sending", "Dictation", Standard),
-            ("instant commands", "Dictation", Standard),
-            ("log manager requests", "Dictation", Standard),
             ("chat release to send", "Dictation", Standard),
-            ("pairing qr", "Pair another device", SettingsLevel::Simple),
-            ("network scan", "On this network", SettingsLevel::Simple),
-            ("fps hud", "Diagnostics", Expert),
-            ("hide previews", "Notifications", SettingsLevel::Simple),
+            ("manager name", "Manager", Standard),
+            ("instant commands", "Manager", Standard),
+            ("log manager requests", "Log Manager requests", Expert),
             ("provider usage", "Running agents", Standard),
             ("terminal hooks", "Running agents", Standard),
+            ("enable provider codex", "Providers", Standard),
+            ("agent shell", "Shell", Expert),
+            ("agent profiles", "Agent profiles", Standard),
+            ("profile thinking", "Agent profiles", Standard),
             ("metadata instructions", "Metadata generation", Expert),
+            ("workspace-sandbox", "Workspace limits", Expert),
             ("concurrent processes", "Git", Expert),
             ("git concurrency", "Git", Expert),
             ("starts per second", "Git", Expert),
-            ("agent shell", "Running agents", Expert),
-            ("agent profiles", "Agent profiles", Standard),
-            ("profile thinking", "Agent profiles", Standard),
-            ("leave out credentials", "Clipboard sync", SettingsLevel::Simple),
-            ("clipboard access tokens", "Clipboard sync", SettingsLevel::Simple),
-            ("terminal colors", "Terminal style", SettingsLevel::Simple),
-            ("porffor aot", "Features", SettingsLevel::Experimental),
+            ("websocket port", "Connection", Standard),
+            ("pairing qr", "Pair another device", Standard),
+            ("network scan", "On this network", Standard),
+            ("leave out credentials", "Clipboard sync", Standard),
+            ("clipboard access tokens", "Clipboard sync", Standard),
+            ("switch daemon", "Daemon runtime", Standard),
+            ("hexu build", "Daemon runtime", Standard),
+            ("daemon runtime", "Daemon runtime", Standard),
+            ("daemon logs", "Logs", Standard),
+            ("hexu workspace-sandbox", "Resource limits and hexu config", Expert),
+            ("var-tmp-mount", "Resource limits and hexu config", Expert),
+            ("hexu worktrees-root", "Resource limits and hexu config", Expert),
+            ("migration conflicts", "Migration check", Expert),
+            ("vsync", "Frame rate", Expert),
+            ("fps hud", "Frame timing", Expert),
+            ("porffor aot", "Compiled plugins", SettingsLevel::Experimental),
             ("qos", "Auto-optimize", SettingsLevel::Experimental),
-            ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
+            ("daemon plugin catalog", "Plugin catalog", SettingsLevel::Experimental),
+            ("suspend to disk", "Agent Freeze", SettingsLevel::Experimental),
+            ("tailcat", "Shared Board", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
-            ("switch daemon", "Daemon runtime", SettingsLevel::Simple),
-            ("hexu build", "Daemon runtime", SettingsLevel::Simple),
-            ("daemon runtime", "Daemon runtime", SettingsLevel::Simple),
-            ("websocket port", "Daemon", SettingsLevel::Simple),
-            ("workspace-sandbox", "Workspace limits", Expert),
-            ("hexu workspace-sandbox", "Resource limits and hexu config", SettingsLevel::Simple),
-            ("var-tmp-mount", "Resource limits and hexu config", SettingsLevel::Simple),
-            ("hexu worktrees-root", "Resource limits and hexu config", SettingsLevel::Simple),
         ] {
-            let item = search_settings(query).next().unwrap();
-            assert_eq!((item.heading, item.level), (heading, level));
+            let item = search_settings(query).next().unwrap_or_else(|| panic!("nothing for {query}"));
+            assert_eq!((item.heading, item.level), (heading, level), "{query}");
         }
         for query in ["microvm", "sandbox", "docker sbx", "edera", "firecracker", "libkrun", "isolation", "tart", "suspend"] {
             assert!(search_settings(query).any(|item| item.section == SettingsSection::Experimental
                 && item.heading == "Run agents in microVMs" && item.level == SettingsLevel::Experimental), "{query}");
         }
         assert!(search_settings("branch names").any(|item| item.heading == "Metadata generation" && item.level == Expert));
-        assert!(search_settings("standard paseo").any(|item| {
-            item.section == SettingsSection::LocalDaemon
-                && item.heading == "Daemon runtime"
-                && item.level == SettingsLevel::Simple
-        }));
-        assert!(search_settings("plugin catalog").any(|item| {
-            item.section == SettingsSection::Experimental
-                && item.heading == "Features"
-                && item.level == SettingsLevel::Experimental
-        }));
+        assert!(search_settings("standard paseo").any(|item| item.heading == "Daemon runtime" && item.level == Standard));
+    }
+
+    #[test]
+    fn every_result_leads_to_a_heading_or_row_that_its_level_shows() {
+        use super::super::tests::{show_screen, with_everything};
+        let (ctx, mut state) = with_everything();
+        // Opens `item` from the results at `level` and returns whether its page paints it.
+        let mut is_painted = |item: &Destination, level: SettingsLevel| {
+            state.config.settings_level = level;
+            remember(SECTION_KEY, item.section);
+            // The parts of the page come from the cache by the time the result is picked.
+            for _ in 0..2 {
+                show_screen(&ctx, &mut state, 1100.0);
+            }
+            let target = Target { heading: item.heading, picked_on: Some(0), is_missing: false };
+            ctx.data_mut(|d| d.insert_temp(target_id(), target));
+            show_screen(&ctx, &mut state, 1100.0);
+            let target = ctx.data_mut(|d| d.remove_temp::<Target>(target_id())).unwrap();
+            assert!(target.picked_on.is_none(), "{} leads nowhere", item.heading);
+            !target.is_missing
+        };
+        let mut wrong = Vec::new();
+        for item in GROUPS {
+            if !is_painted(item, item.level) {
+                wrong.push(format!("{:?} does not show {} at {:?}", item.section, item.heading, item.level));
+            }
+            let below = SettingsLevel::ALL.into_iter().rfind(|&level| level < item.level && level >= item.section.minimum());
+            if let Some(below) = below.filter(|&below| is_painted(item, below)) {
+                wrong.push(format!("{:?} already shows {} at {below:?}", item.section, item.heading));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_page_names_what_the_next_level_adds() {
+        use SettingsLevel::Simple;
+        for (section, level, expected) in [
+            (Appearance, Simple, Some((Standard, "Show Window in Standard"))),
+            (Typography, Simple, Some((Standard, "Show more in Standard"))),
+            (Notifications, Simple, Some((Standard, "Show Events in Standard"))),
+            (Notifications, Standard, None),
+            (Manager, Standard, Some((Expert, "Show Log Manager requests in Expert"))),
+            (Agents, Standard, Some((Expert, "Show more in Expert"))),
+            (LocalDaemon, Standard, Some((Expert, "Show more in Expert"))),
+            (Plugins, Standard, Some((SettingsLevel::Experimental, "Show Build from source in Experimental"))),
+            (Updates, Simple, None),
+        ] {
+            let hidden = hidden_groups(section, level);
+            let hidden = hidden.as_ref().map(|(level, label)| (*level, label.as_str()));
+            assert_eq!(hidden, expected, "{section:?} {level:?}");
+        }
     }
 }

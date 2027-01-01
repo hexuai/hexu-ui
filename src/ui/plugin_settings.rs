@@ -525,19 +525,7 @@ pub(super) fn show(
     if let Some(host) = view.repo_host && !cfg!(target_arch = "wasm32") {
         repo::show(ui, p, view, host, action);
     }
-    if let Some(installing) = view.manager_install {
-        card(ui, p, |ui| {
-            let about = "Add a lasting assistant that knows your workspaces and directs agents for you.";
-            setting_row(ui, p, "Manager", about, |ui| {
-                let label = if installing { "Installing Manager" } else { "Install Manager" };
-                let button = TextButton::new(ButtonKind::Secondary, label);
-                if busy_button(button, installing).enabled(!installing).show(ui, p).clicked() {
-                    action.plugin_action = Some(PluginAction::InstallManager);
-                }
-            });
-        });
-        ui.add_space(12.0);
-    }
+    show_manager_install(ui, p, view, action);
     let compiling = view.aot.compiling();
     if compiling > 0 {
         ui.horizontal_wrapped(|ui| {
@@ -730,6 +718,23 @@ pub(super) fn show(
     if config.settings_level >= crate::config::SettingsLevel::Experimental {
         section_gap(ui);
         show_compiler(ui, config, p, index.with_code, view, action);
+    }
+}
+
+/// Offers the Manager while the daemon lacks it.
+pub(super) fn show_manager_install(ui: &mut Ui, p: &Palette, view: PluginsView<'_>, action: &mut SettingsAction) {
+    if let Some(installing) = view.manager_install {
+        card(ui, p, |ui| {
+            let about = "Add a lasting assistant that knows your workspaces and directs agents for you.";
+            setting_row(ui, p, "Manager", about, |ui| {
+                let label = if installing { "Installing Manager" } else { "Install Manager" };
+                let button = TextButton::new(ButtonKind::Secondary, label);
+                if busy_button(button, installing).enabled(!installing).show(ui, p).clicked() {
+                    action.plugin_action = Some(PluginAction::InstallManager);
+                }
+            });
+        });
+        ui.add_space(12.0);
     }
 }
 
@@ -1615,38 +1620,33 @@ fn show_compiler(
         ui,
         p,
         "Compiled plugins",
-        "Experimental. Porffor builds the client code of a plugin into a library that the app loads.",
+        "Porffor builds the client code of a plugin into a library that the app loads.",
     );
     card(ui, p, |ui| {
-        let title = "Run compiled plugins";
+        let on = config.experimental_aot_plugins;
         let folder = home_relative(&AppConfig::aot_cache_dir());
-        setting_row(ui, p, title, &format!("Load bundled libraries or local builds in {folder}."), |ui| {
-            action.config_changed |=
-                toggle_switch(ui, p, &mut config.experimental_aot_plugins, title);
-        });
-        if config.experimental_aot_plugins {
-            row_rule(ui, p);
-            let summary = if with_code == 0 {
-                "No enabled plugin has client code.".to_owned()
-            } else {
-                format!("{} with client code.", plural(with_code, "plugin"))
-            };
-            setting_row(ui, p, "Build from source", &summary, |ui| {
-                ui.add_enabled_ui(with_code > 0 && view.aot.compiling() == 0, |ui| {
-                    if TextButton::new(ButtonKind::Secondary, "Compile all").show(ui, p).clicked() {
-                        action.plugin_action = Some(PluginAction::CompileAllAot);
-                    }
-                });
+        let summary = match (on, with_code) {
+            (false, _) => "Off. Turn on Compiled plugins in Experimental to build and load them.".to_owned(),
+            (true, 0) => "No enabled plugin has client code.".to_owned(),
+            (true, _) => format!("{} with client code. Local builds are in {folder}.", plural(with_code, "plugin")),
+        };
+        setting_row(ui, p, "Build from source", &summary, |ui| {
+            ui.add_enabled_ui(on && with_code > 0 && view.aot.compiling() == 0, |ui| {
+                if TextButton::new(ButtonKind::Secondary, "Compile all").show(ui, p).clicked() {
+                    action.plugin_action = Some(PluginAction::CompileAllAot);
+                }
             });
+        });
+        if config.experimental_plugin_catalog {
+            row_rule(ui, p);
+            show_plugin_catalog(ui, p, view.catalog, action);
         }
-        row_rule(ui, p);
-        show_plugin_catalog(ui, config, p, view.catalog, action);
         row_rule(ui, p);
         setting_row(
             ui,
             p,
             "Experimental settings",
-            "Review or reset all experimental toggles in one place.",
+            "Compiled plugins and the plugin catalog are turned on there.",
             |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Manage in Experimental")
                     .icon(Icon::Sparkles)
@@ -1661,36 +1661,17 @@ fn show_compiler(
 }
 
 /// Daemon-reported client bundles for plugin inspection.
-fn show_plugin_catalog(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    p: &Palette,
-    catalog: &[PluginCatalogEntry],
-    action: &mut SettingsAction,
-) {
-    let title = "Plugin catalog";
-    let mut read = false;
+fn show_plugin_catalog(ui: &mut Ui, p: &Palette, catalog: &[PluginCatalogEntry], action: &mut SettingsAction) {
     let subtitle = match catalog.len() {
-        count if count > 0 && config.experimental_plugin_catalog => {
-            format!("The daemon reports client bundles for {}.", plural(count, "plugin"))
-        }
-        _ => "List the client bundles the daemon reports.".to_owned(),
+        0 => "The daemon reported no client bundles yet.".to_owned(),
+        count => format!("The daemon reports client bundles for {}.", plural(count, "plugin")),
     };
-    setting_row(ui, p, title, &subtitle, |ui| {
-        if toggle_switch(ui, p, &mut config.experimental_plugin_catalog, title) {
-            action.config_changed = true;
-            read = config.experimental_plugin_catalog;
-        }
-        if config.experimental_plugin_catalog {
-            ui.add_space(8.0);
-            let again = IconButton::new(Icon::RefreshCw, "Read the catalog again").small();
-            read |= again.show(ui, p).clicked();
+    setting_row(ui, p, "Plugin catalog", &subtitle, |ui| {
+        if IconButton::new(Icon::RefreshCw, "Read the catalog again").small().show(ui, p).clicked() {
+            action.plugin_action = Some(PluginAction::FetchCatalog);
         }
     });
-    if read {
-        action.plugin_action = Some(PluginAction::FetchCatalog);
-    }
-    if !config.experimental_plugin_catalog || catalog.is_empty() {
+    if catalog.is_empty() {
         return;
     }
     ui.add_space(8.0);
@@ -2123,6 +2104,12 @@ mod tests {
             self.changed |= action.config_changed;
         }
 
+        /// What the switch on the Experimental page does.
+        fn switch_compiled_plugins(&mut self) {
+            self.config.experimental_aot_plugins ^= true;
+            self.pass(Vec::new());
+        }
+
         fn has(&self, name: &str) -> bool {
             self.controls.iter().any(|(control, _)| control == name)
         }
@@ -2229,7 +2216,7 @@ mod tests {
         section.plugins[0].path = plugin_dir.to_str().unwrap().into();
         section.pass(Vec::new());
 
-        section.click("Run compiled plugins");
+        section.switch_compiled_plugins();
         let mut section = reload(&section);
         assert!(section.config.experimental_aot_plugins);
         assert!(section.config.builtin_plugin_uis.uses_builtin_for(id));
@@ -2238,7 +2225,7 @@ mod tests {
         let mut section = reload(&section);
         assert!(section.config.uses_compiled_plugin_ui(id));
 
-        section.click("Run compiled plugins");
+        section.switch_compiled_plugins();
         let mut section = reload(&section);
         assert!(!section.config.experimental_aot_plugins);
         assert!(!section.config.uses_compiled_plugin_ui(id));
@@ -2269,7 +2256,7 @@ mod tests {
         assert!(!section.changed);
 
         section.click("Built-in UI");
-        section.click("Run compiled plugins");
+        section.switch_compiled_plugins();
         let section = reload(&section);
         std::fs::remove_file(plugin_dir.join("index.client.ts")).unwrap();
         std::fs::remove_dir(plugin_dir).unwrap();

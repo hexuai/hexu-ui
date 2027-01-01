@@ -158,7 +158,7 @@ pub(super) fn issues(ui: &mut Ui, p: &Palette, active: &mut SettingsSection) {
         ui.add_space(8.0);
     }
     if TextButton::new(ButtonKind::Secondary, "Open Skills").show(ui, p).clicked() {
-        *active = SettingsSection::Skills;
+        super::go_to(active, SettingsSection::Skills);
         ui.ctx().request_repaint();
     }
 }

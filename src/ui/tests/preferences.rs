@@ -290,7 +290,7 @@ fn toggling_experimental_setting_in_settings_view_invalidates_panes() {
     let controls = run_settings(&ctx, &mut state, &mut time, Vec::new());
     let toggle_pos = controls
         .iter()
-        .find(|(name, _)| name == "Porffor AOT compiled plugins")
+        .find(|(name, _)| name == "Compiled plugins")
         .unwrap_or_else(|| panic!("missing Experimental toggle in {controls:?}"))
         .1;
     state.changes = crate::pane::Changes::default();
@@ -351,7 +351,8 @@ fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
         });
     }
 
-    // Start at 15 FPS on Settings -> Appearance.
+    // Start at 15 FPS on Settings -> Performance.
+    settings::open_section_by_name("performance", &mut state.config.settings_level);
     state.config.max_fps = Some(15);
     state.sync_max_fps(&ctx);
     assert_eq!(state.frame_pacer.max_fps(), Some(15));
@@ -383,9 +384,9 @@ fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
         shapes.iter().find_map(|c| walk(&c.shape, needle))
     };
 
-    // Ensure Appearance section is open and find the "Uncapped" preset button.
+    // Find the "Uncapped" preset button.
     let shapes = run_settings(&mut state, Vec::new());
-    let uncapped = find_text(&shapes, "Uncapped").expect("Uncapped preset in Appearance");
+    let uncapped = find_text(&shapes, "Uncapped").expect("Uncapped preset in Performance");
 
     // Simulate an active animation requesting an immediate repaint at 15 FPS (~66.7ms),
     // then clicking "Uncapped" during the next frame: render_app must update SharedFramePacer

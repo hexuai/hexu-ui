@@ -62,30 +62,27 @@ pub(super) fn show(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
         });
         row_rule(ui, p);
         let title = "Arena visualizations";
-        let row = setting_row_with(ui, p, (title, "Show the duel and play its sounds in Agent Arena.", p.foreground_muted), |ui| {
+        setting_row(ui, p, title, "Show the duel and play its sounds in Agent Arena.", |ui| {
             changed |= toggle_switch(ui, p, &mut config.arena_visualizations, title);
         });
-        search::highlight(ui, p, title, row);
         let previews_on = config.animates_interface();
         ui.add_enabled_ui(config.animate_interface, |ui| {
             for (effect, title, description) in ROWS {
                 row_rule(ui, p);
                 let enabled = effect.preference(&mut config.animation_effects);
-                let row = setting_row_with(ui, p, (title, description, p.foreground_muted), |ui| {
+                setting_row(ui, p, title, description, |ui| {
                     changed |= toggle_switch(ui, p, enabled, title);
                     ui.add_space(8.0);
                     preview(ui, *p, effect, previews_on && *enabled);
                 });
-                search::highlight(ui, p, title, row);
             }
             row_rule(ui, p);
             ui.add_enabled_ui(config.animation_effects.ambient_motion, |ui| {
                 let title = "Home animation";
                 let description = "Animate the logo on the New workspace page. Needs ambient motion.";
-                let row = setting_row_with(ui, p, (title, description, p.foreground_muted), |ui| {
+                setting_row(ui, p, title, description, |ui| {
                     changed |= toggle_switch(ui, p, &mut config.animate_home, title);
                 });
-                search::highlight(ui, p, title, row);
             });
         });
     });

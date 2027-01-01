@@ -2,7 +2,10 @@ mod animations;
 pub mod daemon_control;
 mod doctor;
 mod keybindings;
+mod manager;
+mod new_chat;
 pub(crate) mod pairing;
+mod performance;
 mod preview;
 mod search;
 mod sidebar_options;
@@ -13,6 +16,7 @@ pub mod updates;
 use crate::display::{home_relative, plural};
 use crate::motion::Pill;
 use crate::alerts;
+use crate::arena::ModelChoice;
 use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
@@ -74,6 +78,7 @@ const STACK_WIDTH: f32 = 620.0;
 /// Below this row width a control moves under its label.
 pub(super) const STACK_ROW_WIDTH: f32 = 460.0;
 
+/// The pages of Settings. The names are saved with the session, so a renamed one needs an alias.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum SettingsSection {
     #[default]
@@ -86,6 +91,7 @@ enum SettingsSection {
     Sidebar,
     Keybindings,
     Agents,
+    Manager,
     Voice,
     Skills,
     Budgets,
@@ -94,44 +100,46 @@ enum SettingsSection {
     Plugins,
     Connection,
     LocalDaemon,
+    Performance,
     Doctor,
     Experimental,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 22] = [
         Self::Appearance,
-        Self::Animations,
         Self::Typography,
+        Self::Animations,
         Self::Sidebar,
         Self::Keybindings,
         Self::Chat,
+        Self::Notifications,
         Self::BetterPaseo,
         Self::Voice,
-        Self::Notifications,
         Self::Agents,
-        Self::Budgets,
+        Self::Manager,
         Self::Skills,
-        Self::Git,
-        Self::BugReports,
         Self::Plugins,
+        Self::Budgets,
+        Self::Git,
         Self::Connection,
         Self::LocalDaemon,
+        Self::Updates,
+        Self::BugReports,
+        Self::Performance,
         Self::Doctor,
         Self::Experimental,
-        Self::Updates,
     ];
 
     // Controls inherit their section's minimum unless a group requires a higher level.
     const fn minimum(self) -> SettingsLevel {
         match self {
-            Self::Appearance | Self::Animations | Self::Typography | Self::Keybindings | Self::Chat | Self::Notifications
-            | Self::Connection | Self::LocalDaemon | Self::Budgets
-            | Self::Updates => SettingsLevel::Simple,
-            Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
-            | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
-            Self::Git | Self::Doctor => SettingsLevel::Expert,
+            Self::Appearance | Self::Typography | Self::Chat | Self::Notifications | Self::Updates => SettingsLevel::Simple,
+            Self::Animations | Self::Sidebar | Self::Keybindings | Self::BetterPaseo | Self::Voice | Self::Agents
+            | Self::Manager | Self::Skills | Self::Plugins | Self::Budgets | Self::Connection | Self::LocalDaemon
+            | Self::BugReports => SettingsLevel::Standard,
+            Self::Git | Self::Performance | Self::Doctor => SettingsLevel::Expert,
             Self::Experimental => SettingsLevel::Experimental,
         }
     }
@@ -144,9 +152,9 @@ impl SettingsSection {
         match self {
             Self::Appearance | Self::Animations | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
-            Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
-            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon
-            | Self::Doctor | Self::Experimental | Self::Updates => ("settings/system/closed", "System"),
+            Self::Agents | Self::Manager | Self::Skills | Self::Plugins | Self::Budgets | Self::Git => ("settings/work/closed", "Agent workflow"),
+            Self::Connection | Self::LocalDaemon => ("settings/hosts/closed", "Hosts"),
+            Self::Updates | Self::BugReports | Self::Performance | Self::Doctor | Self::Experimental => ("settings/system/closed", "System"),
         }
     }
 
@@ -157,10 +165,11 @@ impl SettingsSection {
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
             Self::Notifications => "Notifications",
-            Self::BetterPaseo => "Better Paseo",
+            Self::BetterPaseo => "Timeline & tasks",
             Self::Sidebar => "Sidebar",
             Self::Keybindings => "Keyboard shortcuts",
             Self::Agents => "Agents",
+            Self::Manager => "Manager",
             Self::Voice => "Voice",
             Self::Skills => "Skills",
             Self::Budgets => "Budgets",
@@ -169,6 +178,7 @@ impl SettingsSection {
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
             Self::LocalDaemon => "Local daemon",
+            Self::Performance => "Performance",
             Self::Doctor => "Doctor",
             Self::Experimental => "Experimental",
             Self::Updates => "Updates",
@@ -182,10 +192,11 @@ impl SettingsSection {
             Self::Typography => Icon::Type,
             Self::Chat => Icon::MessageSquare,
             Self::Notifications => Icon::Bell,
-            Self::BetterPaseo => Icon::Sparkles,
+            Self::BetterPaseo => Icon::SquareKanban,
             Self::Sidebar => Icon::PanelLeft,
             Self::Keybindings => Icon::Keyboard,
             Self::Agents => Icon::Bot,
+            Self::Manager => Icon::Route,
             Self::Voice => Icon::MicVocal,
             Self::Skills => Icon::Blocks,
             Self::Budgets => Icon::Gauge,
@@ -194,11 +205,89 @@ impl SettingsSection {
             Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
             Self::LocalDaemon => Icon::SquareTerminal,
+            Self::Performance => Icon::Monitor,
             Self::Doctor => Icon::Activity,
             Self::Experimental => Icon::Sparkles,
             Self::Updates => Icon::CircleArrowUp,
         }
     }
+
+    /// The section that the Manager, a spoken command or a link calls `name`: its label, or an older or shorter name.
+    fn named(name: &str) -> Option<Self> {
+        fn words(text: &str) -> String {
+            let text = text.to_ascii_lowercase();
+            let words = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty());
+            words.collect::<Vec<_>>().join("_")
+        }
+        let name = words(name);
+        Some(match name.as_str() {
+            "theme" => Self::Appearance,
+            "animations" | "motion" => Self::Animations,
+            "typography" | "fonts" | "text" => Self::Typography,
+            "composer" => Self::Chat,
+            "alerts" => Self::Notifications,
+            "better_paseo" | "timeline" | "tasks" => Self::BetterPaseo,
+            "keybindings" | "shortcuts" | "keyboard" => Self::Keybindings,
+            "providers" | "agent_profiles" | "profiles" => Self::Agents,
+            "dictation" => Self::Voice,
+            "worktrees" => Self::Git,
+            "hosts" => Self::Connection,
+            "daemon" => Self::LocalDaemon,
+            "frame_rate" => Self::Performance,
+            "diagnostics" => Self::Doctor,
+            "labs" | "preview" => Self::Experimental,
+            name => return Self::ALL.into_iter().find(|section| words(section.label()) == name),
+        })
+    }
+}
+
+/// Controls that `settings.<name>` points at, each with its page and the level that shows it. The page marks them
+/// with [`ping_row`]. Every other target names a section, a plugin or an experimental feature.
+const CONTROLS: &[(&str, SettingsSection, SettingsLevel)] = {
+    use SettingsLevel::{Expert, Simple, Standard};
+    use SettingsSection::*;
+    &[
+        ("theme", Appearance, Simple),
+        ("density", Appearance, Simple),
+        ("terminal_style", Appearance, Simple),
+        ("zen_mode", Appearance, Simple),
+        ("window_titlebar", Appearance, Standard),
+        ("titlebar", Appearance, Standard),
+        ("ui_font_size", Typography, Simple),
+        ("content_font_size", Typography, Simple),
+        ("code_font_size", Typography, Simple),
+        ("terminal_font_size", Typography, Simple),
+        ("mono_font", Typography, Standard),
+        ("terminal_font", Typography, Standard),
+        ("content_width", Typography, Standard),
+        ("split_pane_gap", Typography, Standard),
+        ("motion", Animations, Standard),
+        ("default_agent", Chat, Simple),
+        ("send_shortcut", Chat, Simple),
+        ("spellcheck", Chat, Simple),
+        ("manager_pinned", Sidebar, Standard),
+        ("manager_name", Manager, Standard),
+        ("vsync", Performance, Expert),
+        ("max_fps", Performance, Expert),
+        ("fps_hud", Performance, Expert),
+    ]
+};
+
+/// Where `target` leads and the level it needs.
+fn find_target(target: &str) -> Option<(SettingsSection, SettingsLevel)> {
+    let lower = target.trim().to_ascii_lowercase();
+    let name = lower.strip_prefix("settings.")?;
+    if let Some(&(_, section, level)) = CONTROLS.iter().find(|(id, ..)| *id == name) {
+        return Some((section, level));
+    }
+    let section = if name.starts_with("plugin.") {
+        SettingsSection::Plugins
+    } else if EXPERIMENTAL_FEATURES.iter().any(|feature| feature.id == name) {
+        SettingsSection::Experimental
+    } else {
+        SettingsSection::named(name)?
+    };
+    Some((section, section.minimum()))
 }
 
 /// Declarative descriptor for an experimental feature toggle.
@@ -208,36 +297,29 @@ struct ExperimentalFeature {
     id: &'static str,
     title: &'static str,
     description: &'static str,
+    /// What can go wrong, shown beside the badge.
+    risk: &'static str,
     get: fn(&AppConfig) -> bool,
     set: fn(&mut AppConfig, bool),
     on_toggle: fn(bool, &mut SettingsAction),
 }
 
+/// Agent features first, then those for plugins from [`EXPERIMENTAL_PLUGINS_AT`].
 const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
-        id: "experimental_aot_plugins",
-        title: "Porffor AOT compiled plugins",
-        description: "Compile the client code of plugins to native libraries with Porffor and load them at runtime.",
-        get: |config| config.experimental_aot_plugins,
-        set: |config, enabled| config.experimental_aot_plugins = enabled,
+        id: "microvm",
+        title: "Run agents in microVMs",
+        description: "Offer disposable jobs and persistent smolvm sessions in local workspaces. Normal chats stay on the daemon.",
+        risk: "Agents in a machine can read the whole workspace, including hidden files.",
+        get: |config| config.microvm.enabled,
+        set: |config, enabled| config.microvm.enabled = enabled,
         on_toggle: |_, _| {},
-    },
-    ExperimentalFeature {
-        id: "experimental_plugin_catalog",
-        title: "Official daemon plugin catalog",
-        description: "List the client plugin bundles of the connected daemon.",
-        get: |config| config.experimental_plugin_catalog,
-        set: |config, enabled| config.experimental_plugin_catalog = enabled,
-        on_toggle: |enabled, action| {
-            if enabled {
-                action.plugin_action = Some(PluginAction::FetchCatalog);
-            }
-        },
     },
     ExperimentalFeature {
         id: "experimental_resource_qos",
         title: "Auto-optimize",
         description: "Offer Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
+        risk: "Background agents can take longer while the computer is busy.",
         get: |config| config.experimental_resource_qos,
         set: |config, enabled| {
             config.experimental_resource_qos = enabled;
@@ -248,13 +330,44 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         on_toggle: |_, _| {},
     },
     ExperimentalFeature {
-        id: "microvm",
-        title: "Run agents in microVMs",
-        description: "Offer disposable jobs and persistent smolvm sessions in local workspaces. Normal chats stay on the daemon.",
-        get: |config| config.microvm.enabled,
-        set: |config, enabled| config.microvm.enabled = enabled,
+        id: "experimental_aot_plugins",
+        title: "Compiled plugins",
+        description: "Compile the client code of plugins to native libraries with Porffor and load them.",
+        risk: "Plugin code runs inside this app, so a faulty plugin can crash it.",
+        get: |config| config.experimental_aot_plugins,
+        set: |config, enabled| config.experimental_aot_plugins = enabled,
         on_toggle: |_, _| {},
     },
+    ExperimentalFeature {
+        id: "experimental_plugin_catalog",
+        title: "Plugin catalog",
+        description: "List the client bundles of the connected daemon in Plugins.",
+        risk: "Reads from the daemon and changes nothing there.",
+        get: |config| config.experimental_plugin_catalog,
+        set: |config, enabled| config.experimental_plugin_catalog = enabled,
+        on_toggle: |enabled, action| {
+            if enabled {
+                action.plugin_action = Some(PluginAction::FetchCatalog);
+            }
+        },
+    },
+];
+const EXPERIMENTAL_PLUGINS_AT: usize = 2;
+
+/// Plugins of the daemon that hexu ships as experimental: ID, name, description and risk.
+const EXPERIMENTAL_DAEMON_PLUGINS: &[(&str, &str, &str, &str)] = &[
+    (
+        "agent-freeze",
+        "Agent Freeze",
+        "Pause an agent in memory or suspend it to disk.",
+        "Live connections can time out, a checkpoint ends running commands, and saved images can hold secrets.",
+    ),
+    (
+        "shared-board",
+        "Shared Board",
+        "Share a message board with other people over Tailcat. Sharing stays off until you host or join one.",
+        "Anyone with the Tailcat ID can read it and send untrusted text to you and your agents.",
+    ),
 ];
 
 /// Number of experimental feature flags currently enabled.
@@ -445,12 +558,14 @@ pub enum ConnectionTone {
 }
 
 const SECTION_KEY: &str = "settings/section";
+/// Set by a link to a section, so that Settings raises its level instead of opening another page.
+const REVEAL_KEY: &str = "settings/reveal";
 const PENDING_OPEN_LINKS_SETTINGS_KEY: &str = "hexu_ui_pending_open_links_settings";
 const PENDING_FOCUS_LINKS_SETTING_KEY: &str = "hexu_ui_pending_focus_links_setting";
 
 /// Opens Settings on the Chat section and focuses the link opening preference.
 pub fn request_open_links_settings(ctx: &egui::Context) {
-    remember(SECTION_KEY, SettingsSection::Chat);
+    open_section(SettingsSection::Chat);
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::unique(PENDING_OPEN_LINKS_SETTINGS_KEY), true);
         data.insert_temp(egui::Id::unique(PENDING_FOCUS_LINKS_SETTING_KEY), true);
@@ -478,94 +593,61 @@ fn take_focus_links_setting(ctx: &egui::Context) -> bool {
     .unwrap_or(false)
 }
 
+/// Makes `section` the one that Settings opens on, at any level, with its name unfolded on the left.
+fn open_section(section: SettingsSection) {
+    remember(SECTION_KEY, section);
+    remember(REVEAL_KEY, true);
+    crate::session::remember_flag(section.category().0, false);
+}
+
+/// Follows a link from one page of Settings to another.
+fn go_to(active: &mut SettingsSection, section: SettingsSection) {
+    *active = section;
+    open_section(section);
+}
+
 pub fn open_plugins_section() {
-    remember(SECTION_KEY, SettingsSection::Plugins);
+    open_section(SettingsSection::Plugins);
 }
 
 /// Makes the Connection section the one the Settings screen opens on.
 pub fn open_connection_section() {
-    remember(SECTION_KEY, SettingsSection::Connection);
+    open_section(SettingsSection::Connection);
 }
 
 /// Makes the Local daemon (`hexu`) section the one the Settings screen opens on.
 pub fn open_local_daemon_section() {
-    remember(SECTION_KEY, SettingsSection::LocalDaemon);
+    open_section(SettingsSection::LocalDaemon);
+}
+
+/// Opens Doctor and runs its check again.
+pub fn run_doctor(ctx: &egui::Context) {
+    open_section(SettingsSection::Doctor);
+    doctor::check_again(ctx);
 }
 
 pub fn open_agents_section() {
-    remember(SECTION_KEY, SettingsSection::Agents);
+    open_section(SettingsSection::Agents);
 }
 
 pub fn open_bug_reports() {
-    remember(SECTION_KEY, SettingsSection::BugReports);
+    open_section(SettingsSection::BugReports);
 }
 
 pub fn open_budgets_section() {
-    remember(SECTION_KEY, SettingsSection::Budgets);
+    open_section(SettingsSection::Budgets);
 }
 
 /// Makes the Experimental section the one the Settings screen opens on.
 pub fn open_experimental_section() {
-    remember(SECTION_KEY, SettingsSection::Experimental);
+    open_section(SettingsSection::Experimental);
 }
 
 /// Opens the target Settings section and ensures the required settings level is visible.
 pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool {
-    let lower = target.trim().to_ascii_lowercase();
-    let section = if lower.starts_with("settings.plugin.") || lower == "settings.plugins" {
-        SettingsSection::Plugins
-    } else {
-        match lower.as_str() {
-            "settings.theme"
-            | "settings.terminal_style"
-            | "settings.window_titlebar"
-            | "settings.titlebar"
-            | "settings.spellcheck"
-            | "settings.zen_mode"
-            | "settings.vsync"
-            | "settings.max_fps" => SettingsSection::Appearance,
-            "settings.motion" => SettingsSection::Animations,
-            "settings.ui_font_size"
-            | "settings.content_font_size"
-            | "settings.code_font_size"
-            | "settings.terminal_font_size"
-            | "settings.terminal_font"
-            | "settings.mono_font"
-            | "settings.content_width"
-            | "settings.split_pane_gap" => SettingsSection::Typography,
-            "settings.density"
-            | "settings.sidebar"
-            | "settings.manager_pinned"
-            | "settings.manager_name" => SettingsSection::Sidebar,
-            "settings.keybindings" | "settings.shortcuts" => SettingsSection::Keybindings,
-            "settings.chat" | "settings.send_shortcut" => SettingsSection::Chat,
-            "settings.notifications" => SettingsSection::Notifications,
-            "settings.voice" => SettingsSection::Voice,
-            "settings.agents" | "settings.agent_profiles" => SettingsSection::Agents,
-            "settings.budgets" => SettingsSection::Budgets,
-            "settings.local_daemon" => SettingsSection::LocalDaemon,
-            "settings.git" => SettingsSection::Git,
-            "settings.doctor" => SettingsSection::Doctor,
-            "settings.experimental"
-            | "settings.experimental_aot_plugins"
-            | "settings.experimental_resource_qos"
-            | "settings.microvm"
-            | "settings.experimental_plugin_catalog" => SettingsSection::Experimental,
-            "settings.updates" => SettingsSection::Updates,
-            _ => return false,
-        }
-    };
-    crate::session::remember_flag(section.category().0, false);
-    let min_level = section.minimum();
-    if *level < min_level {
-        *level = min_level;
-    }
-    if matches!(lower.as_str(), "settings.mono_font" | "settings.terminal_font" | "settings.content_width") {
-        if *level < SettingsLevel::Standard {
-            *level = SettingsLevel::Standard;
-        }
-    }
-    remember(SECTION_KEY, section);
+    let Some((section, minimum)) = find_target(target) else { return false };
+    open_section(section);
+    *level = (*level).max(minimum);
     true
 }
 
@@ -578,34 +660,9 @@ fn ping_row<R>(ui: &mut Ui, target: &str, body: impl FnOnce(&mut Ui) -> R) -> R 
 /// Selects a Settings section by its normalized name for `paseo-manager` UI navigation
 /// and raises `level` when the target section requires a higher settings level.
 pub fn open_section_by_name(name: &str, level: &mut SettingsLevel) -> bool {
-    let section = match name.trim().to_ascii_lowercase().as_str() {
-        "appearance" | "theme" => SettingsSection::Appearance,
-        "animations" | "animations & effects" | "motion" => SettingsSection::Animations,
-        "typography" | "fonts" | "text" => SettingsSection::Typography,
-        "chat" | "composer" => SettingsSection::Chat,
-        "notifications" | "alerts" => SettingsSection::Notifications,
-        "better_paseo" | "better-paseo" => SettingsSection::BetterPaseo,
-        "sidebar" => SettingsSection::Sidebar,
-        "keybindings" | "shortcuts" | "keyboard" => SettingsSection::Keybindings,
-        "agents" | "providers" | "agent_profiles" | "agent-profiles" => SettingsSection::Agents,
-        "voice" | "dictation" => SettingsSection::Voice,
-        "skills" => SettingsSection::Skills,
-        "budgets" => SettingsSection::Budgets,
-        "git" | "worktrees" => SettingsSection::Git,
-        "bug_reports" | "bug-reports" => SettingsSection::BugReports,
-        "plugins" => SettingsSection::Plugins,
-        "connection" | "hosts" => SettingsSection::Connection,
-        "local_daemon" | "local-daemon" | "daemon" => SettingsSection::LocalDaemon,
-        "doctor" => SettingsSection::Doctor,
-        "experimental" | "labs" | "preview" => SettingsSection::Experimental,
-        "updates" => SettingsSection::Updates,
-        _ => return false,
-    };
-    let min_level = section.minimum();
-    if *level < min_level {
-        *level = min_level;
-    }
-    remember(SECTION_KEY, section);
+    let Some(section) = SettingsSection::named(name) else { return false };
+    open_section(section);
+    *level = (*level).max(section.minimum());
     true
 }
 
@@ -643,6 +700,7 @@ pub fn show_settings_screen(
     local_agents: LocalAgents,
     microvm_install: &super::microvm::InstallView,
     keybinding_recorder: &mut Option<ShortcutRecorder>,
+    new_chat: &mut ModelChoice,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -652,6 +710,13 @@ pub fn show_settings_screen(
     } else {
         recall::<SettingsSection>(SECTION_KEY).unwrap_or_default()
     };
+    if recall::<bool>(REVEAL_KEY).unwrap_or(false) {
+        crate::session::remember_flag(REVEAL_KEY, false);
+        if config.settings_level < section.minimum() {
+            config.settings_level = section.minimum();
+            action.config_changed = true;
+        }
+    }
 
     page(ui, "paseo_settings_screen", PAGE_WIDTH, |ui| {
         let prev_spacing_y = ui.spacing().item_spacing.y;
@@ -690,29 +755,8 @@ pub fn show_settings_screen(
             action.config_changed |= search::show(ui, &p, &mut section, &mut config.settings_level);
             ui.add_space(12.0);
             let levels = SettingsLevel::ALL.map(|level| (level, level.label()));
-            let count = |level| SettingsSection::ALL.iter().filter(|s| s.minimum() == level).count();
-            let exp_count = count(SettingsLevel::Experimental);
-            let exp_word = if exp_count == 1 { "section" } else { "sections" };
-            let hint = match config.settings_level {
-                SettingsLevel::Simple => format!(
-                    "{} more sections in Standard, {} in Expert, {} in Experimental. Hidden settings keep their values.",
-                    count(SettingsLevel::Standard),
-                    count(SettingsLevel::Expert),
-                    exp_count,
-                ),
-                SettingsLevel::Standard => format!(
-                    "{} more sections in Expert, {} in Experimental. Search includes all levels.",
-                    count(SettingsLevel::Expert),
-                    exp_count,
-                ),
-                SettingsLevel::Expert => format!(
-                    "{exp_count} more {exp_word} in Experimental. Search includes all levels.",
-                ),
-                SettingsLevel::Experimental => {
-                    "All sections and controls are visible, including opt-in Experimental previews.".to_owned()
-                }
-            };
-            setting_row(ui, &p, "Settings level", &hint, |ui| {
+            let hint = |level: SettingsLevel| format!("{} Search covers every level, and hidden settings keep their values.", level.description());
+            setting_row(ui, &p, "Settings level", &hint(config.settings_level), |ui| {
                 if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
                     config.settings_level = level;
                     action.config_changed = true;
@@ -757,6 +801,7 @@ pub fn show_settings_screen(
                 local_agents,
                 microvm_install,
                 keybinding_recorder,
+                new_chat,
                 &mut section,
                 &mut action,
             );
@@ -827,6 +872,7 @@ pub fn show_settings_screen(
                 local_agents,
                 microvm_install,
                 keybinding_recorder,
+                new_chat,
                 &mut section,
                 &mut action,
             );
@@ -834,11 +880,7 @@ pub fn show_settings_screen(
     });
 
     if action.open_experimental {
-        if config.settings_level < SettingsLevel::Experimental {
-            config.settings_level = SettingsLevel::Experimental;
-            action.config_changed = true;
-        }
-        section = SettingsSection::Experimental;
+        go_to(&mut section, SettingsSection::Experimental);
     }
 
     if section != SettingsSection::Keybindings {
@@ -1004,10 +1046,12 @@ fn show_section_body(
     local_agents: LocalAgents,
     microvm_install: &super::microvm::InstallView,
     keybinding_recorder: &mut Option<ShortcutRecorder>,
+    new_chat: &mut ModelChoice,
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    let title = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ui_row(44.0)));
     let offer_connection = !daemon.connected
         && daemon.config.is_none()
         && matches!(section, SettingsSection::Agents | SettingsSection::Voice | SettingsSection::Git);
@@ -1019,13 +1063,18 @@ fn show_section_body(
         }
         SettingsSection::Animations => action.config_changed |= animations::show(ui, config, p),
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
-        SettingsSection::Chat => show_chat_section(ui, config, p, action),
+        SettingsSection::Chat => {
+            new_chat::show(ui, p, daemon.providers, new_chat);
+            section_gap(ui);
+            show_chat_section(ui, config, p, action);
+        }
         SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, plugins_view, action),
         SettingsSection::Keybindings => {
             action.config_changed |= keybindings::show(ui, &mut config.keybindings, p, keybinding_recorder);
         }
+        SettingsSection::Manager => manager::show(ui, config, p, plugins_view, action),
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon, config.settings_level),
         SettingsSection::Voice => {
             show_voice_shortcuts_section(ui, config, p, action);
@@ -1038,7 +1087,7 @@ fn show_section_body(
                 action.config_changed = true;
             }
             section_gap(ui);
-            let before = (config.review_manager_dictation_before_send, config.instant_manager_commands, config.log_manager_requests);
+            let before = config.review_manager_dictation_before_send;
             let outcome = voice_settings::show(
                 ui,
                 p,
@@ -1051,7 +1100,7 @@ fn show_section_body(
                     drafts: voice.drafts,
                 },
             );
-            action.config_changed |= before != (config.review_manager_dictation_before_send, config.instant_manager_commands, config.log_manager_requests);
+            action.config_changed |= before != config.review_manager_dictation_before_send;
             action.daemon_patch = outcome.daemon_patch;
             action.voice_action = outcome.action;
         }
@@ -1083,23 +1132,28 @@ fn show_section_body(
         }
         SettingsSection::LocalDaemon => {
             updates::show_install(ui, config, p, hexu_updates);
-            daemon_control::show(ui, p, daemon_control_state, &mut hexu_updates.installer, local_agents);
+            let level = config.settings_level;
+            daemon_control::show(ui, p, daemon_control_state, &mut hexu_updates.installer, local_agents, level, active_section);
         }
+        SettingsSection::Performance => action.config_changed |= performance::show(ui, config, p),
         SettingsSection::Doctor => doctor::show(ui, p, active_section),
-        SettingsSection::Experimental => show_experimental_section(ui, config, p, microvm_install, action),
+        SettingsSection::Experimental => {
+            show_experimental_section(ui, config, p, microvm_install, plugins_view, action);
+        }
         SettingsSection::Updates => {
             updates::show(ui, config, p, build, hexu_updates, local_agents, action)
         }
     }
+    mark_title(ui, p, section, title);
     if offer_connection {
         ui.add_space(10.0);
         if TextButton::new(ButtonKind::Secondary, "Open Connection").icon(Icon::Plug).show(ui, p).clicked() {
-            *active_section = SettingsSection::Connection;
+            go_to(active_section, SettingsSection::Connection);
         }
     }
-    if let Some((next, hint)) = level_hint(section, config.settings_level) {
+    if let Some((next, hint)) = search::hidden_groups(section, config.settings_level).filter(|_| !offer_connection) {
         section_gap(ui);
-        let button = TextButton::new(ButtonKind::Secondary, hint).icon(Icon::SlidersHorizontal);
+        let button = TextButton::new(ButtonKind::Secondary, &hint).icon(Icon::SlidersHorizontal);
         let short = format!("Switch to {}", next.label());
         let button = if button.width(ui) > ui.available_width() {
             TextButton::new(ButtonKind::Secondary, &short)
@@ -1113,20 +1167,17 @@ fn show_section_body(
     }
 }
 
-fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, &'static str)> {
-    use SettingsLevel::{Expert, Simple, Standard};
-    use SettingsSection::*;
-    match (section, level) {
-        (Typography, Simple) => Some((Standard, "Show fonts and widths in Standard")),
-        (Chat, Simple) => Some((Standard, "Show conversation options in Standard")),
-        (Notifications, Simple) => Some((Standard, "Show alert events in Standard")),
-        (Agents, Standard) => Some((Expert, "Show advanced agent settings in Expert")),
-        (Plugins, Standard | Expert) => {
-            Some((SettingsLevel::Experimental, "Show compiled plugins in Experimental"))
-        }
-        (Updates, Simple | Standard) => Some((Expert, "Show frame timing in Expert")),
-        _ => None,
+/// Points at the title of the page for a target that names the section itself, and for a search result whose group
+/// is not on the page now, because the daemon lacks it or still has to answer.
+fn mark_title(ui: &mut Ui, p: &Palette, section: SettingsSection, title: Rect) {
+    if let Some(target) = super::ping::active_target(ui.ctx())
+        && let Some(name) = target.strip_prefix("settings.")
+        && !CONTROLS.iter().any(|(id, ..)| *id == name)
+        && SettingsSection::named(name) == Some(section)
+    {
+        super::ping::mark(ui, &target, title);
     }
+    search::show_title_instead(ui, p, title);
 }
 
 fn show_experimental_section(
@@ -1134,43 +1185,116 @@ fn show_experimental_section(
     config: &mut AppConfig,
     p: &Palette,
     microvm_install: &super::microvm::InstallView,
+    plugins: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
-    ping_row(ui, "settings.experimental", |ui| {
-        let detail = "Opt-in features under active development. They can change, have rough edges or be removed.";
-        group_heading(ui, p, Icon::Sparkles, "Experimental", detail);
-    });
-    card(ui, p, |ui| {
-        for (idx, feature) in EXPERIMENTAL_FEATURES.iter().enumerate() {
-            if idx > 0 {
-                row_rule(ui, p);
+    let detail = "Opt-in features under active development. They can change, have rough edges or be removed.";
+    group_heading(ui, p, Icon::Sparkles, "Experimental", detail);
+    let (agents, for_plugins) = EXPERIMENTAL_FEATURES.split_at(EXPERIMENTAL_PLUGINS_AT);
+    for (title, detail, features) in [
+        ("Agents and resources", "How and where agents run.", agents),
+        ("Plugin interfaces", "How hexu loads the interfaces of plugins.", for_plugins),
+    ] {
+        section_heading(ui, p, title, detail);
+        card(ui, p, |ui| {
+            for (idx, feature) in features.iter().enumerate() {
+                if idx > 0 {
+                    row_rule(ui, p);
+                }
+                show_experimental_feature(ui, config, p, feature, microvm_install, action);
             }
-            let target = format!("settings.{}", feature.id);
-            ping_row(ui, &target, |ui| {
-                ui.push_id(feature.id, |ui| {
-                    let mut is_on = (feature.get)(config);
-                    let rect = setting_row_with(ui, p, (feature.title, feature.description, p.foreground_muted), |ui| {
-                        if toggle_switch(ui, p, &mut is_on, feature.title) {
-                            (feature.set)(config, is_on);
-                            (feature.on_toggle)(is_on, action);
-                            action.config_changed = true;
-                        }
-                    });
-                    search::highlight(ui, p, feature.title, rect);
-                    if feature.id == "microvm" && is_on {
-                        super::microvm::settings(ui, p, &mut config.microvm, microvm_install, action);
-                    }
-                });
-            });
-        }
-    });
-    if enabled_experimental_count(config) > 0 {
+        });
+        section_gap(ui);
+    }
+    show_experimental_plugins(ui, p, plugins, action);
+    let enabled = enabled_experimental_count(config);
+    let asking = egui::Id::unique("settings_experimental_reset");
+    if enabled > 0 {
         ui.add_space(12.0);
         let button = TextButton::new(ButtonKind::Secondary, "Turn all off").icon(Icon::RotateCcw);
         if button.show(ui, p).clicked() {
-            reset_experimental_features(config, action);
+            ui.data_mut(|d| d.insert_temp(asking, true));
         }
     }
+    if ui.data(|d| d.get_temp::<bool>(asking)).unwrap_or(false) {
+        let content = |ui: &mut Ui| {
+            let kept = "Their options stay saved. Plugins of the daemon keep their state.";
+            ui.label(muted(p, kept));
+        };
+        let title = format!("Turn off {}?", plural(enabled, "experimental feature"));
+        let confirm = TextButton::new(ButtonKind::Danger, "Turn off");
+        if let Some(confirmed) = confirm_dialog(ui.ctx(), p, "reset_experimental", 420.0, &title, content, confirm) {
+            ui.data_mut(|d| d.remove::<bool>(asking));
+            if confirmed {
+                reset_experimental_features(config, action);
+            }
+        }
+    }
+}
+
+fn show_experimental_feature(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    feature: &ExperimentalFeature,
+    microvm_install: &super::microvm::InstallView,
+    action: &mut SettingsAction,
+) {
+    let target = format!("settings.{}", feature.id);
+    ping_row(ui, &target, |ui| {
+        ui.push_id(feature.id, |ui| {
+            let mut is_on = (feature.get)(config);
+            setting_row(ui, p, feature.title, feature.description, |ui| {
+                if toggle_switch(ui, p, &mut is_on, feature.title) {
+                    (feature.set)(config, is_on);
+                    (feature.on_toggle)(is_on, action);
+                    action.config_changed = true;
+                }
+            });
+            show_risk(ui, p, feature.risk);
+            if feature.id == "microvm" && is_on {
+                super::microvm::settings(ui, p, &mut config.microvm, microvm_install, action);
+            }
+        });
+    });
+}
+
+fn show_risk(ui: &mut Ui, p: &Palette, risk: &str) {
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+        badge(ui, p, Tone::Warning, "Experimental");
+        ui.label(muted(p, risk));
+    });
+}
+
+/// The experimental plugins of the daemon, which are turned on there and not in the settings file of this app.
+fn show_experimental_plugins(ui: &mut Ui, p: &Palette, plugins: PluginsView<'_>, action: &mut SettingsAction) {
+    section_heading(ui, p, "Daemon plugins", "Turning one on affects everyone using this daemon.");
+    card(ui, p, |ui| {
+        for (idx, &(id, title, description, risk)) in EXPERIMENTAL_DAEMON_PLUGINS.iter().enumerate() {
+            if idx > 0 {
+                row_rule(ui, p);
+            }
+            let plugin = plugins.plugins.iter().find(|plugin| crate::plugins::same_plugin_id(&plugin.id, id));
+            ui.push_id(id, |ui| {
+                setting_row(ui, p, title, description, |ui| match plugin {
+                    Some(plugin) => {
+                        let mut is_on = plugin.enabled;
+                        ui.add_enabled_ui(plugins.connected, |ui| {
+                            if toggle_switch(ui, p, &mut is_on, title) {
+                                action.plugin_action = Some(PluginAction::SetEnabled(plugin.id.clone(), is_on));
+                            }
+                        });
+                    }
+                    None => {
+                        ui.label(muted(p, if plugins.connected { "Not installed" } else { "Not connected" }));
+                    }
+                });
+                show_risk(ui, p, risk);
+            });
+        }
+    });
 }
 
 fn show_appearance_section(
@@ -1180,7 +1304,7 @@ fn show_appearance_section(
     plugin_themes: &[(String, AotPluginTheme)],
     action: &mut SettingsAction,
 ) {
-    let ping_active = super::ping::active_target(ui.ctx()).is_some();
+    let pointing = super::ping::active_target(ui.ctx()).is_some() || search::is_pointing(ui);
     let current = config.active_plugin_theme.is_none().then_some(config.theme);
     let themes_key = {
         use std::hash::{Hash, Hasher};
@@ -1194,7 +1318,7 @@ fn show_appearance_section(
     let themes_part = crate::pane::Part {
         key: themes_key,
         // The menus of Auto stay up to date while open.
-        live: ping_active || current == Some(ThemeKind::Auto),
+        live: pointing || current == Some(ThemeKind::Auto),
         exact_clip: true,
         ..crate::pane::Part::new(crate::pane::Pane::Page, ui.scope_id().with("settings_appearance_themes"))
     };
@@ -1263,11 +1387,6 @@ fn show_appearance_section(
         }
         0.0
     });
-    let refresh_hz = ui
-        .input(|i| i.viewport().monitor_refresh_rate)
-        .filter(|rate| rate.is_finite() && *rate > 0.0)
-        .map(|rate| rate.round() as u32);
-    let shift_down = ui.input(|i| i.modifiers.shift);
     let rest_key = {
         use std::hash::{Hash, Hasher};
         let mut h = crate::ui::widgets::FxHasher::default();
@@ -1277,19 +1396,9 @@ fn show_appearance_section(
             config.titlebar_style as u8,
             config.density as u8,
             config.terminal_theme as u8,
-            config.spellcheck,
             config.zen_mode,
-            config.animate_interface,
-        )
-            .hash(&mut h);
-        (
-            config.animate_home,
             config.settings_level as u8,
-            config.vsync,
-            config.max_fps,
             config.ui_font_size.to_bits(),
-            refresh_hz,
-            shift_down && config.effective_max_fps().is_some(),
         )
             .hash(&mut h);
         for (id, theme) in plugin_themes {
@@ -1299,39 +1408,17 @@ fn show_appearance_section(
     };
     let rest_part = crate::pane::Part {
         key: rest_key,
-        live: ping_active,
+        live: pointing,
         exact_clip: true,
         ..crate::pane::Part::new(crate::pane::Pane::Page, ui.scope_id().with("settings_appearance_rest"))
     };
     crate::pane::row(ui, rest_part, |ui| {
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    #[cfg(not(target_os = "ios"))]
-    {
-        section_gap(ui);
-        section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
-        card(ui, p, |ui| {
-            preview::window(ui, p, config.titlebar_style);
-            let detail = if p.classic_controls() {
-                "Windows 2000, Windows XP, Mac OS 9 and NeXTSTEP always use their classic titlebars."
-            } else {
-                config.titlebar_style.description()
-            };
-            let choices = TitlebarStyle::ALL.map(|style| (style, style.label()));
-            ping_row(ui, "settings.window_titlebar", |ui| {
-                setting_row(ui, p, "Window titlebar", detail, |ui| {
-                    if let Some(style) = segmented_control(ui, p, &choices, config.titlebar_style)
-                        && style != config.titlebar_style
-                    {
-                        config.titlebar_style = style;
-                        action.config_changed = true;
-                    }
-                });
-            });
-        });
-    }
     section_gap(ui);
-    section_heading(ui, p, "Density", "Spacing in the sidebar and between messages.");
-    action.config_changed |= preview::density(ui, p, config);
+    action.config_changed |= ping_row(ui, "settings.density", |ui| {
+        section_heading(ui, p, "Density", "Spacing in the sidebar and between messages.");
+        preview::density(ui, p, config)
+    });
     section_gap(ui);
     ping_row(ui, "settings.terminal_style", |ui| {
         section_heading(
@@ -1358,20 +1445,6 @@ fn show_appearance_section(
         ui.spacing_mut().item_spacing = Vec2::ZERO;
     });
     section_gap(ui);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        section_heading(ui, p, "Editor", "Writing messages.");
-        card(ui, p, |ui| {
-            let title = "Spellcheck";
-            let detail = "Underline misspelled English words. Right-click a word for suggestions.";
-            ping_row(ui, "settings.spellcheck", |ui| {
-                setting_row(ui, p, title, detail, |ui| {
-                    action.config_changed |= toggle_switch(ui, p, &mut config.spellcheck, title);
-                });
-            });
-        });
-        section_gap(ui);
-    }
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
         let title = "Zen Mode";
@@ -1382,27 +1455,30 @@ fn show_appearance_section(
             });
         });
     });
-    section_gap(ui);
-    section_heading(ui, p, "Frame rate", "How often the window is drawn while something moves.");
-    card(ui, p, |ui| {
-        let title = "VSync";
-        let detail = "Match the refresh rate of the display. Off draws as many frames as possible, which uses more power and may tear.";
-        ping_row(ui, "settings.vsync", |ui| {
-            setting_row(ui, p, title, detail, |ui| {
-                action.config_changed |= toggle_switch(ui, p, &mut config.vsync, title);
-            });
+    #[cfg(not(target_os = "ios"))]
+    if config.settings_level >= SettingsLevel::Standard {
+        section_gap(ui);
+        section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
+        card(ui, p, |ui| {
+            preview::window(ui, p, config.titlebar_style);
+            let detail = if p.classic_controls() {
+                "Windows 2000, Windows XP, Mac OS 9 and NeXTSTEP always use their classic titlebars."
+            } else {
+                config.titlebar_style.description()
+            };
+            let choices = TitlebarStyle::ALL.map(|style| (style, style.label()));
+            ping_row(ui, "settings.window_titlebar", |ui| ping_row(ui, "settings.titlebar", |ui| {
+                setting_row(ui, p, "Window titlebar", detail, |ui| {
+                    if let Some(style) = segmented_control(ui, p, &choices, config.titlebar_style)
+                        && style != config.titlebar_style
+                    {
+                        config.titlebar_style = style;
+                        action.config_changed = true;
+                    }
+                });
+            }));
         });
-        row_rule(ui, p);
-        action.config_changed |= ping_row(ui, "settings.max_fps", |ui| show_max_fps_rows(ui, p, config));
-        let refresh_hz = ui
-            .input(|i| i.viewport().monitor_refresh_rate)
-            .filter(|rate| rate.is_finite() && *rate > 0.0)
-            .map(|rate| rate.round() as u32);
-        if let Some(hint) = vsync_cap_hint(config.vsync, config.effective_max_fps(), refresh_hz) {
-            ui.add_space(10.0);
-            notice(ui, p, Icon::Info, Tone::Neutral, &hint);
-        }
-    });
+    }
     0.0
     });
 }
@@ -1980,7 +2056,6 @@ fn show_typography_section(
     });
 
     if config.settings_level < SettingsLevel::Standard {
-        changed |= split_view(ui, p, config);
         action.config_changed |= changed;
         return;
     }
@@ -1988,9 +2063,9 @@ fn show_typography_section(
     section_heading(ui, p, "Code font", "Draws code and terminals.");
     card(ui, p, |ui| {
         let about = mono_font_note(ui.ctx(), &config.mono_font);
-        ping_row(ui, "settings.mono_font", |ui| {
+        ping_row(ui, "settings.mono_font", |ui| ping_row(ui, "settings.terminal_font", |ui| {
             setting_row(ui, p, "Font", about, |ui| changed |= mono_font_select(ui, p, &mut config.mono_font));
-        });
+        }));
         row_rule(ui, p);
         ui.add_space(4.0);
         for (bold, italic, sample) in [
@@ -2385,37 +2460,42 @@ fn show_chat_section(
     action: &mut SettingsAction,
 ) {
     let mut changed = false;
-    group_heading(ui, p, Icon::MessageSquare, "Composer", "How messages are sent during a turn.");
+    section_heading(ui, p, "Composer", "How you write and send messages.");
     preview::conversation(ui, p, config);
     ui.add_space(12.0);
     card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Send with",
-            config.send_shortcut.description(),
-            |ui| {
+        ping_row(ui, "settings.send_shortcut", |ui| {
+            setting_row(ui, p, "Send with", config.send_shortcut.description(), |ui| {
                 let choices = SendShortcut::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.send_shortcut) {
                     config.send_shortcut = next;
                     changed = true;
                 }
-            },
-        );
+            });
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            row_rule(ui, p);
+            let title = "Spellcheck";
+            let detail = "Underline misspelled English words. Right-click a word for suggestions.";
+            ping_row(ui, "settings.spellcheck", |ui| {
+                setting_row(ui, p, title, detail, |ui| {
+                    changed |= toggle_switch(ui, p, &mut config.spellcheck, title);
+                });
+            });
+        }
+        if config.settings_level < SettingsLevel::Standard {
+            return;
+        }
         row_rule(ui, p);
-        setting_row(
-            ui,
-            p,
-            "While an agent is running",
-            config.send_behavior.description(config.send_shortcut),
-            |ui| {
-                let choices = SendBehavior::ALL.map(|c| (c, c.label()));
-                if let Some(next) = segmented_control(ui, p, &choices, config.send_behavior) {
-                    config.send_behavior = next;
-                    changed = true;
-                }
-            },
-        );
+        let detail = config.send_behavior.description(config.send_shortcut);
+        setting_row(ui, p, "While an agent is running", detail, |ui| {
+            let choices = SendBehavior::ALL.map(|c| (c, c.label()));
+            if let Some(next) = segmented_control(ui, p, &choices, config.send_behavior) {
+                config.send_behavior = next;
+                changed = true;
+            }
+        });
     });
 
     section_gap(ui);
@@ -2755,7 +2835,7 @@ fn show_notifications_section(
             return;
         }
         section_gap(ui);
-        section_heading(ui, p, "Events", "These choices apply only in Standard mode.");
+        section_heading(ui, p, "Events", "Which events alert you when Standard is selected above.");
         ui.add_enabled_ui(config.alert_mode() == AlertMode::Standard, |ui| {
             card(ui, p, |ui| {
                 let reasons = &mut config.alerts;
@@ -2794,9 +2874,9 @@ fn show_better_paseo_section(
     group_heading(
         ui,
         p,
-        Icon::Sparkles,
-        "Better Paseo",
-        "Customize the conversation timeline and Tasks board.",
+        Icon::SquareKanban,
+        "Timeline & tasks",
+        "Better Paseo adds details and actions to conversations, and a board of tasks.",
     );
     preview::conversation(ui, p, config);
     ui.add_space(12.0);
@@ -2896,21 +2976,6 @@ fn show_better_paseo_section(
             setting_row(
                 ui,
                 p,
-                "Sidebar card",
-                "Task counts at the top of the sidebar.",
-                |ui| {
-                    changed |= toggle_switch(
-                        ui,
-                        p,
-                        &mut bp.sidebar_tasks_card,
-                        "Sidebar card",
-                    );
-                },
-            );
-            row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
                 "Board",
                 "Show agents in lanes. Turn off to group workspaces in a list.",
                 |ui| {
@@ -2955,16 +3020,6 @@ fn show_sidebar_section(
     preview::sidebar(ui, p, config, &tools);
     ui.add_space(12.0);
     card(ui, p, |ui| {
-        ping_row(ui, "settings.density", |ui| {
-            setting_row(ui, p, "Density", config.density.description(), |ui| {
-                let choices = DensityPreset::ALL.map(|c| (c, c.label()));
-                if let Some(next) = segmented_control(ui, p, &choices, config.density) {
-                    config.density = next;
-                    changed = true;
-                }
-            });
-        });
-        row_rule(ui, p);
         setting_row(ui, p, "Sort order", "Pinned workspaces stay on top.", |ui| {
             let choices = SidebarSort::ALL.map(|c| (c, c.label()));
             if let Some(next) = segmented_control(ui, p, &choices, config.sidebar_sort) {
@@ -3002,43 +3057,12 @@ fn show_sidebar_section(
         );
     });
     section_gap(ui);
-    group_heading(ui, p, Icon::Pin, "Sections & Manager", "Reorder sections and choose which ones open on startup.");
+    section_heading(ui, p, "Sections", "Reorder sections and choose which ones open on startup.");
     card(ui, p, |ui| {
         changed |= sidebar_options::sections(ui, config, p);
-        row_rule(ui, p);
-        ping_row(ui, "settings.manager_name", |ui| {
-            setting_row(
-                ui,
-                p,
-                "Manager name",
-                "Leave blank to use Manager.",
-                |ui| {
-                    let resp = text_field(
-                        ui,
-                        p,
-                        "settings_manager_name",
-                        &mut config.manager_name,
-                        "Manager",
-                        176.0,
-                        FieldStyle::default(),
-                    );
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::TextInput,
-                            ui.is_enabled(),
-                            "Manager name",
-                        )
-                    });
-                    if resp.changed() {
-                        changed = true;
-                        action.manager_name_changed = true;
-                    }
-                },
-            );
-        });
     });
     section_gap(ui);
-    group_heading(ui, p, Icon::LayoutGrid, "Tools & categories", "Pin favorites above the folds. Hiding tools keeps their plugins enabled.");
+    section_heading(ui, p, "Tools & categories", "Pin favorites above the folds. Hiding tools keeps their plugins enabled.");
     changed |= sidebar_options::tools(ui, config, p, &tools);
     ui.add_space(12.0);
     let asking = egui::Id::unique("settings_sidebar_reset");
@@ -3047,7 +3071,7 @@ fn show_sidebar_section(
     }
     if ui.data(|d| d.get_temp::<bool>(asking)).unwrap_or(false) {
         let content = |ui: &mut Ui| {
-            let lost = "Pins, hidden tools, section order, list options and the Manager chat name go back to their defaults.";
+            let lost = "Pins, hidden tools, section order and list options go back to their defaults.";
             ui.label(muted(p, lost));
         };
         let confirm = TextButton::new(ButtonKind::Danger, "Reset sidebar");
@@ -3055,7 +3079,6 @@ fn show_sidebar_section(
         if let Some(confirmed) = confirm_dialog(ui.ctx(), p, "reset_sidebar", 420.0, title, content, confirm) {
             ui.data_mut(|d| d.remove::<bool>(asking));
             if confirmed {
-                action.manager_name_changed |= !config.manager_name.is_empty();
                 config.reset_sidebar();
                 action.sidebar_reset = true;
                 changed = true;
@@ -3063,7 +3086,7 @@ fn show_sidebar_section(
         }
     }
     section_gap(ui);
-    group_heading(ui, p, Icon::FolderOpen, "Workspace list details", "Choose what appears in the workspace list.");
+    section_heading(ui, p, "Workspace list details", "Choose what appears in the workspace list.");
     card(ui, p, |ui| {
         setting_row(
             ui,
@@ -3178,7 +3201,7 @@ fn show_connection_section(
                     .show(ui, p)
                     .clicked()
             {
-                *active_section = SettingsSection::LocalDaemon;
+                go_to(active_section, SettingsSection::LocalDaemon);
             }
         });
         row_rule(ui, p);
@@ -3749,7 +3772,7 @@ fn show_git_section(
     card(ui, p, |ui| {
         let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
         let subtitle = match &offered {
-            Some(_) => "Run ugit in place of git.",
+            Some(_) => "Experimental. Run ugit in place of git.",
             None => "This daemon only runs git.",
         };
         let mut unavailable = false;
@@ -3780,7 +3803,7 @@ fn show_worktree_settings(
     saving: bool,
     action: &mut SettingsAction,
 ) {
-    group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where the daemon creates managed worktrees.");
+    section_heading(ui, p, "Worktrees", "Where the daemon creates managed worktrees.");
     let Some(worktrees) = worktrees else {
         let why = "This daemon has no worktree settings. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Info, why);
@@ -3950,7 +3973,9 @@ pub(super) fn setting_row_with(
     } else {
         paint_truncated_text(ui.painter(), rect.left(), line, max_width, subtitle, font, color);
     }
-    rect.with_max_x(text_right)
+    let text = rect.with_max_x(text_right);
+    search::highlight(ui, p, title, text);
+    text
 }
 
 /// A [`setting_row`] with a dot of `color` before its title.
@@ -3981,6 +4006,175 @@ pub(super) fn status_row_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{AppState, ConnectionState};
+
+    /// Settings beside a daemon that has every setting, with a healthy local installation.
+    pub(super) fn with_everything() -> (egui::Context, AppState) {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        doctor::healthy(&ctx);
+        state.config.animate_interface = false;
+        state.active_view = ActiveView::Settings;
+        let mut info = crate::protocol::ServerInfo::default();
+        let features = &mut info.features;
+        for feature in [
+            &mut features.agent_profiles, &mut features.agent_config_apply, &mut features.clipboard_sync,
+            &mut features.daemon_status_rpc, &mut features.lan_pairing, &mut features.metadata_generation_instructions,
+            &mut features.plugin_registry, &mut features.skill_management, &mut features.speech_settings,
+            &mut features.usage_setting,
+        ] {
+            *feature = true;
+        }
+        state.connection = ConnectionState::Connected(info);
+        state.providers = vec![crate::protocol::ProviderSnapshotEntry {
+            provider: "codex".into(), label: Some("Codex".into()), enabled: Some(true), ..Default::default()
+        }];
+        state.daemon_config = Some(serde_json::from_value(json!({
+            "agentProfiles": [], "agentShell": null, "appendSystemPrompt": "", "autoArchiveAfterMerge": false,
+            "defaultSystemPrompt": true, "enableTerminalAgentHooks": false, "idleRuntimeCleanup": true,
+            "resumeOnStartup": true, "resumePrompt": "", "usage": {"enabled": true}, "tools": {"enabled": true},
+            "metadataGeneration": {"instructions": ""}, "workspaceSandbox": {"mode": "auto"},
+            "git": {"maxProcessConcurrency": 4, "maxProcessesPerSecond": 8, "useUgit": false},
+            "worktrees": {"root": "/work/trees"},
+            "features": {"dictation": {"enabled": true, "stt": {"provider": "local"}}, "voiceMode": {"enabled": true}},
+        })).unwrap());
+        state.plugins = serde_json::from_value(json!([
+            {"id": "agent-freeze", "status": "disabled"}, {"id": "shared-board", "status": "disabled"},
+        ])).unwrap();
+        state.daemon_control = daemon_control::tests::seeded_state(true);
+        (ctx, state)
+    }
+
+    pub(super) struct Shown {
+        pub texts: Vec<String>,
+        pub nodes: Vec<(egui::accesskit::Role, String, Rect)>,
+    }
+
+    /// One frame of the Settings screen on its own, tall enough for every page.
+    pub(super) fn show_screen(ctx: &egui::Context, state: &mut AppState, width: f32) -> Shown {
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+                _ => {}
+            }
+        }
+        let p = state.palette;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 9000.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::ui::ping::begin_frame(ui.ctx(), 0.0);
+            egui::CentralPanel::default().show(ui, |ui| crate::ui::settings_view::show_settings(ui, state, &p));
+        });
+        let tree = output.platform_output.accesskit_update.take().unwrap();
+        let mut texts = Vec::new();
+        output.shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut texts));
+        output.drop_without_applying_deltas();
+        let nodes = tree.nodes.iter().filter_map(|(_, node)| {
+            let bounds = node.bounds()?;
+            let [min, max] = [(bounds.x0, bounds.y0), (bounds.x1, bounds.y1)].map(|(x, y)| Pos2::new(x as f32, y as f32));
+            Some((node.role(), node.label()?.to_owned(), Rect::from_min_max(min, max)))
+        });
+        Shown { texts, nodes: nodes.collect() }
+    }
+
+    #[test]
+    fn every_target_marks_its_control_or_the_title_of_its_page() {
+        let (ctx, mut state) = with_everything();
+        let controls = CONTROLS.iter().map(|&(name, ..)| name.to_owned());
+        let features = EXPERIMENTAL_FEATURES.iter().map(|feature| feature.id.to_owned());
+        let pages = SettingsSection::ALL.iter().map(|section| section.label().to_ascii_lowercase().replace(' ', "_"));
+        for target in controls.chain(features).chain(pages).map(|name| format!("settings.{name}")) {
+            state.config.settings_level = SettingsLevel::Simple;
+            assert!(open_section_for_target(&target, &mut state.config.settings_level), "{target}");
+            let (section, level) = find_target(&target).unwrap();
+            // The page comes from the cache once the target is set.
+            for _ in 0..2 {
+                show_screen(&ctx, &mut state, 1100.0);
+            }
+            assert_eq!(recall::<SettingsSection>(SECTION_KEY), Some(section), "{target}");
+            assert_eq!(state.config.settings_level, level, "{target}");
+            crate::ui::ping::trigger(&ctx, target.as_str(), None);
+            show_screen(&ctx, &mut state, 1100.0);
+            assert!(crate::ui::ping::has_visible_rect(&ctx), "nothing marks {target}");
+            crate::ui::ping::clear(&ctx);
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_page_raises_the_level_and_unfolds_its_name() {
+        let (ctx, mut state) = with_everything();
+        for section in SettingsSection::ALL {
+            state.config.settings_level = SettingsLevel::Simple;
+            crate::session::remember_flag(section.category().0, true);
+            open_section(section);
+            let shown = show_screen(&ctx, &mut state, 1100.0);
+            assert_eq!(state.config.settings_level, section.minimum(), "{section:?}");
+            let is_listed = |(role, label, _): &(egui::accesskit::Role, String, Rect)| {
+                *role == egui::accesskit::Role::Tab && label.starts_with(section.label())
+            };
+            assert!(shown.nodes.iter().any(is_listed), "{section:?}");
+            // Only the link raises it: the level can be lowered on the page afterwards.
+            state.config.settings_level = SettingsLevel::Simple;
+            show_screen(&ctx, &mut state, 1100.0);
+            assert_eq!(state.config.settings_level, SettingsLevel::Simple, "{section:?}");
+        }
+    }
+
+    #[test]
+    fn no_switch_is_on_two_pages_and_every_page_fits_a_narrow_window() {
+        let (ctx, mut state) = with_everything();
+        state.config.settings_level = SettingsLevel::Experimental;
+        let mut seen: HashMap<String, SettingsSection> = HashMap::new();
+        for section in SettingsSection::ALL {
+            open_section(section);
+            for _ in 0..2 {
+                show_screen(&ctx, &mut state, 1100.0);
+            }
+            for (role, label, _) in show_screen(&ctx, &mut state, 1100.0).nodes {
+                if role == egui::accesskit::Role::CheckBox {
+                    let other = seen.insert(label.clone(), section);
+                    assert!(other.is_none_or(|other| other == section), "{label} is in {other:?} and {section:?}");
+                }
+            }
+            for _ in 0..2 {
+                show_screen(&ctx, &mut state, 360.0);
+            }
+            for (_, label, rect) in show_screen(&ctx, &mut state, 360.0).nodes {
+                assert!(rect.right() <= 361.0, "{label} in {section:?} ends at {}", rect.right());
+            }
+        }
+        assert!(seen.len() > 50, "{}", seen.len());
+    }
+
+    #[test]
+    fn the_level_selector_offers_four_levels_and_says_what_each_adds() {
+        let (ctx, mut state) = with_everything();
+        for level in SettingsLevel::ALL {
+            state.config.settings_level = level;
+            let shown = show_screen(&ctx, &mut state, 1100.0);
+            for name in ["Simple", "Standard", "Expert", "Experimental"] {
+                assert!(shown.nodes.iter().any(|(_, label, _)| label == name), "{name} at {level:?}");
+            }
+            assert!(shown.texts.iter().any(|text| text.starts_with(level.description())), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn the_default_agent_changes_what_a_new_chat_starts_with() {
+        let (_, mut state) = with_everything();
+        state.new_workspace.provider = "claude".into();
+        state.new_workspace.mode_id = Some("plan".into());
+        let mut choice = state.new_workspace.agent_choice();
+        choice.model = Some("opus".into());
+        state.new_workspace.choose_agent(choice);
+        assert_eq!(state.new_workspace.mode_id.as_deref(), Some("plan"), "the same agent keeps its mode");
+        state.new_workspace.choose_agent(ModelChoice { provider: "codex".into(), ..Default::default() });
+        let draft = &state.new_workspace;
+        assert_eq!((draft.provider.as_str(), &draft.model, &draft.mode_id), ("codex", &None, &None));
+    }
 
     #[test]
     fn ugit_warning_is_accessible_when_the_git_toggle_is_enabled() {
@@ -4045,31 +4239,94 @@ mod tests {
     }
 
     #[test]
-    fn settings_levels_are_cumulative() {
+    fn every_page_has_its_level_and_category() {
         use SettingsLevel::{Expert, Simple, Standard};
-        use SettingsSection::*;
+        use SettingsSection::{
+            Agents, Animations, Appearance, BetterPaseo, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
+            LocalDaemon, Manager, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
+        };
         let config: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.settings_level, Standard);
-        let simple: Vec<_> = SettingsSection::visible(Simple).collect();
-        let standard: Vec<_> = SettingsSection::visible(Standard).collect();
-        let expert: Vec<_> = SettingsSection::visible(Expert).collect();
-        let experimental: Vec<_> =
-            SettingsSection::visible(SettingsLevel::Experimental).collect();
-        assert!(
-            simple.contains(&Connection)
-                && simple.contains(&LocalDaemon)
-                && simple.contains(&Budgets)
-        );
-        assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
-        assert!(!standard.contains(&Doctor) && expert.contains(&Doctor));
-        assert!(!simple.contains(&SettingsSection::Experimental));
-        assert!(!standard.contains(&SettingsSection::Experimental));
-        assert!(!expert.contains(&SettingsSection::Experimental));
-        assert!(experimental.contains(&SettingsSection::Experimental));
-        assert!(simple.iter().all(|item| standard.contains(item)));
-        assert!(standard.iter().all(|item| expert.contains(item)));
-        assert!(expert.iter().all(|item| experimental.contains(item)));
-        assert!(SettingsSection::visible(SettingsLevel::Experimental).eq(SettingsSection::ALL));
+        let pages = [
+            (Simple, "Display", &[Appearance, Typography][..]),
+            (Standard, "Display", &[Animations, Sidebar, Keybindings]),
+            (Simple, "Conversations", &[Chat, Notifications]),
+            (Standard, "Conversations", &[BetterPaseo, Voice]),
+            (Standard, "Agent workflow", &[Agents, Manager, Skills, Plugins, Budgets]),
+            (Expert, "Agent workflow", &[Git]),
+            (Standard, "Hosts", &[Connection, LocalDaemon]),
+            (Simple, "System", &[Updates]),
+            (Standard, "System", &[BugReports]),
+            (Expert, "System", &[Performance, Doctor]),
+            (SettingsLevel::Experimental, "System", &[SettingsSection::Experimental]),
+        ];
+        let listed = pages.iter().flat_map(|&(level, category, sections)| sections.iter().map(move |&s| (s, level, category)));
+        let actual = SettingsSection::ALL.map(|section| (section, section.minimum(), section.category().1));
+        assert!(listed.eq(actual), "{actual:?}");
+        // A level adds pages to those of the level below.
+        let mut shown = Vec::new();
+        for level in SettingsLevel::ALL {
+            let pages: Vec<_> = SettingsSection::visible(level).collect();
+            assert!(shown.iter().all(|section| pages.contains(section)) && pages.len() > shown.len(), "{level:?}");
+            shown = pages;
+        }
+        assert_eq!(shown, SettingsSection::ALL);
+        // No two pages look alike on the left, and the pages of a category follow each other.
+        for (at, section) in SettingsSection::ALL.iter().enumerate() {
+            for other in &SettingsSection::ALL[at + 1..] {
+                assert_ne!(section.label(), other.label());
+                assert_ne!(section.icon(), other.icon(), "{section:?} {other:?}");
+            }
+        }
+        assert_eq!(SettingsSection::ALL.chunk_by(|a, b| a.category() == b.category()).count(), 5);
+    }
+
+    #[test]
+    fn names_from_older_versions_still_open_their_page() {
+        for section in SettingsSection::ALL {
+            assert_eq!(SettingsSection::named(section.label()), Some(section));
+            let saved = serde_json::to_string(&section).unwrap();
+            assert_eq!(serde_json::from_str::<SettingsSection>(&saved).unwrap(), section);
+        }
+        for (name, section) in [
+            ("better_paseo", SettingsSection::BetterPaseo), ("Better Paseo", SettingsSection::BetterPaseo),
+            ("typography", SettingsSection::Typography), ("fonts", SettingsSection::Typography),
+            ("animations", SettingsSection::Animations), ("motion", SettingsSection::Animations),
+            ("keybindings", SettingsSection::Keybindings), ("shortcuts", SettingsSection::Keybindings),
+            ("local_daemon", SettingsSection::LocalDaemon), ("daemon", SettingsSection::LocalDaemon),
+            ("hosts", SettingsSection::Connection), ("providers", SettingsSection::Agents),
+            ("bug_reports", SettingsSection::BugReports), ("bug-reports", SettingsSection::BugReports),
+        ] {
+            assert_eq!(SettingsSection::named(name), Some(section), "{name}");
+        }
+        for saved in ["BetterPaseo", "Typography", "Keybindings", "LocalDaemon", "BugReports"] {
+            assert!(serde_json::from_str::<SettingsSection>(&format!("\"{saved}\"")).is_ok(), "{saved}");
+        }
+        assert_eq!(SettingsSection::named("nowhere"), None);
+    }
+
+    /// The guide of the Manager plugin sends the model to these pages and controls.
+    #[test]
+    fn the_manager_guide_points_at_pages_and_controls_that_exist() {
+        let source = include_str!("../../bundled-plugins/manager/server/settings-guide.ts");
+        let (_, list) = source.split_once("SETTINGS_GUIDE_CATALOG").unwrap();
+        let mut named = Vec::new();
+        for entry in list.split("\n  {\n").skip(1) {
+            let value = |key: &str| {
+                let line = entry.lines().find_map(|line| line.trim().strip_prefix(key)).unwrap_or_else(|| panic!("{key} {entry}"));
+                line.trim().trim_end_matches(',').strip_prefix('"').and_then(|text| text.strip_suffix('"')).map(str::to_owned)
+            };
+            let Some(section) = value("settingsSection:") else { continue };
+            let section = SettingsSection::named(&section).unwrap_or_else(|| panic!("no page {section}"));
+            let target = value("pingTarget:").unwrap_or_else(|| panic!("{section:?} has no target"));
+            if target.starts_with("settings.") {
+                assert_eq!(find_target(&target).unwrap_or_else(|| panic!("no target {target}")).0, section, "{target}");
+            }
+            named.push(section);
+        }
+        for section in SettingsSection::ALL {
+            assert!(named.contains(&section), "the guide leaves out {section:?}");
+        }
     }
 
     #[test]
@@ -4179,7 +4436,8 @@ mod tests {
             out.shapes.iter().any(|c| find(&c.shape, needle))
         };
         assert!(has_text("Terminal style"));
-        assert!(has_text("Spellcheck"));
+        assert!(!has_text("Spellcheck") && !has_text("VSync"), "they have pages of their own");
+        assert!(!has_text("Window titlebar"), "needs Standard");
         for preset in TerminalTheme::ALL {
             assert!(
                 has_text(preset.label()),
@@ -4275,7 +4533,15 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    show_experimental_section(ui, config, &p, &Default::default(), &mut action);
+                    let aot = AotPluginHost::default();
+                    let (gallery, logs) = (crate::plugins::Gallery::default(), HashMap::new());
+                    let board: PluginListItem =
+                        serde_json::from_value(json!({"id": "shared-board", "enabled": false, "status": "disabled"})).unwrap();
+                    let plugins = PluginsView {
+                        connected: true, manager_install: None, repo_host: None, workspace_folder: None, gallery: &gallery,
+                        features: Default::default(), plugins: &[board], catalog: &[], logs: &logs, aot: &aot,
+                    };
+                    show_experimental_section(ui, config, &p, &Default::default(), plugins, &mut action);
                 });
             });
             let update = out
@@ -4368,10 +4634,21 @@ mod tests {
         );
         let initial_fp = experimental_state_fingerprint(&config);
         assert_eq!(initial_fp, 0);
+        let badges = texts.iter().filter(|text| *text == "Experimental").count();
+        assert_eq!(badges, 1 + EXPERIMENTAL_FEATURES.len() + EXPERIMENTAL_DAEMON_PLUGINS.len(), "the title and a badge each");
+        for risk in EXPERIMENTAL_FEATURES.iter().map(|f| f.risk).chain(EXPERIMENTAL_DAEMON_PLUGINS.iter().map(|plugin| plugin.3)) {
+            assert!(!risk.is_empty() && texts.iter().any(|text| text == risk), "{risk}");
+        }
+        assert!(texts.iter().any(|text| text == "Not installed"), "Agent Freeze");
 
-        // Toggle Porffor AOT compiled plugins on.
+        // A plugin of the daemon is turned on there.
+        let (action, controls, _) = click(&ctx, &mut config, &mut time, &controls, "Shared Board");
+        assert!(!action.config_changed);
+        assert!(matches!(action.plugin_action, Some(PluginAction::SetEnabled(id, true)) if id == "shared-board"));
+
+        // Turn compiled plugins on.
         let (action, controls, texts) =
-            click(&ctx, &mut config, &mut time, &controls, "Porffor AOT compiled plugins");
+            click(&ctx, &mut config, &mut time, &controls, "Compiled plugins");
         assert!(action.config_changed);
         assert!(config.experimental_aot_plugins);
         assert_ne!(experimental_state_fingerprint(&config), initial_fp);
@@ -4379,13 +4656,13 @@ mod tests {
             .iter()
             .any(|(name, _)| name == "Turn all off"));
 
-        // Toggle Official daemon plugin catalog on and verify FetchCatalog side effect.
+        // The plugin catalog is fetched once it is on.
         let (action, controls, texts) = click(
             &ctx,
             &mut config,
             &mut time,
             &controls,
-            "Official daemon plugin catalog",
+            "Plugin catalog",
         );
         assert!(action.config_changed);
         assert!(config.experimental_plugin_catalog);
@@ -4414,14 +4691,13 @@ mod tests {
         assert!(round_trip.microvm.enabled);
         assert!(round_trip.experimental_resource_qos && round_trip.auto_optimize);
 
-        // Clicking Reset all experimental features disables all experimental flags.
-        let (action, controls, texts) = click(
-            &ctx,
-            &mut config,
-            &mut time,
-            &controls,
-            "Turn all off",
-        );
+        // All features are turned off only after a question.
+        let (_, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Turn all off");
+        assert!(texts.iter().any(|text| text == "Turn off 4 experimental features?"), "{texts:?}");
+        let (action, controls, _) = click(&ctx, &mut config, &mut time, &controls, "Cancel");
+        assert!(!action.config_changed && enabled_experimental_count(&config) == 4);
+        let (_, controls, _) = click(&ctx, &mut config, &mut time, &controls, "Turn all off");
+        let (action, controls, _) = click(&ctx, &mut config, &mut time, &controls, "Turn off");
         assert!(action.config_changed);
         assert!(!config.experimental_aot_plugins);
         assert!(!config.experimental_plugin_catalog);
@@ -4487,7 +4763,7 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    show_appearance_section(ui, config, &p, &[], &mut action);
+                    action.config_changed |= performance::show(ui, config, &p);
                 });
             });
             out.textures_delta.clear();

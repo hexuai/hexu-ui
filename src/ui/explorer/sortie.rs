@@ -23,7 +23,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     } else if !state.has_plugin("sortie") {
         return setup(ui, state, p, "Set up Sortie", "Install and enable Sortie on the workspace’s daemon.");
     } else if !state.lists_compiled("sortie") {
-        return setup(ui, state, p, "Enable Sortie", "Turn on Run compiled plugins and enable the Sortie UI.");
+        return setup(ui, state, p, "Enable Sortie", "Turn on Compiled plugins in Experimental settings and enable the Sortie UI.");
     } else if state.sortie_explorer_workspace().is_none() {
         Some(("Sortie sessions", "Return to the workspace conversation to use Sortie here."))
     } else {

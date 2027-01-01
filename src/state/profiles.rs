@@ -1,4 +1,5 @@
 use super::{AppState, NewWorkspaceDraft, StagedProviderSwitch};
+use crate::arena::ModelChoice;
 use crate::protocol::{AgentProfile, LaunchProfileMetadata, ProviderSnapshotEntry, CUA_PROFILE_KEY};
 use crate::toast::Toast;
 use std::collections::HashSet;
@@ -56,6 +57,29 @@ impl NewWorkspaceDraft {
         self.provider_options = old.provider_options;
         self.subscription_account_id = profile.account;
         self.daybreak = profile.daybreak;
+    }
+
+    /// The agent and model that a new chat starts with.
+    pub fn agent_choice(&self) -> ModelChoice {
+        ModelChoice {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            thinking_option_id: self.thinking_option_id.clone(),
+        }
+    }
+
+    /// Starts new chats with `choice`, without the options that belong to another provider.
+    pub fn choose_agent(&mut self, choice: ModelChoice) {
+        self.clear_profile();
+        if self.provider != choice.provider {
+            self.mode_id = None;
+            self.provider_options.clear();
+            self.subscription_account_id = None;
+            self.daybreak = None;
+        }
+        self.provider = choice.provider;
+        self.model = choice.model;
+        self.thinking_option_id = choice.thinking_option_id;
     }
 
     fn use_profile(&mut self, profile: &AgentProfile, provider: &ProviderSnapshotEntry) {

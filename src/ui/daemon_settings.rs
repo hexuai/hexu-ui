@@ -315,7 +315,7 @@ fn show_workspace_sandbox_section(
 ) -> Option<Value> {
     section_gap(ui);
     let about = "Archiving a workspace stops its grouped agents, terminals and scripts.";
-    crate::ui::settings::group_heading(ui, p, Icon::Gauge, "Workspace limits", about);
+    crate::ui::settings::section_heading(ui, p, "Workspace limits", about);
     rows(ui, p, |rows| {
         rows.separate();
         let has_limits = ws.enforces_resource_limits != Some(false);
@@ -568,9 +568,9 @@ fn terminal_hooks(rows: &mut Rows<'_>, on: &mut bool, pending: &mut Option<bool>
         return;
     }
     let (question, detail, button) = if next {
-        ("Install terminal agent hooks?", "Paseo will edit agent configuration files on the daemon host to report terminal activity.", "Install hooks")
+        ("Install terminal agent hooks?", "The daemon will edit agent configuration files on its computer to report terminal activity.", "Install hooks")
     } else {
-        ("Remove terminal agent hooks?", "Paseo will remove its hooks from agent configuration files on the daemon host.", "Remove hooks")
+        ("Remove terminal agent hooks?", "The daemon will remove its hooks from agent configuration files on its computer.", "Remove hooks")
     };
     if let Some(accepted) = confirm_dialog(
         rows.ui.ctx(), rows.p, "terminal_hooks", 420.0, question,
@@ -604,7 +604,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         || config.idle_runtime_cleanup.is_some()
         || config.auto_archive_after_merge.is_some();
     let has_prompt = config.default_system_prompt.is_some() || config.append_system_prompt.is_some();
-    if !supports_profiles && !has_agents && level < crate::config::SettingsLevel::Expert {
+    if !supports_profiles && !has_agents && providers.is_empty() && !expert {
         notice(ui, p, Icon::Info, Tone::Neutral, "No standard agent settings are available on this daemon.");
         return None;
     }
@@ -629,7 +629,12 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
     }
     if has_agents {
         gap(ui);
-        crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Changes affect everyone using this daemon.");
+        let about = "Changes affect everyone using this daemon.";
+        if supports_profiles {
+            crate::ui::settings::section_heading(ui, p, "Running agents", about);
+        } else {
+            crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", about);
+        }
         let changed = rows(ui, p, |rows| {
             if expert
                 && let Some(saved) = &mut config.agent_shell
@@ -682,115 +687,9 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         patch = patch.or(changed);
     }
 
-    if level < crate::config::SettingsLevel::Expert {
-        return patch;
-    }
-
-    if let Some(metadata) = metadata {
-        gap(ui);
-        section_heading(ui, p, "Metadata generation", "Instructions for workspace titles, branch names, commits and pull request drafts.");
-        card(ui, p, |ui| {
-            let saved = &metadata.instructions;
-            let draft = &mut drafts.metadata;
-            let mut text = draft.clone().unwrap_or_else(|| saved.clone());
-            let width = ui.available_width();
-            if growing_field(ui, p, "metadata_instructions", &mut text, "Use short, descriptive titles.", width).changed() {
-                *draft = Some(text);
-            }
-            ui.add_space(6.0);
-            ui.label(muted(p, "Leave blank to use the default instructions."));
-            if let Some(value) = save_draft(ui, p, draft, saved, None, saving) {
-                *draft = Some(value.clone());
-                patch = Some(json!({ "metadataGeneration": { "instructions": value } }));
-            }
-        });
-    }
-
-    if has_prompt {
-        gap(ui);
-        section_heading(ui, p, "System prompt", "Added to the instructions of every agent.");
-        let changed = rows(ui, p, |rows| {
-            rows.switch(
-                &mut config.default_system_prompt,
-                "Built-in system prompt",
-                "Include built-in instructions for enabled tools, including progress reporting.",
-                |on| json!({ "defaultSystemPrompt": on }),
-            );
-            if let Some(saved) = &mut config.append_system_prompt {
-                rows.separate();
-                field_label(rows.ui, p, "Your instructions");
-                let prompts = ("Always keep replies concise.", "");
-                let draft = &mut drafts.system_prompt;
-                if let Some(text) = prompt_field(rows.ui, p, "system_prompt", saved, draft, prompts) {
-                    rows.patch = Some(json!({ "appendSystemPrompt": text }));
-                }
-            }
-        });
-        patch = patch.or(changed);
-    }
-
-    let has_legacy_browser_tools = config.browser_tools.is_some();
-    if let Some(tools) = &mut config.tools {
-        gap(ui);
-        section_heading(ui, p, "Tools", "Choose which built-in tools agents can use.");
-        let changed = rows(ui, p, |rows| {
-            rows.switch(
-                &mut tools.enabled,
-                "Give tools to agents",
-                "Turning this off disables both built-in and plugin tools.",
-                |on| json!({ "tools": { "enabled": on } }),
-            );
-            if tools.enabled == Some(false) {
-                return;
-            }
-            let groups = &mut tools.groups;
-            for (on, key, title, hint) in [
-                (
-                    &mut groups.orchestration,
-                    "orchestration",
-                    "Orchestration",
-                    "Workspaces, other agents, terminals and scripts.",
-                ),
-                (&mut groups.schedules, "schedules", "Schedules", "Schedules and heartbeats."),
-                (
-                    &mut groups.change_requests,
-                    "changeRequests",
-                    "Pull requests",
-                    "Monitor pull requests and merge requests.",
-                ),
-                (
-                    &mut groups.browser,
-                    "browser",
-                    "Browser",
-                    "Agents can use your signed-in browser tabs. Enable only for trusted agents.",
-                ),
-            ] {
-                rows.switch(on, title, hint, |on| {
-                    if key == "browser" {
-                        browser_tools_patch(on, has_legacy_browser_tools)
-                    } else {
-                        json!({ "tools": { "groups": { key: on } } })
-                    }
-                });
-            }
-        });
-        patch = patch.or(changed);
-    }
-
-    if let Some(ws) = &config.workspace_sandbox {
-        let changed = show_workspace_sandbox_section(
-            ui,
-            p,
-            ws,
-            &mut drafts.workspace_sandbox_limits,
-            saving,
-        );
-        patch = patch.or(changed);
-    }
-
     if !providers.is_empty() {
         gap(ui);
-        crate::ui::settings::group_heading(ui, p, Icon::Blocks, "Providers", "Choose which providers can start new agents.");
+        crate::ui::settings::section_heading(ui, p, "Providers", "Choose which providers can start new agents.");
         let changed = rows(ui, p, |rows| {
             for entry in providers {
                 rows.separate();
@@ -923,6 +822,112 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                 }
             }
         });
+        patch = patch.or(changed);
+    }
+
+    if level < crate::config::SettingsLevel::Expert {
+        return patch;
+    }
+
+    if let Some(metadata) = metadata {
+        gap(ui);
+        section_heading(ui, p, "Metadata generation", "Instructions for workspace titles, branch names, commits and pull request drafts.");
+        card(ui, p, |ui| {
+            let saved = &metadata.instructions;
+            let draft = &mut drafts.metadata;
+            let mut text = draft.clone().unwrap_or_else(|| saved.clone());
+            let width = ui.available_width();
+            if growing_field(ui, p, "metadata_instructions", &mut text, "Use short, descriptive titles.", width).changed() {
+                *draft = Some(text);
+            }
+            ui.add_space(6.0);
+            ui.label(muted(p, "Leave blank to use the default instructions."));
+            if let Some(value) = save_draft(ui, p, draft, saved, None, saving) {
+                *draft = Some(value.clone());
+                patch = Some(json!({ "metadataGeneration": { "instructions": value } }));
+            }
+        });
+    }
+
+    if has_prompt {
+        gap(ui);
+        section_heading(ui, p, "System prompt", "Added to the instructions of every agent.");
+        let changed = rows(ui, p, |rows| {
+            rows.switch(
+                &mut config.default_system_prompt,
+                "Built-in system prompt",
+                "Include built-in instructions for enabled tools, including progress reporting.",
+                |on| json!({ "defaultSystemPrompt": on }),
+            );
+            if let Some(saved) = &mut config.append_system_prompt {
+                rows.separate();
+                field_label(rows.ui, p, "Your instructions");
+                let prompts = ("Always keep replies concise.", "");
+                let draft = &mut drafts.system_prompt;
+                if let Some(text) = prompt_field(rows.ui, p, "system_prompt", saved, draft, prompts) {
+                    rows.patch = Some(json!({ "appendSystemPrompt": text }));
+                }
+            }
+        });
+        patch = patch.or(changed);
+    }
+
+    let has_legacy_browser_tools = config.browser_tools.is_some();
+    if let Some(tools) = &mut config.tools {
+        gap(ui);
+        section_heading(ui, p, "Tools", "Choose which built-in tools agents can use.");
+        let changed = rows(ui, p, |rows| {
+            rows.switch(
+                &mut tools.enabled,
+                "Give tools to agents",
+                "Turning this off disables both built-in and plugin tools.",
+                |on| json!({ "tools": { "enabled": on } }),
+            );
+            if tools.enabled == Some(false) {
+                return;
+            }
+            let groups = &mut tools.groups;
+            for (on, key, title, hint) in [
+                (
+                    &mut groups.orchestration,
+                    "orchestration",
+                    "Orchestration",
+                    "Workspaces, other agents, terminals and scripts.",
+                ),
+                (&mut groups.schedules, "schedules", "Schedules", "Schedules and heartbeats."),
+                (
+                    &mut groups.change_requests,
+                    "changeRequests",
+                    "Pull requests",
+                    "Monitor pull requests and merge requests.",
+                ),
+                (
+                    &mut groups.browser,
+                    "browser",
+                    "Browser",
+                    "Agents can use your signed-in browser tabs. Enable only for trusted agents.",
+                ),
+            ] {
+                rows.switch(on, title, hint, |on| {
+                    if key == "browser" {
+                        browser_tools_patch(on, has_legacy_browser_tools)
+                    } else {
+                        json!({ "tools": { "groups": { key: on } } })
+                    }
+                });
+            }
+        });
+        patch = patch.or(changed);
+    }
+
+    if let Some(ws) = &config.workspace_sandbox {
+        let changed = show_workspace_sandbox_section(
+            ui,
+            p,
+            ws,
+            &mut drafts.workspace_sandbox_limits,
+            saving,
+        );
         patch = patch.or(changed);
     }
     patch

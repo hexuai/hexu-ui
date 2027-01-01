@@ -364,6 +364,9 @@ const PLACES: &[(&str, Step)] = &[
     ("host|hosts|connection settings|preferences", Step::SettingsSection("hosts")),
     ("daemon settings|preferences", Step::SettingsSection("daemon")),
     ("experimental settings|preferences", Step::SettingsSection("experimental")),
+    ("manager settings|preferences", Step::SettingsSection("manager")),
+    ("performance settings|preferences", Step::SettingsSection("performance")),
+    ("bug report|reports settings|preferences", Step::SettingsSection("bug_reports")),
     ("update|updates settings|preferences", Step::SettingsSection("updates")),
 ];
 const PLACE_KIND: &str = "[page|view|tab|panel|screen|window]";

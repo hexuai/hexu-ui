@@ -129,7 +129,7 @@ Window actions need exactly one connected hexu window sending `replies: true` on
 
 ## Other RPCs and preferences
 
-- Chat: `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name` / `manager_set_name` (updates title, pinned row, dictation prompt; also row menu / **Settings → Sidebar**; unpin in same places).
+- Chat: `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name` / `manager_set_name` (updates title, pinned row, dictation prompt; also row menu / **Settings → Manager**; unpin from the row menu or **Settings → Sidebar**).
 - Memory (<=200 entries): `manager.memory.{remember,recall,list,forget}`; Memory tab supports editing, confirmed delete, **Compress**; atomic `0600` writes to `state.json` and `memory.json`.
 - Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and hexu and includes short Hive previews when requested.
 - `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.

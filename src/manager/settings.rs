@@ -5,62 +5,66 @@ use crate::config::{self, AlertMode, AppConfig, ChatDisplay, FilesViewMode, Work
 use crate::hexu_cli::{ConfigSetting, HexuCli};
 use serde::Serialize;
 
-const SECTIONS: &[(&str, &str)] = &[
-    ("General", "settingsLevel onboardingPreset"),
-    (
-        "Appearance",
-        "theme activePluginTheme autoLightTheme autoDarkTheme titlebarStyle spellcheck zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
-    ),
-    ("Animations & effects", "animationEffects.*"),
-    (
-        "Fonts",
-        "uiFontSize contentFontSize codeFontSize terminalFontSize monoFont",
-    ),
-    ("Terminal", "terminalTheme"),
-    (
-        "Sidebar",
-        "density sidebarSort sidebarTrailing workspaceNames sidebarShowAgents listSubagents bundleWorkspaces nestedWorkspaces tabsOnLeft showCpuUse focusSets sidebar.order sidebar.inbox.* sidebar.working.* sidebar.tools.* sidebar.showBadges sidebar.hiddenCategories sidebar.hiddenTools sidebar.pinnedTools",
-    ),
-    (
-        "Chat",
-        "contentWidth userBubblePercent sendShortcut sendBehavior linkOpenTarget chatDisplay showOverview autoExpandReasoning",
-    ),
-    ("Manager", "managerName managerPinned"),
-    ("Agent Graph", "agentGraphMode"),
-    (
-        "Voice",
-        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend instantManagerCommands logManagerRequests dictationContextBiasing dictationCustomTerms",
-    ),
-    (
-        "Notifications",
-        "alertMode desktopAlerts alerts.hidePreviews alerts.permission alerts.error alerts.finished alerts.plugins alerts.sound",
-    ),
-    (
-        "Resources",
-        "experimentalResourceQos autoOptimize agentPriorities budgets.tokens budgets.usd budgets.stopRunning",
-    ),
-    ("Updates", "downloadUpdates restartOnUpdate"),
-    (
-        "Git",
-        "hideWhitespace newWorkspaceIsolation projectLocation",
-    ),
-    ("Explorer", "explorerFilesView importTemporary"),
-    (
-        "Clipboard Sync",
-        "clipboardSync.enabled clipboardSync.maxKib clipboardSync.excludeSensitive",
-    ),
-    ("Keyboard Shortcuts", "keybindings.overrides"),
-    ("Workspace Board", "ownerAvatar"),
-    (
-        "Plugins",
-        "experimentalPluginCatalog experimentalAotPlugins disabledPluginUis",
-    ),
-    ("Built-in Plugin UIs", "builtinPluginUis.*"),
-    ("Better Paseo", "betterPaseo.*"),
-    ("MicroVM", "microvm.* microvm.limits.*"),
-    ("Bug Reports", "bugReports.*"),
-    ("Vibe", "vibeMode"),
-];
+/// The page of Settings that shows each key with the level it needs, or the view that has the key instead.
+const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
+    use SettingsLevel::{Experimental, Expert, Simple, Standard};
+    &[
+        ("General", None, "settingsLevel onboardingPreset"),
+        (
+            "Appearance",
+            Some(Simple),
+            "theme activePluginTheme autoLightTheme autoDarkTheme density terminalTheme zenMode",
+        ),
+        ("Appearance", Some(Standard), "titlebarStyle"),
+        ("Text and layout", Some(Simple), "uiFontSize contentFontSize codeFontSize terminalFontSize"),
+        ("Text and layout", Some(Standard), "monoFont contentWidth userBubblePercent splitPaneGap"),
+        (
+            "Animations & effects",
+            Some(Standard),
+            "animateInterface animateHome arenaVisualizations animationEffects.*",
+        ),
+        (
+            "Sidebar",
+            Some(Standard),
+            "sidebarSort sidebarTrailing workspaceNames sidebarShowAgents listSubagents bundleWorkspaces nestedWorkspaces tabsOnLeft showCpuUse focusSets managerPinned sidebar.order sidebar.inbox.* sidebar.working.* sidebar.tools.* sidebar.showBadges sidebar.hiddenCategories sidebar.hiddenTools sidebar.pinnedTools",
+        ),
+        ("Keyboard shortcuts", Some(Standard), "keybindings.overrides"),
+        ("Chat", Some(Simple), "sendShortcut spellcheck linkOpenTarget"),
+        ("Chat", Some(Standard), "sendBehavior chatDisplay showOverview autoExpandReasoning"),
+        ("Notifications", Some(Simple), "alertMode desktopAlerts alerts.hidePreviews alerts.sound"),
+        ("Notifications", Some(Standard), "alerts.permission alerts.error alerts.finished alerts.plugins"),
+        ("Timeline & tasks", Some(Standard), "betterPaseo.*"),
+        (
+            "Voice",
+            Some(Standard),
+            "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend dictationContextBiasing dictationCustomTerms",
+        ),
+        ("Manager", Some(Standard), "managerName instantManagerCommands"),
+        ("Manager", Some(Expert), "logManagerRequests"),
+        ("Plugins", Some(Standard), "disabledPluginUis builtinPluginUis.*"),
+        ("Budgets", Some(Standard), "budgets.tokens budgets.usd budgets.stopRunning"),
+        (
+            "Connection",
+            Some(Standard),
+            "clipboardSync.enabled clipboardSync.maxKib clipboardSync.excludeSensitive",
+        ),
+        ("Updates", Some(Simple), "downloadUpdates restartOnUpdate"),
+        ("Bug reports", Some(Standard), "bugReports.*"),
+        ("Performance", Some(Expert), "vsync maxFps showFpsHud"),
+        (
+            "Experimental",
+            Some(Experimental),
+            "microvm.* microvm.limits.* experimentalResourceQos experimentalAotPlugins experimentalPluginCatalog",
+        ),
+        ("Resources", None, "autoOptimize agentPriorities"),
+        ("New workspace", None, "newWorkspaceIsolation projectLocation"),
+        ("Explorer", None, "explorerFilesView hideWhitespace"),
+        ("Import sessions", None, "importTemporary"),
+        ("Workspace Board", None, "ownerAvatar"),
+        ("Agent Graph", None, "agentGraphMode"),
+        ("Vibe", None, "vibeMode"),
+    ]
+};
 
 fn encode(value: impl Serialize) -> Value {
     serde_json::to_value(value).expect("settings serialize to JSON")
@@ -102,8 +106,9 @@ fn local_key_matches(name: &str, key: &str) -> bool {
             .map(|c| c.to_ascii_lowercase()))
 }
 
-fn local_keys(doc: &Value) -> impl Iterator<Item = (&'static str, String)> + '_ {
-    SECTIONS.iter().flat_map(move |&(section, keys)| {
+/// Every key with its page and level from [`SECTIONS`].
+fn local_keys(doc: &Value) -> impl Iterator<Item = (&'static str, Option<SettingsLevel>, String)> + '_ {
+    SECTIONS.iter().flat_map(move |&(section, level, keys)| {
         keys.split_whitespace().flat_map(move |key| {
             if let Some(prefix) = key.strip_suffix(".*") {
                 node(doc, prefix)
@@ -111,10 +116,10 @@ fn local_keys(doc: &Value) -> impl Iterator<Item = (&'static str, String)> + '_ 
                     .into_iter()
                     .flatten()
                     .filter(|(name, _)| !(prefix == "microvm" && name.as_str() == "limits"))
-                    .map(|(name, _)| (section, format!("{prefix}.{name}")))
+                    .map(|(name, _)| (section, level, format!("{prefix}.{name}")))
                     .collect::<Vec<_>>()
             } else {
-                vec![(section, key.to_owned())]
+                vec![(section, level, key.to_owned())]
             }
         })
     })
@@ -151,6 +156,7 @@ fn choices(key: &str, plugin_themes: &[AotPluginTheme]) -> Value {
             config::GraphMode::Platinum,
             config::GraphMode::Sortie,
             config::GraphMode::Spydr,
+            config::GraphMode::Unix3d,
         ]),
         "betterPaseo.agentSteps" => encode(config::AgentStepsLevel::ALL),
         "explorerFilesView" => encode([FilesViewMode::Tree, FilesViewMode::Folder]),
@@ -229,14 +235,15 @@ fn displayed_value<'a>(key: &str, value: &'a Value) -> &'a Value {
 
 fn local_rows(doc: &Value, plugin_themes: &[AotPluginTheme], query: &str) -> Vec<Value> {
     local_keys(doc)
-        .filter_map(|(section, key)| {
+        .filter_map(|(section, level, key)| {
             let alias = match key.as_str() {
                 "spaceHoldDictationDelayMs" => "hold to dictate delay",
                 "reviewManagerDictationBeforeSend" => "review before sending dictation Manager Ctrl+Space chat hold Space release to send",
                 "dictationContextBiasing" => "context biasing voice dictation vocabulary workspace terms",
                 "dictationCustomTerms" => "custom vocabulary bias terms phrases dictation",
                 "animateInterface" => "motion",
-                "monoFont" => "terminal font code font",
+                "monoFont" => "terminal font code font fonts typography",
+                "uiFontSize" | "contentFontSize" | "codeFontSize" | "terminalFontSize" => "fonts typography",
                 _ => "",
             };
             if !matches_query(query, &[&key, section, alias, "hexu"]) {
@@ -245,7 +252,7 @@ fn local_rows(doc: &Value, plugin_themes: &[AotPluginTheme], query: &str) -> Vec
             let value = node(doc, &key)?;
             let shown = displayed_value(&key, value);
             Some(json!({
-                "key": key, "section": section, "scope": "hexu-ui", "value": shown, "redacted": shown != value,
+                "key": key, "section": section, "level": level, "scope": "hexu-ui", "value": shown, "redacted": shown != value,
                 "type": value_type(&key, value), "validValues": choices(&key, plugin_themes),
                 "range": range(&key), "supportsUnset": true,
             }))
@@ -1146,7 +1153,7 @@ mod tests {
         }
         assert_eq!(
             local_rows(&doc, &[], "agent graph")[0]["validValues"],
-            json!(["classic", "guild", "platinum", "sortie", "hive"])
+            json!(["classic", "guild", "platinum", "sortie", "hive", "unix3d"])
         );
         let config = change_config(&AppConfig::default(), "agentGraphMode", &json!("guild"), &[]).unwrap();
         assert_eq!(config.agent_graph_mode, config::GraphMode::Guild);
@@ -1164,6 +1171,32 @@ mod tests {
                 item.name
             );
         }
+    }
+
+    #[test]
+    fn every_listed_key_names_a_page_that_opens_at_its_level() {
+        let rows = local_rows(&local_document(&AppConfig::default(), false), &[], "");
+        let mut pages = std::collections::HashSet::new();
+        for row in &rows {
+            let (key, section) = (&row["key"], row["section"].as_str().unwrap());
+            let mut level = SettingsLevel::Simple;
+            let is_page = crate::ui::settings::open_section_by_name(section, &mut level);
+            assert_eq!(is_page, !row["level"].is_null(), "{key} in {section}");
+            if is_page {
+                assert!(serde_json::from_value::<SettingsLevel>(row["level"].clone()).unwrap() >= level, "{key}");
+                pages.insert(section);
+            }
+        }
+        let level_of = |key: &str| rows.iter().find(|row| row["key"] == key).unwrap()["level"].clone();
+        for (key, level) in [
+            ("theme", "simple"), ("uiFontSize", "simple"), ("spellcheck", "simple"), ("downloadUpdates", "simple"),
+            ("sidebarSort", "standard"), ("managerName", "standard"), ("bugReports.cause", "standard"),
+            ("vsync", "expert"), ("logManagerRequests", "expert"),
+            ("microvm.enabled", "experimental"), ("experimentalAotPlugins", "experimental"),
+        ] {
+            assert_eq!(level_of(key), level, "{key}");
+        }
+        assert!(pages.len() >= 15, "{pages:?}");
     }
 
     #[test]

@@ -1033,6 +1033,15 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     const titlebarRes = searchSettingsGuide({ query: "window titlebar" });
     expect(titlebarRes.entries[0]?.id).toBe("window-titlebar");
     expect(titlebarRes.entries[0]?.pingTarget).toBe("settings.window_titlebar");
+
+    for (const [query, id, section] of [["motion", "motion-animations", "animations"],
+      ["vsync", "performance", "performance"], ["hexu doctor", "doctor-diagnostics", "doctor"],
+      ["rename manager", "manager-name", "manager"], ["default agent", "chat-composer", "chat"],
+      ["clipboard", "connection-hosts", "connection"], ["remap hotkeys", "keyboard-shortcuts", "keyboard_shortcuts"],
+      ["microvm", "experimental", "experimental"], ["crash report", "bug-reports", "bug_reports"]]) {
+      const [entry] = searchSettingsGuide({ query: query! }).entries;
+      expect([entry?.id, entry?.settingsSection]).toEqual([id, section]);
+    }
   });
 
   test("searches past chats by title/workspace/recency and opens top match", async () => {

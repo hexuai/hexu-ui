@@ -10,10 +10,10 @@ use egui::{Color32, Key, Rect, Shape};
 use std::collections::BTreeSet;
 
 const KINDS: [ThemeKind; 2] = [ThemeKind::HighContrastDark, ThemeKind::HighContrastLight];
-const SECTIONS: [&str; 19] = [
-    "appearance", "typography", "chat", "notifications", "better_paseo", "sidebar", "keybindings", "agents", "voice",
-    "skills", "budgets", "git", "bug_reports", "plugins", "connection", "local_daemon", "doctor", "experimental",
-    "updates",
+const SECTIONS: [&str; 22] = [
+    "appearance", "typography", "animations", "sidebar", "keybindings", "chat", "notifications", "better_paseo", "voice",
+    "agents", "manager", "skills", "plugins", "budgets", "git", "connection", "local_daemon", "updates", "bug_reports",
+    "performance", "doctor", "experimental",
 ];
 
 fn flat(shape: &Shape, clip: Rect, out: &mut Vec<(Rect, Shape)>) {

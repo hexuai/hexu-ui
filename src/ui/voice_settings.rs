@@ -532,26 +532,6 @@ pub fn show(
                 toggle_switch(ui, p, &mut config.review_manager_dictation_before_send, "Review before sending");
             },
         );
-        row_rule(ui, p);
-        setting_row(
-            ui,
-            p,
-            "Instant commands",
-            "Ctrl+Space carries out interface commands like “turn on Vibe Mode, but not fullscreen” right away. Everything else goes to the Manager.",
-            |ui| {
-                toggle_switch(ui, p, &mut config.instant_manager_commands, "Instant commands");
-            },
-        );
-        row_rule(ui, p);
-        setting_row(
-            ui,
-            p,
-            "Log Manager requests",
-            "Keeps what you ask the Manager and how long each step took in a private file on this computer. “hexu-ui --manager-log” lists slow and failed requests.",
-            |ui| {
-                toggle_switch(ui, p, &mut config.log_manager_requests, "Log Manager requests");
-            },
-        );
     });
     ui.add_space(12.0);
     show_controls(ui, p, voice, false)

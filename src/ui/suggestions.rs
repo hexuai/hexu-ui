@@ -450,7 +450,7 @@ fn btrfs_cow_suggestion(filesystems: &[MountedFs], remote: bool) -> Option<Sugge
     let mitigation = if remote {
         "On the daemon host, put worktrees on a non-CoW filesystem or use tmpfs for disposable caches."
     } else {
-        "In Settings → Local daemon → Mounts and daemon settings, choose a non-CoW worktree directory or use tmpfs for disposable ~/.cache or /tmp data."
+        "In Settings → Local daemon → Resource limits and hexu config, choose a non-CoW worktree directory or use tmpfs for disposable ~/.cache or /tmp data."
     };
     let tooltip = format!(
         "{title}\nMounts: {detail}\n\nCopy-on-write can fragment files and cause heavy disk I/O during frequent Git operations, SQLite writes, and agent builds.\n\nRun chattr +C <directory> on a new, empty Btrfs worktree or cache directory before adding files. New files inherit the no-CoW flag, which disables Btrfs data checksums and compression.\n\n{mitigation}"
