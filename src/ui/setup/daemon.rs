@@ -2,12 +2,11 @@
 
 use super::speech::{Computer, language_of};
 use crate::config::DEFAULT_DAEMON_URL;
-use crate::client::check_address;
 use crate::state::{AppState, ConnectionState};
 use crate::icons::Icon;
 use crate::theme::Palette;
 use crate::hexu_cli::{self, DaemonRuntime as Runtime, DetectedRuntimes, HexuCli};
-use crate::ui::settings::{field_label, row_rule, setting_row};
+use crate::ui::settings::{connect, field_label, row_rule, setting_row};
 use crate::ui::widgets::{ButtonKind, FieldStyle, TextButton, Tone, badge, card, confirm_dialog, loading_row, muted, notice, text_field};
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
@@ -293,6 +292,10 @@ impl Daemon {
         self.confirm.is_none() && self.status.is_none()
     }
 
+    pub(super) fn can_run(&self) -> bool {
+        !self.remote || connect::check_link(&self.address).is_ok()
+    }
+
     pub(super) fn primary(&self) -> Option<&'static str> {
         if self.error.is_some() && !self.remote && self.action().is_some() {
             return Some("Retry");
@@ -328,13 +331,13 @@ impl Daemon {
                 self.connect(ctx, state, url, None);
             }
             Some(Action::Remote) => {
-                let url = self.address.trim().to_owned();
-                if check_address(&url).is_err() {
-                    self.error = Some("Paste a pairing link or an address starting with ws:// or wss://.".to_owned());
+                let url = self.address.trim();
+                if let Err(reason) = connect::check_link(url) {
+                    self.error = Some(reason.into());
                     return;
                 }
                 let password = (!self.password.is_empty()).then(|| self.password.clone());
-                self.connect(ctx, state, url, password);
+                self.connect(ctx, state, url.to_owned(), password);
             }
             Some(Action::Switch(choice)) => self.confirm = Some(choice),
             Some(Action::Start(choice)) => self.start(ctx, choice, false),
@@ -389,7 +392,7 @@ impl Daemon {
             let choose = |ui: &mut Ui, label: &str| TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked();
             if self.remote {
                 field_label(ui, p, "Address or pairing link");
-                text_field(
+                let address = text_field(
                     ui,
                     p,
                     "setup_address",
@@ -400,11 +403,11 @@ impl Daemon {
                 );
                 if !self.address.trim().is_empty() {
                     ui.add_space(8.0);
-                    crate::ui::settings::connect::show_preview(ui, p, &self.address, None);
+                    connect::show_preview(ui, p, &self.address, None);
                 }
                 ui.add_space(14.0);
                 field_label(ui, p, "Password (optional)");
-                text_field(
+                let password = text_field(
                     ui,
                     p,
                     "setup_password",
@@ -416,6 +419,9 @@ impl Daemon {
                         ..Default::default()
                     },
                 );
+                if address.changed() || password.changed() {
+                    self.error = None;
+                }
                 row_rule(ui, p);
                 if choose(ui, "Use this computer") {
                     self.remote = false;
@@ -760,6 +766,57 @@ mod tests {
         assert!(daemon.offers_cli_install());
         daemon.remote = true;
         assert!(!daemon.offers_cli_install());
+    }
+
+    #[test]
+    fn setup_rejects_the_same_invalid_connections_as_settings() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let saved = state.config.daemon_url.clone();
+        let current = state.daemon_url.clone();
+        state.connection = ConnectionState::Connected(Default::default());
+
+        for (address, help) in [
+            ("ws://studio.local:0/ws", "Use a port from 1 to 65535."),
+            ("wss://relay.paseo.sh/ws", "no encryption key"),
+            ("https://example.test/#offer=invalid", "pairing link is incomplete"),
+        ] {
+            let mut daemon = Daemon { remote: true, address: address.into(), ..Default::default() };
+            daemon.run(&ctx, &mut state);
+            assert!(daemon.error.as_deref().is_some_and(|error| error.contains(help)), "{address}: {:?}", daemon.error);
+            assert_eq!(state.daemon_url, current);
+            assert_eq!(state.config.daemon_url, saved);
+            assert!(matches!(state.connection, ConnectionState::Connected(_)));
+            assert!(!daemon.working());
+        }
+    }
+
+    #[test]
+    fn setup_disables_connect_until_the_remote_address_is_usable() {
+        use super::super::{Step, Wizard};
+
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Daemon;
+        wizard.daemon.remote = true;
+        ctx.enable_accesskit();
+        let p = state.palette;
+        for (address, disabled) in [
+            ("wss://relay.paseo.sh/ws", true),
+            ("wss://relay.studio.example/ws", false),
+            ("", true),
+        ] {
+            wizard.daemon.address = address.into();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                wizard.buttons(ui, &p, &mut state, &[Step::Daemon, Step::Tools], 0);
+            });
+            output.textures_delta.clear();
+            let access = output.platform_output.accesskit_update.unwrap();
+            let is_disabled = |label| {
+                access.nodes.iter().find(|(_, node)| node.label() == Some(label)).unwrap().1.is_disabled()
+            };
+            assert_eq!(is_disabled("Connect"), disabled, "{address}");
+            assert!(!is_disabled("Skip for now"), "{address}");
+        }
     }
 
     #[test]

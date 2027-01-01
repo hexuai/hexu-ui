@@ -841,7 +841,9 @@ impl Wizard {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             let mut advance = false;
-            let enabled = !(busy || self.step == Step::Tools && self.tools.installing());
+            let enabled = !busy
+                && (self.step != Step::Tools || !self.tools.installing())
+                && (self.step != Step::Daemon || self.daemon.can_run());
             let works = self.tools.busy() || self.tools.installing() || self.step == Step::Daemon && self.daemon.working();
             let button = busy_button(TextButton::new(ButtonKind::Primary, next), works).enabled(enabled).show(ui, p);
             if enabled && (button.clicked() || takes_enter(ui.ctx())) {
