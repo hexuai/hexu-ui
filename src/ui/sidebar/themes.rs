@@ -9,9 +9,11 @@ use std::time::Duration;
 
 pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Palette) {
     let ctx = &button.ctx;
-    let id = egui::Popup::default_response_id(button);
+    // The default ID belongs to the context menu of the button.
+    let id = button.id.with("themes");
     let mut pointed = Pointed::default();
     egui::Popup::menu(button)
+        .id(id)
         .anchor(Pos2::new(right, button.rect.top()))
         .align(egui::RectAlign::TOP_END)
         .align_alternatives(&[])

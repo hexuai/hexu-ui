@@ -7,10 +7,10 @@ use crate::state::{AppState, ConnectionState, RTT_HISTORY};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::widgets::{
-    IconButton, MenuRow, lines_tooltip, menu_row, menu_separator, muted, neutral_fill,
+    IconButton, MenuRow, has_open_menu, lines_tooltip, menu_row, menu_separator, muted, neutral_fill,
     wrapped_galley,
 };
-use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use egui::{Align, Color32, Layout, Pos2, Rect, Response, RichText, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::fmt::Write as _;
 
@@ -155,7 +155,7 @@ fn diagnostics(state: &AppState) -> String {
     text
 }
 
-pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
+pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) -> Response {
     let id = ui.scope_id().with("help");
     let popup_id = id.with("popup");
     let button = IconButton::new(Icon::CircleQuestionMark, "")
@@ -169,7 +169,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
 
     let popup = egui::Popup::menu(&button)
         .id(popup_id)
-        .align(egui::RectAlign::TOP_START)
+        .align(egui::RectAlign::TOP_END)
         .gap(2.0)
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -206,9 +206,20 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
                 }
             }
         });
-    if popup.is_none() && button.contains_pointer() {
-        button.on_hover_ui(|ui| show_summary(ui, state, p));
+    if popup.is_none() && !has_open_menu(ui, &button) && button.contains_pointer() {
+        button.clone().on_hover_ui(|ui| show_summary(ui, state, p));
     }
+    button
+}
+
+/// The version of this window, as the diagnostics name it.
+pub fn version_info() -> String {
+    let version = format_ui_version(
+        crate::releases::release_tag(),
+        env!("CARGO_PKG_VERSION"),
+        crate::crash::REVISION,
+    );
+    format!("hexu UI {version}")
 }
 
 fn show_summary(ui: &mut Ui, state: &AppState, p: &Palette) {

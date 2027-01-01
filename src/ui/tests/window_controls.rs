@@ -249,7 +249,6 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
     // At minimum sidebar width (220 pt) with YOLO on, all 8 footer controls stay non-overlapping.
     state.left_sidebar_width = 220.0;
     let prefixes = [
-        "Help and diagnostics",
         "Zen Mode",
         "Vibe Mode",
         "YOLO mode",
@@ -257,6 +256,7 @@ fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
         "Refresh",
         "Theme",
         "Settings",
+        "Help and diagnostics",
     ];
     let rects: Vec<(&str, Rect)> = prefixes
         .iter()
