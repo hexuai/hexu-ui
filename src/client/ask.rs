@@ -1,6 +1,6 @@
 //! How the Paseo daemon is sent an [`Ask`], and how it refuses one.
 
-use crate::ask::{Ask, CommandTarget, RenameTarget};
+use crate::ask::{Ask, CommandTarget, FileChange, RenameTarget};
 use serde_json::{Value, json};
 
 impl Ask {
@@ -135,6 +135,36 @@ impl Ask {
                 "terminalId": id,
                 "title": name,
             }),
+            Self::ReloadAgent { agent_id } => return crate::protocol::build_reload_agent(request_id, agent_id),
+            Self::MarkWorkspaceRead { workspace_id } => json!({
+                "type": "workspace.clear_attention.request",
+                "workspaceId": workspace_id,
+            }),
+            Self::MarkWorkspaceUnread { workspace_id } => json!({
+                "type": "workspace.mark_unread.request",
+                "workspaceId": workspace_id,
+            }),
+            Self::ChangeFile { cwd, change } => match change {
+                FileChange::Create { parent, name, folder } => json!({
+                    "type": "fs.entry.create.request",
+                    "cwd": cwd,
+                    "parentPath": parent,
+                    "name": name,
+                    "kind": if *folder { "directory" } else { "file" },
+                }),
+                FileChange::Rename { path, name } => json!({
+                    "type": "fs.entry.rename.request", "cwd": cwd, "path": path, "name": name,
+                }),
+                FileChange::Duplicate { path } => json!({
+                    "type": "fs.entry.duplicate.request", "cwd": cwd, "path": path,
+                }),
+                FileChange::Delete { path } => json!({
+                    "type": "fs.entry.delete.request", "cwd": cwd, "path": path,
+                }),
+                FileChange::Discard { paths } => json!({
+                    "type": "checkout.discard_changes.request", "cwd": cwd, "paths": paths,
+                }),
+            },
             Self::ImportableSessions { provider, cwd, query, limit, .. } => json!({
                 "type": "fetch_recent_provider_sessions_request",
                 "providers": [provider],
@@ -339,6 +369,55 @@ mod tests {
             sent(&ask),
             json!({ "type": "terminal.rename.request", "requestId": "r1", "terminalId": "t", "title": "Build" })
         );
+    }
+
+    #[test]
+    fn file_changes_name_the_workspace_and_the_entry() {
+        let change = |change| sent(&Ask::ChangeFile { cwd: "/w".into(), change });
+        for (folder, kind) in [(false, "file"), (true, "directory")] {
+            assert_eq!(
+                change(FileChange::Create { parent: String::new(), name: "new".into(), folder }),
+                json!({ "type": "fs.entry.create.request", "requestId": "r1", "cwd": "/w", "parentPath": "", "name": "new", "kind": kind })
+            );
+        }
+        assert_eq!(
+            change(FileChange::Rename { path: "a/b".into(), name: "c".into() }),
+            json!({ "type": "fs.entry.rename.request", "requestId": "r1", "cwd": "/w", "path": "a/b", "name": "c" })
+        );
+        assert_eq!(
+            change(FileChange::Duplicate { path: "a/b".into() }),
+            json!({ "type": "fs.entry.duplicate.request", "requestId": "r1", "cwd": "/w", "path": "a/b" })
+        );
+        assert_eq!(
+            change(FileChange::Delete { path: "a/b".into() }),
+            json!({ "type": "fs.entry.delete.request", "requestId": "r1", "cwd": "/w", "path": "a/b" })
+        );
+        assert_eq!(
+            change(FileChange::Discard { paths: vec!["a".into(), "b".into()] }),
+            json!({ "type": "checkout.discard_changes.request", "requestId": "r1", "cwd": "/w", "paths": ["a", "b"] })
+        );
+    }
+
+    #[test]
+    fn menu_requests_name_their_agent_or_workspace() {
+        assert_eq!(
+            sent(&Ask::ReloadAgent { agent_id: "a".into() }),
+            json!({ "type": "refresh_agent_request", "requestId": "r1", "agentId": "a" })
+        );
+        assert_eq!(
+            sent(&Ask::MarkWorkspaceRead { workspace_id: "w".into() }),
+            json!({ "type": "workspace.clear_attention.request", "requestId": "r1", "workspaceId": "w" })
+        );
+        assert_eq!(
+            sent(&Ask::MarkWorkspaceUnread { workspace_id: "w".into() }),
+            json!({ "type": "workspace.mark_unread.request", "requestId": "r1", "workspaceId": "w" })
+        );
+        let info: crate::protocol::ServerInfo = serde_json::from_value(json!({ "features": {
+            "fsEntryOps": true, "fsEntryDuplicate": true, "checkoutDiscardChanges": true, "workspaceMarkUnread": true,
+        } })).unwrap();
+        let features = info.features;
+        assert!(features.fs_entry_ops && features.fs_entry_duplicate);
+        assert!(features.checkout_discard_changes && features.workspace_mark_unread);
     }
 
     #[test]

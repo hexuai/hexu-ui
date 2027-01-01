@@ -290,7 +290,7 @@ pub(super) fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || !state.drop_workspace_confirm.is_empty()
-        || state.loss_question.is_some()
+        || state.is_asking()
         || state.account_dialog.is_some()
         || bug_reports::is_question_open(state)
         || explorer::is_diff_open(state)

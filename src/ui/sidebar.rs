@@ -6,7 +6,7 @@ use crate::config::{SidebarSection, ToolCategory};
 
 use super::command_center::Page;
 
-use crate::ask::RenameTarget;
+use crate::ask::{Ask, RenameTarget};
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
 use crate::display::{home_relative, relative_time};
@@ -104,6 +104,10 @@ struct ListActions {
     toggle_group: Option<String>,
     copy_dir: Option<String>,
     copy_id: Option<String>,
+    copy_branch: Option<String>,
+    open_dir: Option<String>,
+    mark_workspace_read: Option<String>,
+    mark_workspace_unread: Option<String>,
     /// The name of a focus set, and the project or workspace to add or take out.
     toggle_focus: Option<(String, String)>,
     /// The name of a new focus set and its first member.
@@ -3299,6 +3303,19 @@ fn apply_actions(
         crate::clipboard::write_clipboard_text(ctx, &id);
         state.show_toast(Toast::done("Copied ID"));
     }
+    if let Some(branch) = actions.copy_branch {
+        crate::clipboard::write_clipboard_text(ctx, &branch);
+        state.show_toast(Toast::done("Copied branch name"));
+    }
+    if let Some(dir) = actions.open_dir {
+        super::file_menu::open_folder(state, std::path::Path::new(&dir));
+    }
+    if let Some(workspace_id) = actions.mark_workspace_read {
+        state.ask_or_warn(Ask::MarkWorkspaceRead { workspace_id }, "Not marked as read");
+    }
+    if let Some(workspace_id) = actions.mark_workspace_unread {
+        state.ask_or_warn(Ask::MarkWorkspaceUnread { workspace_id }, "Not marked as unread");
+    }
 }
 
 /// How many rows of the tree a row is in.
@@ -3423,6 +3440,7 @@ fn draw_row(
                     if menu_row(ui, p, copy_row).clicked() {
                         actions.copy_dir = Some(dir.clone());
                     }
+                    open_folder_row(ui, state, p, dir, actions);
                     if let Some(id) = state.project_by_root.get(dir.trim_end_matches('/')) {
                         focus_set_rows(ui, state, p, label, id, actions);
                         menu_separator(ui, p);
@@ -3895,6 +3913,21 @@ fn draw_workspace_row(
         if menu_row(ui, p, pin_row).clicked() {
             actions.toggle_pin_workspace = Some(workspace_id.clone());
         }
+        match state.workspace_status(workspace_id) {
+            AgentStatus::Unread | AgentStatus::Failed | AgentStatus::RateLimited => {
+                let row = MenuRow { icon: Some(Icon::Check), label: "Mark as read", ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    actions.mark_workspace_read = Some(workspace_id.clone());
+                }
+            }
+            AgentStatus::Idle if ws.status == "done" && state.features().workspace_mark_unread => {
+                let row = MenuRow { icon: Some(Icon::CircleDot), label: "Mark as unread", ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    actions.mark_workspace_unread = Some(workspace_id.clone());
+                }
+            }
+            _ => {}
+        }
         // Without a header, the project's own actions are here.
         let project = project_root.as_ref().zip(ws.project_id.as_ref());
         match project {
@@ -3924,6 +3957,15 @@ fn draw_workspace_row(
         };
         if menu_row(ui, p, copy_id_row).clicked() {
             actions.copy_id = Some(workspace_id.clone());
+        }
+        if let Some(branch) = ws.branch.as_deref().map(str::trim).filter(|branch| !branch.is_empty()) {
+            let row = MenuRow { icon: Some(Icon::GitBranch), label: "Copy branch name", ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                actions.copy_branch = Some(branch.to_owned());
+            }
+        }
+        if !ws_dir.is_empty() {
+            open_folder_row(ui, state, p, ws_dir, actions);
         }
         if let Some(pull) = ws.pull_request().filter(|pull| is_web_link(&pull.url)) {
             let label = format!("Open {} {}", pull.noun().to_lowercase(), pull.name());
@@ -3960,6 +4002,17 @@ fn draw_workspace_row(
         && actions.new_agent_in_workspace.is_none()
     {
         actions.open_workspace = Some(workspace_id.clone());
+    }
+}
+
+/// Offers to open a folder of this computer in its file manager.
+fn open_folder_row(ui: &mut Ui, state: &AppState, p: &Palette, dir: &str, actions: &mut ListActions) {
+    if !state.is_local_host() {
+        return;
+    }
+    let row = MenuRow { icon: Some(Icon::FolderOpen), label: "Open in file manager", ..Default::default() };
+    if menu_row(ui, p, row).clicked() {
+        actions.open_dir = Some(dir.to_owned());
     }
 }
 

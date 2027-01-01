@@ -3,7 +3,7 @@
 //! Top tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
 //! at each end and a menu of every tab.
 
-use crate::ask::RenameTarget;
+use crate::ask::{Ask, RenameTarget};
 use crate::compaction;
 use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
 use crate::flow;
@@ -75,6 +75,9 @@ enum Action {
     Close(String),
     CloseOthers(String),
     CloseRight(String),
+    CloseLeft(String),
+    Reload(String),
+    CopyResumeCommand(String),
     Archive(String),
     CopyDirectory(String),
     CopyId(String),
@@ -351,6 +354,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let state = source.state();
             let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
             let last = entries.last().and_then(|entry| entry.tabs().last());
+            let first = entries.iter().skip(pins).find_map(|entry| entry.tabs().first());
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -543,6 +547,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                     reveal,
                                     pinned: index < pins,
                                     is_last: last == Some(id),
+                                    is_first: index < pins || first == Some(id),
                                     is_only: count == 1,
                                     vertical: true,
                                 };
@@ -765,6 +770,7 @@ pub fn show_tabs(
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
     let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
     let last_tab = entries.last().and_then(|entry| entry.tabs().last());
+    let first_tab = entries.iter().skip(pins).find_map(|entry| entry.tabs().first());
 
     // Flatten visible slots so group chips keep their exact width and visible tabs share the rest.
     let lookup = state.tab_groups.group_lookup();
@@ -984,6 +990,7 @@ pub fn show_tabs(
                                 group_color: *group_color,
                                 reveal: reveal && bar_drag.is_none(),
                                 is_last,
+                                is_first: index < pins || first_tab == Some(id),
                                 pinned: index < pins,
                                 is_only: count == 1,
                                 vertical: false,
@@ -2309,6 +2316,16 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         }
         Some(Action::CloseOthers(id)) => state.close_other_tabs(&id),
         Some(Action::CloseRight(id)) => state.close_tabs_to_right(&id),
+        Some(Action::CloseLeft(id)) => state.close_tabs_to_left(&id),
+        Some(Action::Reload(agent_id)) => {
+            if state.ask_or_warn(Ask::ReloadAgent { agent_id }, "Agent not reloaded") {
+                state.show_toast(Toast::working("Reloading the agent"));
+            }
+        }
+        Some(Action::CopyResumeCommand(command)) => {
+            crate::clipboard::write_clipboard_text(ui.ctx(), &command);
+            state.show_toast(Toast::done("Copied resume command"));
+        }
         Some(Action::Close(id)) => state.ask_to_close_tab(&id),
         Some(Action::Select(id)) => state.select_agent(id),
         Some(Action::Rename(target, name)) => state.rename(target, name),
@@ -2852,6 +2869,8 @@ struct Tab<'a> {
     reveal: bool,
     pinned: bool,
     is_last: bool,
+    /// Whether no tab before it can be closed with the others. Pinned tabs stay.
+    is_first: bool,
     is_only: bool,
     vertical: bool,
 }
@@ -3308,8 +3327,15 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     {
         action = Some(Action::ExportTranscript(id.clone()));
     }
+    let providers = state.daemon_config.as_ref().map(|config| &config.providers);
+    let resume = crate::resume_command::of(&tab.entry.snapshot, providers);
     let cwd = &tab.entry.snapshot.cwd;
     menu_separator(ui, p);
+    if let Some(command) = resume
+        && row(ui, Icon::SquareTerminal, "Copy resume command", "", false)
+    {
+        action = Some(Action::CopyResumeCommand(command));
+    }
     if !cwd.is_empty() && row(ui, Icon::Copy, "Copy path", "", false) {
         action = Some(Action::CopyDirectory(cwd.clone()));
     }
@@ -3317,6 +3343,9 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         action = Some(Action::CopyId(id.clone()));
     }
     menu_separator(ui, p);
+    if row(ui, Icon::RefreshCw, "Reload agent", "", false) {
+        action = Some(Action::Reload(id.clone()));
+    }
     if row(
         ui,
         Icon::X,
@@ -3328,6 +3357,14 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     }
     if !tab.is_only && row(ui, Icon::X, "Close other tabs", "", false) {
         action = Some(Action::CloseOthers(id.clone()));
+    }
+    let (icon, label) = if tab.vertical {
+        (Icon::ArrowUp, "Close tabs above")
+    } else {
+        (Icon::ArrowLeft, "Close tabs to the left")
+    };
+    if !tab.is_first && row(ui, icon, label, "", false) {
+        action = Some(Action::CloseLeft(id.clone()));
     }
     let (icon, label) = if tab.vertical {
         (Icon::ArrowDown, "Close tabs below")

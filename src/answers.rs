@@ -428,6 +428,38 @@ impl AppState {
                     Err(reason) => self.show_toast(Toast::failed(title).detail(reason)),
                 }
             }
+            Ask::ReloadAgent { agent_id } => match output {
+                Ok(answer) => {
+                    // The provider may have written more than the daemon had.
+                    if self.agents.contains_key(&agent_id) {
+                        self.fetch_timeline(&agent_id);
+                    }
+                    self.show_toast(if answer["historyDiverged"] == true {
+                        Toast::warning("Agent reloaded").detail("The history of the provider does not match this chat, so it was not synced")
+                    } else {
+                        Toast::done("Agent reloaded")
+                    });
+                }
+                Err(reason) => self.show_toast(Toast::failed("Agent not reloaded").detail(reason)),
+            },
+            // The daemon sends the new status of the workspace by itself.
+            Ask::MarkWorkspaceRead { .. } => {
+                let failed = output.and_then(|answer| {
+                    let refused = answer["results"].as_array().into_iter().flatten().find(|result| result["success"] == false);
+                    refused.map_or(Ok(()), |result| {
+                        Err(result["error"].as_str().unwrap_or("The daemon refused the change").to_owned())
+                    })
+                });
+                if let Err(reason) = failed {
+                    self.show_toast(Toast::failed("Not marked as read").detail(reason));
+                }
+            }
+            Ask::MarkWorkspaceUnread { .. } => match output {
+                Ok(answer) if answer["success"] == true => {}
+                Ok(_) => self.show_toast(Toast::failed("Not marked as unread").detail("The daemon refused the change")),
+                Err(reason) => self.show_toast(Toast::failed("Not marked as unread").detail(reason)),
+            },
+            Ask::ChangeFile { cwd, change } => self.take_file_change(&cwd, &change, output),
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
             Ask::DiscoverLiveSessions { generation } => self.take_live_sessions(generation, output),
             Ask::HandoffLiveSession { token, .. } => self.take_handoff(&token, output),

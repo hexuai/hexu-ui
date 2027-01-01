@@ -13,6 +13,7 @@ use crate::ui::explorer::{
     FILE_ROW_HEIGHT, MARGIN, TREE_INDENT_STEP, TREE_LEFT_PAD, is_raster_image_path,
     show_error, show_file_preview, show_waiting, sub_bar, sub_bar_height, tab_scroll, view_id,
 };
+use crate::ui::file_menu::{self, FileAction, FileOffers};
 use crate::ui::fit;
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, cached_no_wrap_galley, context_menu,
@@ -204,6 +205,7 @@ enum FilesAction {
     CopyRelative(String),
     CopyFull(String),
     OpenExternally(String),
+    File(FileAction),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -608,6 +610,7 @@ fn show_files_tree_body(
     let total_height = (rows.len() as f32 * row_h).round();
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     let mut clicked_select: Option<String> = None;
+    let offers = FileOffers::of(state);
 
     tab_scroll(ui, "files/tree", area, |ui, area| {
         area.show_viewport(ui, |ui, viewport| {
@@ -649,9 +652,14 @@ fn show_files_tree_body(
                     tree_focus_id,
                     &mut clicked_select,
                     prefetch,
+                    offers,
                 ) {
                     action = Some(picked);
                 }
+            }
+            let top = origin.y + total_height;
+            if let Some(picked) = empty_area_menu(ui, p, offers, top, "") {
+                action = Some(picked);
             }
         })
     });
@@ -676,6 +684,7 @@ fn paint_file_tree_row(
     tree_focus_id: Id,
     clicked_select: &mut Option<String>,
     prefetch: &mut FilesPrefetch<'_>,
+    offers: FileOffers,
 ) -> Option<FilesAction> {
     let mut action = None;
     let cy = slot.center().y.round();
@@ -905,6 +914,7 @@ fn paint_file_tree_row(
                 {
                     action = Some(FilesAction::OpenExternally(path.clone()));
                 }
+                entry_rows(ui, base, offers, path, true, &mut action);
             });
 
             flow::opens(&resp);
@@ -1040,6 +1050,7 @@ fn paint_file_tree_row(
                 {
                     action = Some(FilesAction::CopyFull(path.clone()));
                 }
+                entry_rows(ui, base, offers, path, false, &mut action);
             });
 
             if resp.clicked() {
@@ -1212,31 +1223,39 @@ fn show_files_folder_body(
         &view.file_filter,
     );
     let indices = view.file_filter_cache.indices();
+    let offers = FileOffers::of(state);
+    let current_dir = normalize_explorer_dir_path(&state.explorer.current_path);
     if indices.is_empty() {
         let (icon, title) = if state.explorer.files.is_empty() {
             (Icon::Folder, "This folder is empty")
         } else {
             (Icon::Search, "No matching files")
         };
+        if let Some(picked) = empty_area_menu(ui, p, offers, ui.cursor().top(), &current_dir) {
+            action = Some(picked);
+        }
         empty_state(ui, p, icon, title, "", None);
         return action;
     }
     ui.add_space(4.0);
-    let current_dir = normalize_explorer_dir_path(&state.explorer.current_path);
     let parent_ignored = state.explorer.git_ignore.is_ancestor_ignored(&current_dir);
     let key = format!("files/{}", state.explorer.current_path);
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     let row_h = ui_row(FILE_ROW_HEIGHT).round();
     tab_scroll(ui, &key, area, |ui, area| {
         area.show_rows(ui, row_h, indices.len(), |ui, range| {
+            let at_end = range.end == indices.len();
             for &index in &indices[range] {
                 let entry = &state.explorer.files[index];
                 let rel_path = normalize_explorer_entry_path(&current_dir, &entry.path, &entry.name);
                 let ignored = parent_ignored
                     || state.explorer.git_ignore.is_direct_ignored(&current_dir, &rel_path);
-                if let Some(picked) = folder_file_row(ui, p, entry, row_h, ignored, prefetch) {
+                if let Some(picked) = folder_file_row(ui, p, entry, row_h, ignored, prefetch, offers) {
                     action = Some(picked);
                 }
+            }
+            if at_end && let Some(picked) = empty_area_menu(ui, p, offers, ui.cursor().top(), &current_dir) {
+                action = Some(picked);
             }
         })
     });
@@ -1320,6 +1339,7 @@ fn folder_file_row(
     row_h: f32,
     ignored: bool,
     prefetch: &mut FilesPrefetch<'_>,
+    offers: FileOffers,
 ) -> Option<FilesAction> {
     let is_dir = entry.kind == "directory";
     let size = Vec2::new(ui.available_width(), row_h);
@@ -1490,6 +1510,7 @@ fn folder_file_row(
         {
             action = Some(FilesAction::OpenExternally(path_for_menu.clone()));
         }
+        entry_rows(ui, p, offers, &path_for_menu, is_dir, &mut action);
     });
 
     if resp.clicked() {
@@ -1502,6 +1523,52 @@ fn folder_file_row(
     if ignored && !has_open_menu(ui, &resp) {
         tooltip(resp, p, IGNORED_TOOLTIP, None);
     }
+    action
+}
+
+/// The rows at the end of the menu of a file or folder, in the tree and in the folder view.
+fn entry_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    offers: FileOffers,
+    path: &str,
+    folder: bool,
+    action: &mut Option<FilesAction>,
+) {
+    let mut take = |picked: Option<FileAction>| {
+        if let Some(picked) = picked {
+            *action = Some(FilesAction::File(picked));
+        }
+    };
+    // "Open externally" does this for a folder.
+    if !folder {
+        take(file_menu::show_row(ui, p, offers, path, folder));
+    }
+    take(file_menu::use_rows(ui, p, path, folder));
+    if offers.can_change() {
+        menu_separator(ui, p);
+    }
+    if folder {
+        take(file_menu::create_rows(ui, p, offers, path));
+    }
+    take(file_menu::change_rows(ui, p, offers, path, folder));
+}
+
+/// The menu of the free room from `top` down to the end of the panel, for the folder `parent`.
+fn empty_area_menu(ui: &mut Ui, p: &Palette, offers: FileOffers, top: f32, parent: &str) -> Option<FilesAction> {
+    let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.clip_rect().bottom());
+    if !offers.can_create() || rect.height() < 1.0 {
+        return None;
+    }
+    let resp = ui.interact(rect, ui.scope_id().with("empty_area"), Sense::click());
+    let mut action = None;
+    context_menu(&resp, |ui| {
+        action = file_menu::create_rows(ui, p, offers, parent).map(FilesAction::File);
+        let refresh = MenuRow { icon: Some(Icon::RefreshCw), label: "Refresh folder", ..Default::default() };
+        if menu_row(ui, p, refresh).clicked() {
+            action = Some(FilesAction::RefreshTreeDir(parent.to_owned()));
+        }
+    });
     action
 }
 
@@ -1590,6 +1657,7 @@ fn apply_files_action(
                 state.show_toast(Toast::failed("Could not open the file").detail(err));
             }
         }
+        Some(FilesAction::File(action)) => file_menu::apply(state, cwd, action),
         None => {}
     }
 }

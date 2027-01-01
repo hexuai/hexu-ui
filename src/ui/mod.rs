@@ -24,6 +24,7 @@ pub mod explorer;
 pub(crate) mod execution_timeline;
 mod turn_changes;
 pub mod find;
+mod file_menu;
 mod fit;
 pub mod frame_stats;
 pub mod fs_stats;

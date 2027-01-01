@@ -102,6 +102,7 @@ mod redact;
 #[path = "../mobile/src/relay.rs"]
 mod relay;
 mod releases;
+mod resume_command;
 mod render_cache;
 mod rose_pine;
 mod scratch;

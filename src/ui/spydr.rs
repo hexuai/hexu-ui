@@ -461,7 +461,7 @@ pub(super) fn show_rail(
 
 pub(super) fn show_left_tab(ui: &mut Ui, state: &mut AppState, p: &Palette, width: f32) {
     if state.has_spydr_tab() {
-        let action = workspace_tab(state).show(ui, state, p, width);
+        let action = workspace_tab(state).show(ui, state, p, width, (0, 1));
         apply_tab_action(state, action);
     }
 }

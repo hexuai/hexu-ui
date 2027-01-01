@@ -42,6 +42,30 @@ impl DatabaseCompactMode {
     }
 }
 
+/// A change of files in a workspace. The paths are relative to its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileChange {
+    Create { parent: String, name: String, folder: bool },
+    Rename { path: String, name: String },
+    Duplicate { path: String },
+    Delete { path: String },
+    /// Takes back what is not committed.
+    Discard { paths: Vec<String> },
+}
+
+impl FileChange {
+    /// What to say when it did not work.
+    pub const fn failure(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "Not created",
+            Self::Rename { .. } => "Not renamed",
+            Self::Duplicate { .. } => "Not duplicated",
+            Self::Delete { .. } => "Not deleted",
+            Self::Discard { .. } => "Changes not discarded",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PairingOffer(u64),
@@ -88,6 +112,12 @@ pub enum Ask {
         owner: Option<crate::protocol::TerminalControlOwner>,
     },
     Rename { target: RenameTarget, name: String },
+    /// Restarts the process of an agent and reads its transcript again.
+    ReloadAgent { agent_id: String },
+    /// Marks every agent of a workspace as read.
+    MarkWorkspaceRead { workspace_id: String },
+    MarkWorkspaceUnread { workspace_id: String },
+    ChangeFile { cwd: String, change: FileChange },
     /// Sessions of a provider that Paseo does not list, for the search that `generation` counts.
     ImportableSessions { provider: String, cwd: Option<String>, query: String, limit: u32, generation: u64 },
     DiscoverLiveSessions { generation: u64 },

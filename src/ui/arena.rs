@@ -89,6 +89,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         Some((
             _,
             Action::Rename(_)
+            | Action::CloseMore(_)
             | Action::Split(_)
             | Action::MoveToPane(_)
             | Action::ShowOnlyPane

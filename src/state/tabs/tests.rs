@@ -166,6 +166,21 @@ fn closing_workspace_tabs_updates_strip_and_selects_neighbour() {
 
     state.select_agent("a2".into());
     state.select_agent("a3".into());
+    state.select_agent("a1".into());
+    state.close_tabs_to_left("a3");
+    assert_eq!(state.workspace_tabs(), ["a3"]);
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a3"));
+
+    // A pinned tab stays.
+    state.select_agent("a1".into());
+    state.select_agent("a2".into());
+    state.tab_groups.toggle_pin("a1");
+    state.close_tabs_to_left("a3");
+    assert_eq!(state.workspace_tabs(), ["a1", "a3"]);
+    state.tab_groups.toggle_pin("a1");
+
+    state.select_agent("a2".into());
+    state.select_agent("a3".into());
     state.close_other_tabs("a2");
     assert_eq!(state.workspace_tabs(), ["a2"]);
     assert_eq!(state.selected_agent_id.as_deref(), Some("a2"));

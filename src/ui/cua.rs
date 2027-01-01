@@ -87,7 +87,7 @@ fn apply_rail_action(state: &mut AppState, action: Option<RailAction>) {
             state.unsplit_to_content(Some(PaneContent::cua(workspace)));
         }
         Some(RailAction::CloseSplitPane(pane_id)) => state.close_split_pane(pane_id),
-        Some(RailAction::Rename(_)) | None => {}
+        Some(RailAction::Rename(_) | RailAction::CloseMore(_)) | None => {}
     }
 }
 
@@ -181,7 +181,7 @@ pub(super) fn show_left_tab(ui: &mut Ui, state: &mut AppState, p: &Palette, widt
             .then(|| PaneContent::cua(state.selected_workspace_id.clone())),
         split_pane_id,
     };
-    let action = tab.show(ui, state, p, width);
+    let action = tab.show(ui, state, p, width, (0, 1));
     apply_rail_action(state, action);
 }
 

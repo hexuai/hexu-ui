@@ -9,6 +9,7 @@ use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::terminal_osc::TerminalCommandStatus;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::{split, tab_drag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MenuRow, Tone, cached_no_wrap_galley, context_menu, has_open_menu,
@@ -27,11 +28,32 @@ pub enum Action {
     Select,
     Close,
     Rename(String),
+    /// Closes the tabs beside this one.
+    CloseMore(CloseMore),
     Split(SplitAxis),
     /// Shows the tab in place of what the pane has.
     MoveToPane(u64),
     ShowOnlyPane,
     CloseSplitPane(u64),
+}
+
+/// Which tabs of a strip to close, seen from one that stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseMore {
+    Others,
+    Left,
+    Right,
+}
+
+impl CloseMore {
+    /// Whether the tab at `place` is closed when the one at `kept` was asked.
+    pub fn takes(self, kept: usize, place: usize) -> bool {
+        match self {
+            Self::Others => place != kept,
+            Self::Left => place < kept,
+            Self::Right => place > kept,
+        }
+    }
 }
 
 /// A tab beside those of the agents, for a terminal, a web page or the arena.
@@ -148,7 +170,7 @@ impl Rail {
                 let mut clicked = None;
                 for (i, (tab, width)) in tabs.iter().zip(&self.tabs).enumerate() {
                     clicked = tab
-                        .show(ui, state, palette, *width)
+                        .show(ui, state, palette, *width, (i, tabs.len()))
                         .map(|action| (i, action))
                         .or(clicked);
                 }
@@ -295,7 +317,8 @@ pub(crate) fn paint_failed_exit_badge(
 }
 
 impl Tab<'_> {
-    pub(super) fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
+    /// Draws the tab. `place` is where it stands in the strip, and how many tabs that has.
+    pub(super) fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32, place: (usize, usize)) -> Option<Action> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
         let id = ui.scope_id().with(self.id);
         let sense = if self.split_content.is_some() {
@@ -475,9 +498,29 @@ impl Tab<'_> {
                 }
                 menu_separator(ui, palette);
             }
+            // Only terminals can be renamed.
+            if self.name.is_some() {
+                let row = MenuRow { icon: Some(Icon::Copy), label: "Copy terminal ID", ..Default::default() };
+                if menu_row(ui, palette, row).clicked() {
+                    crate::clipboard::write_clipboard_text(ui.ctx(), self.id);
+                    crate::browser::request_toast(ui.ctx(), Toast::done("Copied terminal ID"));
+                }
+            }
             let row = MenuRow { icon: Some(Icon::X), label: self.close_label, ..Default::default() };
             if menu_row(ui, palette, row).clicked() {
                 action = Some(Action::Close);
+            }
+            let (place, count) = place;
+            let more = [
+                (count > 1, Icon::X, "Close other tabs", CloseMore::Others),
+                (place > 0, Icon::ArrowLeft, "Close tabs to the left", CloseMore::Left),
+                (place + 1 < count, Icon::ArrowRight, "Close tabs to the right", CloseMore::Right),
+            ];
+            for (offered, icon, label, which) in more {
+                let row = MenuRow { icon: Some(icon), label, ..Default::default() };
+                if offered && menu_row(ui, palette, row).clicked() {
+                    action = Some(Action::CloseMore(which));
+                }
             }
         });
         if self.selected {
@@ -560,6 +603,14 @@ fn reveal_selection(ui: &Ui, id: Id, tab_id: &str, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_more_tabs_keeps_the_one_that_was_asked() {
+        let taken = |which: super::CloseMore| (0..4).filter(|place| which.takes(1, *place)).collect::<Vec<_>>();
+        assert_eq!(taken(super::CloseMore::Others), [0, 2, 3]);
+        assert_eq!(taken(super::CloseMore::Left), [0]);
+        assert_eq!(taken(super::CloseMore::Right), [2, 3]);
+    }
 
     #[test]
     fn a_strip_uses_the_room_that_the_tabs_beside_it_leave() {
