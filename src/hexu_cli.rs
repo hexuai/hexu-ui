@@ -41,6 +41,31 @@ pub struct Report {
     pub executable: Option<String>,
     pub listener: String,
     pub issues: Vec<String>,
+    /// The same issues and some notes with a severity. Empty from hexu 1.1.12 and older.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Info,
+    /// Also for a severity that this version does not know.
+    #[default]
+    #[serde(other)]
+    Warning,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Finding {
+    pub id: String,
+    pub severity: Severity,
+    pub message: String,
+    /// The shell command that fixes it.
+    pub fix: Option<String>,
+    /// What a click here can do about it.
+    pub action: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1095,6 +1120,13 @@ impl HexuCli {
         Ok((report, text))
     }
 
+    /// Runs `hexu service install`. It starts from a login shell, whose PATH the service gets.
+    pub fn install_service(&self) -> Result<(), Trouble> {
+        let mut args = vec!["service".to_owned(), "install".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        self.run_raw(&args, CHANGE, true).map(drop)
+    }
+
     /// Runs `hexu status --json`.
     pub fn status(&self) -> Result<StatusReport, Trouble> {
         let mut args = vec!["status".to_owned(), "--json".to_owned()];
@@ -1490,6 +1522,11 @@ pub(crate) fn error_detail(text: &str) -> String {
 /// Runs `hexu doctor`. Returns its report, and the text of it.
 pub fn doctor() -> Result<(Report, String), Trouble> {
     HexuCli::default().doctor()
+}
+
+/// Runs `hexu service install`.
+pub fn install_service() -> Result<(), Trouble> {
+    HexuCli::default().install_service()
 }
 
 /// Runs `hexu status --json`.

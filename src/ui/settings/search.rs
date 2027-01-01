@@ -238,7 +238,7 @@ const GROUPS: &[Destination] = &[
     group(BugReports, "Try it", "test crash"),
     group(Performance, "Frame rate", "vsync max fps custom limit uncapped display refresh power"),
     group(Performance, "Frame timing", "diagnostics fps hud cpu graphs overlay"),
-    group(Doctor, "Doctor", "health check diagnostics issues warnings outdated skills report json run again"),
+    group(Doctor, "Doctor", "health check diagnostics issues errors warnings outdated skills service relay key host plugin crash repair report json run again"),
     group(Doctor, "Daemon", "endpoint listener port executable"),
     group(Doctor, "Installation", "release prefix paseo home folders executable another installation restart reload"),
     group(
