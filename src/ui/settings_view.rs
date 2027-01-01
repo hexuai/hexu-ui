@@ -388,6 +388,7 @@ impl AppState {
         self
             .dictation
             .set_mute_output_while_dictating(self.config.mute_output_while_dictating);
+        self.dictation.set_input_device(self.config.dictation_input_device.clone());
         self.rebuild_sorted_agents();
         self.rebuild_sorted_workspaces();
         self.sidebar_tree.mark_dirty();

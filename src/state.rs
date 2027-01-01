@@ -740,7 +740,8 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
-        let mute_output_while_dictating = config.mute_output_while_dictating;
+        let mut dictation = crate::dictation::DictationController::with_mute_output(config.mute_output_while_dictating);
+        dictation.set_input_device(config.dictation_input_device.clone());
         let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -1018,9 +1019,7 @@ impl AppState {
             yolo_approved: HashSet::new(),
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
-            dictation: crate::dictation::DictationController::with_mute_output(
-                mute_output_while_dictating,
-            ),
+            dictation,
             dictation_bias_context: None,
             pending_deep_link: None,
             space_dictation: None,

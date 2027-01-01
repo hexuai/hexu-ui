@@ -883,7 +883,7 @@ fn profile_picker_configures_the_first_agent_without_replacing_the_message() {
         UiCommand::CreateWorkspace(ws) => ws.agent,
         _ => None,
     }).expect("workspace launch");
-    assert_eq!(agent.profile_name.as_deref(), Some("Reviewer"));
+    assert_eq!(agent.profile_name.as_ref().map(|profile| profile.name.as_str()), Some("Reviewer"));
     assert_eq!(agent.system_prompt.as_deref(), Some("Check the diff."));
     assert_eq!(agent.initial_prompt.as_deref(), Some("Keep this"));
 }

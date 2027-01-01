@@ -543,43 +543,123 @@ fn candidate_backends() -> &'static [BackendSpec] {
     }
 }
 
+pub type InputDevices = Vec<String>;
+
+pub fn input_devices(ctx: egui::Context) -> Arc<std::sync::OnceLock<InputDevices>> {
+    let devices = Arc::new(std::sync::OnceLock::new());
+    let result = devices.clone();
+    #[cfg(not(target_arch = "wasm32"))]
+    if !cfg!(test) {
+        let worker = std::thread::Builder::new().name("mic-devices".into()).spawn(move || {
+            #[cfg(target_os = "linux")]
+            let inputs = Command::new("pactl")
+                .args(["list", "short", "sources"])
+                .env("LC_ALL", "C")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| parse_input_devices(&String::from_utf8_lossy(&output.stdout)))
+                .unwrap_or_default();
+            #[cfg(not(target_os = "linux"))]
+            let inputs = Vec::new();
+            let _ = result.set(inputs);
+            ctx.request_repaint();
+        });
+        if worker.is_ok() {
+            return devices;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ctx, result);
+    let _ = devices.set(Vec::new());
+    devices
+}
+
+#[cfg(target_os = "linux")]
+fn parse_input_devices(listing: &str) -> InputDevices {
+    let mut devices: Vec<_> = listing.lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter(|name| !name.ends_with(".monitor"))
+        .map(str::to_owned)
+        .collect();
+    devices.sort_unstable();
+    devices.dedup();
+    devices
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn capture_device_arg(program: &str, selected: Option<&str>) -> Option<Option<String>> {
+    match selected {
+        None => Some(None),
+        Some(name) if program == "parec" => Some(Some(format!("--device={name}"))),
+        Some(_) => None,
+    }
+}
+
+#[derive(Default)]
+pub struct MicrophoneTest {
+    level: std::sync::atomic::AtomicU32,
+    result: std::sync::OnceLock<Result<f32, String>>,
+}
+
+impl MicrophoneTest {
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    pub fn result(&self) -> Option<&Result<f32, String>> {
+        self.result.get()
+    }
+}
+
+fn smooth_mic_level(previous: f32, input: f32) -> f32 {
+    let rate: f32 = if input > previous { 30.0 } else { 8.0 };
+    let frame_secs = FRAME_SAMPLES as f32 / SAMPLE_RATE;
+    previous + (input - previous) * (1.0 - (-rate * frame_secs).exp())
+}
+
 /// Measures three seconds of local input without opening a dictation stream.
-pub fn test_microphone(ctx: egui::Context) -> Arc<std::sync::OnceLock<Result<f32, String>>> {
-    let result = Arc::new(std::sync::OnceLock::new());
+pub fn test_microphone(ctx: egui::Context, device: Option<String>) -> Arc<MicrophoneTest> {
+    let test = Arc::new(MicrophoneTest::default());
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = ctx;
-        let _ = result.set(Err("Microphone capture is unavailable in the browser.".into()));
-        return result;
+        let _ = (ctx, device);
+        let _ = test.result.set(Err("Microphone capture is unavailable in the browser.".into()));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-    if cfg!(test) {
-        let _ = result.set(Err("Microphone capture is disabled in tests.".into()));
-        return result;
+        if cfg!(test) {
+            let _ = test.result.set(Err("Microphone capture is disabled in tests.".into()));
+            return test;
+        }
+        let reply = test.clone();
+        let worker = std::thread::Builder::new().name("mic-check".into()).spawn(move || {
+            let mic = MicCapture::start(None, device);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let mut peak: Option<f32> = None;
+            let mut level = 0.0;
+            let measured = loop {
+                match mic.rx.recv_deadline(end) {
+                    Ok(MicEvent::Frame(frame)) => {
+                        peak = Some(peak.unwrap_or(0.0).max(frame.rms));
+                        level = smooth_mic_level(level, frame.rms);
+                        reply.level.store(level.to_bits(), Ordering::Relaxed);
+                        ctx.request_repaint();
+                    }
+                    Ok(MicEvent::BackendReady(_)) => {}
+                    Ok(MicEvent::Unavailable(reason)) => break Err(reason),
+                    Err(_) => break peak.ok_or_else(|| "No audio received. Check the input device and permissions.".to_owned()),
+                }
+            };
+            drop(mic);
+            let _ = reply.result.set(measured);
+            ctx.request_repaint();
+        });
+        if let Err(err) = worker {
+            let _ = test.result.set(Err(err.to_string()));
+        }
     }
-    let reply = result.clone();
-    let worker = std::thread::Builder::new().name("mic-check".into()).spawn(move || {
-        let mic = MicCapture::start(None);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let mut peak: Option<f32> = None;
-        let measured = loop {
-            match mic.rx.recv_deadline(end) {
-                Ok(MicEvent::Frame(frame)) => peak = Some(peak.unwrap_or(0.0).max(frame.rms)),
-                Ok(MicEvent::BackendReady(_)) => {}
-                Ok(MicEvent::Unavailable(reason)) => break Err(reason),
-                Err(_) => break peak.ok_or_else(|| "No audio received. Check the input device and permissions.".to_owned()),
-            }
-        };
-        drop(mic);
-        let _ = reply.set(measured);
-        ctx.request_repaint();
-    });
-    if let Err(err) = worker {
-        let _ = result.set(Err(err.to_string()));
-    }
-    result
-    }
+    test
 }
 
 /// The thread that reads the microphone.
@@ -591,7 +671,7 @@ struct MicCapture {
 }
 
 impl MicCapture {
-    fn start(ctx: Option<egui::Context>) -> Self {
+    fn start(ctx: Option<egui::Context>, device: Option<String>) -> Self {
         #[cfg(test)]
         if ctx.is_some() {
             return tests::open_mic().0;
@@ -605,7 +685,7 @@ impl MicCapture {
         let _ = std::thread::Builder::new()
             .name("hexu-ui-vibe-mic".into())
             .spawn(move || {
-                run_capture_loop(stop_bg, child_bg, tx, ctx);
+                run_capture_loop(stop_bg, child_bg, tx, ctx, device);
             });
 
         Self {
@@ -637,8 +717,9 @@ fn run_capture_loop(
     child_slot: Arc<Mutex<Option<Child>>>,
     tx: crossbeam_channel::Sender<MicEvent>,
     ctx: Option<egui::Context>,
+    device: Option<String>,
 ) {
-    if let Err(reason) = capture(&stop, &child_slot, &tx, ctx.as_ref())
+    if let Err(reason) = capture(&stop, &child_slot, &tx, ctx.as_ref(), device.as_deref())
         && !stop.load(Ordering::Acquire)
     {
         let _ = tx.try_send(MicEvent::Unavailable(reason));
@@ -655,6 +736,7 @@ fn capture(
     _: &Mutex<Option<Child>>,
     tx: &crossbeam_channel::Sender<MicEvent>,
     ctx: Option<&egui::Context>,
+    _: Option<&str>,
 ) -> Result<(), String> {
     let mut microphone = crate::sound_device::Microphone::open().map_err(|err| err.to_string())?;
     if send_frames(&mut microphone, "System", stop, tx, ctx) {
@@ -671,14 +753,19 @@ fn capture(
     child_slot: &Mutex<Option<Child>>,
     tx: &crossbeam_channel::Sender<MicEvent>,
     ctx: Option<&egui::Context>,
+    device: Option<&str>,
 ) -> Result<(), String> {
     let mut last_err = String::from("No supported microphone capture tool found");
     for spec in candidate_backends() {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
+        let Some(device_arg) = capture_device_arg(spec.program, device) else {
+            continue;
+        };
         let spawned = Command::new(spec.program)
             .args(spec.args)
+            .args(device_arg)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -713,7 +800,10 @@ fn capture(
         }
         last_err = format!("{} exited without audio input", spec.label);
     }
-    Err(last_err)
+    Err(match device {
+        Some(device) => format!("Could not open {device}: {last_err}. Select System default to use the default input."),
+        None => last_err,
+    })
 }
 
 /// Sends what the microphone gives until `stop` or its end. Returns whether it gave anything.
@@ -873,6 +963,7 @@ struct ActiveStream {
 /// Paseo `dictation_stream_*` lifecycle.
 pub struct DictationController {
     capture: Option<MicCapture>,
+    input_device: Option<String>,
     pub listen_mode: ListenMode,
     /// How loud this app plays right now, from 0 to 1. Speech has to be louder.
     pub playback: f32,
@@ -914,6 +1005,7 @@ impl DictationController {
     pub fn with_mute_output(mute_output_while_dictating: bool) -> Self {
         Self {
             capture: None,
+            input_device: None,
             listen_mode: ListenMode::TapToTalk,
             playback: 0.0,
             phase: DictationPhase::Muted,
@@ -946,6 +1038,10 @@ impl DictationController {
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "used in tests"))]
+    pub fn set_input_device(&mut self, device: Option<String>) {
+        self.input_device = device;
+    }
+
     pub fn mute_output_while_dictating(&self) -> bool {
         self.mute_output_while_dictating
     }
@@ -1014,7 +1110,7 @@ impl DictationController {
         self.partial_text.clear();
         self.phase = DictationPhase::Listening;
         self.last_poll = Some(Instant::now());
-        self.capture = Some(MicCapture::start(ctx));
+        self.capture = Some(MicCapture::start(ctx, self.input_device.clone()));
     }
 
     /// Starts one-shot manual dictation for regular composer input.
@@ -1034,7 +1130,7 @@ impl DictationController {
         self.orphan_transcribing_since = None;
         self.last_poll = Some(Instant::now());
         if self.capture.is_none() {
-            self.capture = Some(MicCapture::start(ctx));
+            self.capture = Some(MicCapture::start(ctx, self.input_device.clone()));
         }
         actions.extend(self.begin_recording(true));
         actions
@@ -2404,5 +2500,38 @@ mod tests {
         )));
         assert!(ctrl.is_recording());
         assert_ne!(ctrl.stream_id(), Some(old_id.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod microphone_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn named_inputs_exclude_monitor_sources_and_select_matching_capture_device() {
+        let listing = "21\talsa_input.usb\tPipeWire\tSUSPENDED\n\
+                       13\talsa_output.monitor\tPipeWire\tIDLE\n\
+                       14\talsa_input.internal\tPipeWire\tRUNNING\n\
+                       21\talsa_input.usb\tPipeWire\tSUSPENDED\n";
+        assert_eq!(parse_input_devices(listing), ["alsa_input.internal", "alsa_input.usb"]);
+        assert_eq!(capture_device_arg("pw-record", None), Some(None));
+        assert_eq!(
+            capture_device_arg("parec", Some("alsa_input.usb")),
+            Some(Some("--device=alsa_input.usb".into())),
+        );
+        assert_eq!(capture_device_arg("pw-record", Some("alsa_input.usb")), None);
+    }
+
+    #[test]
+    fn input_level_rises_quickly_and_decays_smoothly() {
+        let rising = smooth_mic_level(0.0, 1.0);
+        assert!(rising > 0.5 && rising < 1.0);
+        let settled = smooth_mic_level(rising, 1.0);
+        assert!(settled > rising && settled < 1.0);
+        let falling = smooth_mic_level(settled, 0.0);
+        assert!(falling > settled * 0.5 && falling < settled);
+        let quiet = (0..100).fold(falling, |level, _| smooth_mic_level(level, 0.0));
+        assert!(quiet < 0.001);
     }
 }
