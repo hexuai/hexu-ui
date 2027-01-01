@@ -1,7 +1,7 @@
 use super::*;
 use SettingsSection::{
     Agents, Animations, Appearance, BetterPaseo, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
-    LocalDaemon, Manager, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
+    LocalDaemon, Manager, Mcp, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
 };
 use egui::{Id, Key, Modifiers};
 
@@ -181,6 +181,7 @@ const GROUPS: &[Destination] = &[
         "extensions installed enabled discover catalog directory install updates reload remove logs source author built in pages browser yolo subscriptions aliases computer use ui",
     ),
     at(SettingsLevel::Experimental, group(Plugins, "Build from source", "compiled plugins cache compile all")),
+    group(Mcp, "MCP", "model context protocol import preview server connection resources uri templates oauth"),
     group(
         Budgets,
         "Budgets",
@@ -586,6 +587,7 @@ mod tests {
             ("profile thinking", "Agent profiles", Standard),
             ("metadata instructions", "Metadata generation", Expert),
             ("workspace-sandbox", "Workspace limits", Expert),
+            ("model context protocol", "MCP", Standard),
             ("concurrent processes", "Git", Expert),
             ("git concurrency", "Git", Expert),
             ("starts per second", "Git", Expert),

@@ -319,3 +319,32 @@ fn ugit_git_failure_preserves_rpc_status_and_structured_diff_context() {
     }) if operation == "diff.subscribe.response" && context.contains("/worktree")
         && error.contains("ugit diff") && error.contains("unknown argument\nusage details")));
 }
+
+#[test]
+fn mcp_settings_receives_preview_and_permission_failure() {
+    use crate::client::mcp::Reply;
+
+    let mut requests = Requests::default();
+    let request_id = next_req_id("mcp-client");
+    let (events, _) = receive(&mut requests, &json!({
+        "type": "mcp.client.preview.response",
+        "payload": {
+            "requestId": request_id,
+            "status": "ready",
+            "entries": [{"index": 0, "name": "example", "transport": "http"}]
+        }
+    }));
+    assert!(matches!(events.as_slice(), [DaemonEvent::McpClientReply {
+        request_id: id,
+        reply: Reply::Preview(preview),
+    }] if id == &request_id && preview.entries[0].name == "example"));
+
+    let (events, _) = receive(&mut requests, &json!({
+        "type": "rpc_error",
+        "payload": {"requestId": request_id, "error": "Permission denied"}
+    }));
+    assert!(matches!(events.as_slice(), [DaemonEvent::McpClientReply {
+        request_id: id,
+        reply: Reply::Failed,
+    }] if id == &request_id));
+}

@@ -249,6 +249,7 @@ impl AppState {
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
                 DaemonEvent::Connecting { url } => {
+                    self.mcp_settings = Default::default();
                     // A retry keeps the reason of the last failure on screen.
                     self.reconnecting = matches!(self.connection, ConnectionState::Disconnected(_));
                     if !self.reconnecting {
@@ -272,6 +273,7 @@ impl AppState {
                 DaemonEvent::SteerQueue(reply) => self.steer_queue.accept(reply),
                 DaemonEvent::Connected(info) => {
                     self.steer_queue = Default::default();
+                    self.mcp_settings = Default::default();
                     self.reconnecting = false;
                     self.host_presence.clear();
                     self.pairing.hide();
@@ -391,6 +393,7 @@ impl AppState {
                 DaemonEvent::Disconnected { reason } => {
                     self.pending_previous_turn = None;
                     self.steer_queue = Default::default();
+                    self.mcp_settings = Default::default();
                     self.pairing.hide();
                     self.remote_devices.reset();
                     self.daemon_status = None;
@@ -2317,6 +2320,11 @@ impl AppState {
                     }
                 }
 
+                DaemonEvent::McpClientReply { request_id, reply } => {
+                    if self.mcp_settings.receive(&request_id, reply) {
+                        ctx.request_repaint();
+                    }
+                }
                 DaemonEvent::PluginsListed(list) => {
                     self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
                     self.gallery.revision = Default::default();

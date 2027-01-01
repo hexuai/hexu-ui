@@ -21,6 +21,8 @@ pub enum WorkspaceNames {
 #[serde(rename_all = "camelCase")]
 pub struct ServerFeatures {
     #[serde(default)]
+    pub mcp_lifecycle: bool,
+    #[serde(default)]
     pub plugin_registry: bool,
     #[serde(default)]
     pub workspace_board: bool,

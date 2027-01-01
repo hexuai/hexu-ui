@@ -2143,10 +2143,27 @@ pub(super) fn handle_inbound_session_value(
                 );
             }
         }
+        "mcp.client.preview.response" | "mcp.client.probe.response" => {
+            if let Some(request_id) = payload.get("requestId").and_then(Value::as_str) {
+                let reply = if msg_type == "mcp.client.preview.response" {
+                    serde_json::from_value(payload.clone()).map(super::mcp::Reply::Preview)
+                } else {
+                    serde_json::from_value(payload.clone()).map(super::mcp::Reply::Probe)
+                };
+                emit(tx, ctx, DaemonEvent::McpClientReply {
+                    request_id: request_id.to_owned(),
+                    reply: reply.unwrap_or(super::mcp::Reply::Failed),
+                });
+            }
+        }
         "rpc_error" => {
             let reason = ask::reply_error(payload).unwrap_or("Request failed").to_owned();
             let req_id = payload.get("requestId").and_then(Value::as_str);
-            if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
+            if let Some(request_id) = req_id.filter(|id| id.starts_with("mcp-client-")) {
+                emit(tx, ctx, DaemonEvent::McpClientReply {
+                    request_id: request_id.to_owned(), reply: super::mcp::Reply::Failed,
+                });
+            } else if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
                 emit(tx, ctx, DaemonEvent::ArenaCreated {
                     request_id: request_id.to_owned(), agent: None, error: Some(reason),
                 });

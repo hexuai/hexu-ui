@@ -315,6 +315,7 @@ pub struct AppState {
     pub daemon_config: Option<DaemonConfig>,
     pub profile_revision: u64,
     /// Unsaved daemon settings draft.
+    pub(crate) mcp_settings: crate::ui::mcp_settings::State,
     pub daemon_drafts: crate::ui::daemon_settings::Drafts,
     /// Local speech model catalog and polling state for Settings → Voice.
     pub voice_models: crate::ui::voice_settings::VoiceModelsState,
@@ -781,6 +782,7 @@ impl AppState {
             pending_relay_fallback: None,
             daemon_config: None,
             profile_revision: 0,
+            mcp_settings: Default::default(),
             daemon_drafts: Default::default(),
             voice_models: Default::default(),
             voice_drafts: Default::default(),

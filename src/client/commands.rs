@@ -278,6 +278,8 @@ pub enum UiCommand {
         data: String,
     },
     PluginList,
+    McpPreview { request_id: String, source: super::mcp::Source },
+    McpProbe { request_id: String, preview_id: String, index: usize },
     PluginEnable {
         plugin_id: String,
     },
@@ -440,6 +442,9 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             error: Some(error()),
             items: None,
         }),
+        UiCommand::McpPreview { request_id, .. } | UiCommand::McpProbe { request_id, .. } => {
+            DaemonEvent::McpClientReply { request_id, reply: super::mcp::Reply::Failed }
+        }
         UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
         UiCommand::WatchBoard(None) => return None,
         UiCommand::PrefetchBoard(workspace) => DaemonEvent::BoardPrefetched { workspace, feed: None },
@@ -833,6 +838,12 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::SendTerminalInput { terminal_id, data } => {
             Some(build_terminal_input(&terminal_id, &data))
         }
+        UiCommand::McpPreview { request_id, source } => Some(crate::protocol::wrap_session(json!({
+            "type": "mcp.client.preview.request", "requestId": request_id, "source": source,
+        }))),
+        UiCommand::McpProbe { request_id, preview_id, index } => Some(crate::protocol::wrap_session(json!({
+            "type": "mcp.client.probe.request", "requestId": request_id, "previewId": preview_id, "index": index,
+        }))),
         UiCommand::PluginList => Some(build_plugin_list(&next_req_id("plist"))),
         UiCommand::PluginEnable { plugin_id } => {
             Some(build_plugin_enable(send_id, &plugin_id))
