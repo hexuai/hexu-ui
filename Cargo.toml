@@ -1,6 +1,6 @@
 [package]
 name = "hexu-ui"
-version = "1.1.15"
+version = "1.1.16"
 edition = "2024"
 rust-version = "1.98"
 description = "Ultra-fast native coding-agent desktop UI built with fastframe and egui"
@@ -168,8 +168,8 @@ sctk-adwaita = { path = "vendor/sctk-adwaita" }
 
 [profile.release]
 opt-level = "z"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 # Keep default panic = "unwind" so worker-thread panics and GPU startup fallback degrade cleanly.
 # The names of functions stay, for the backtraces of crash logs.
 strip = "debuginfo"
