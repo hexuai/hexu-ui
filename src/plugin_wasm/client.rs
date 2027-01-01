@@ -223,7 +223,7 @@ mod tests {
         let palette = Palette::for_theme(ThemeKind::default());
         let mut clicked = None;
         let mut paint = |events| {
-            ctx.run_ui(
+            let mut frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -239,7 +239,9 @@ mod tests {
                         }
                     });
                 },
-            )
+            );
+            frame.textures_delta.clear();
+            frame
         };
         let pos = crate::plugin_wasm::tests::locate(&paint(vec![]), "New alias");
         for pressed in [true, false] {
