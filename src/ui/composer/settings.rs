@@ -52,6 +52,7 @@ pub(super) struct AgentSettings<'a> {
     pub(super) session_metrics: &'a [crate::protocol::AgentMetric],
     pub(super) follows_default: bool,
     pub(super) daybreak: Option<DaybreakState<'a>>,
+    pub(super) model_slot: &'a crate::plugin_slots::SlotItems<'a>,
     pub(super) aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
     pub(super) microvm: Option<super::microvm::Chip>,
 }
@@ -391,6 +392,9 @@ pub(super) fn show_agent_settings(
                 *picked = super::profiles::profile_menu(ui, state, p, Some(agent.live_provider));
             });
             menu_separator(ui, p);
+        }
+        if let Some(event) = crate::plugin_slots::show(ui, p, agent.model_slot) {
+            *aot_event = Some(event);
         }
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
         *new_model = model_menu(ui, p, agent.provider, models, agent.model, agent.staged, below);
@@ -782,6 +786,7 @@ mod tests {
                 session_metrics: &[],
                 follows_default: true,
                 daybreak,
+                model_slot: &[],
                 aot_selects: &[],
                 microvm: None,
             };
@@ -859,6 +864,7 @@ mod tests {
                 session_metrics: &[],
                 follows_default: true,
                 daybreak: Some(db),
+                model_slot: &[],
                 aot_selects: &[],
                 microvm: None,
             };
@@ -990,6 +996,7 @@ mod tests {
                 session_metrics: &[],
                 follows_default: true,
                 daybreak: Some(db),
+                model_slot: &[],
                 aot_selects: &[],
                 microvm: None,
             };
@@ -1113,6 +1120,7 @@ mod tests {
                 session_metrics: &[],
                 follows_default: true,
                 daybreak,
+                model_slot: &[],
                 aot_selects: &[],
                 microvm: None,
             };
@@ -1222,6 +1230,7 @@ mod tests {
             session_metrics: &[],
             follows_default: false,
             daybreak: None,
+            model_slot: &[],
             aot_selects: &[],
             microvm: None,
         };
