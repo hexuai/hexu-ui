@@ -86,7 +86,7 @@ impl Download {
         self.hash.update(&bytes);
         self.bytes.extend_from_slice(&bytes);
         if self.bytes.len() == size {
-            let digest = format!("{:x}", self.hash.clone().finalize());
+            let digest = sha256_hex(self.hash.clone());
             if page["sha256"].as_str() != Some(digest.as_str()) {
                 return Err("Artifact SHA-256 check failed".into());
             }
@@ -111,6 +111,10 @@ impl Download {
         save_new(&directory, name, &self.bytes)
             .map_err(|err| format!("Could not save {name}: {err}"))
     }
+}
+
+fn sha256_hex(hash: Sha256) -> String {
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn deadline() -> Instant {
@@ -144,7 +148,7 @@ mod tests {
         let mut hash = Sha256::new();
         hash.update(&bytes);
         hash.update(tail);
-        let digest = format!("{:x}", hash.finalize());
+        let digest = sha256_hex(hash);
         let page = |offset, data: &[u8], sha| {
             json!({"binaryTransfer": {
                 "offset": offset, "size": CHUNK + tail.len(), "revision": "v1",

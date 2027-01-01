@@ -6,7 +6,10 @@ use super::messages::{
 use super::quotes::AssistantQuote;
 use super::tools::{show_reasoning, show_tool_call, show_tool_group};
 use super::work_card::{is_work_card_tool, show_work_card};
-use super::{FOOTER_HEIGHT, ICON_X, LABEL_X, RowContext, RowHeader, TOOL_ROW_HEIGHT, TimelineOpts, row_header};
+use super::{
+    FOOTER_HEIGHT, ICON_X, LABEL_X, RowContext, RowHeader, TOOL_ROW_HEIGHT, TimelineAction,
+    TimelineOpts, row_header,
+};
 use crate::config::{AgentStepsLevel, ChatDisplay};
 use crate::display::plural;
 use crate::icons::Icon;
