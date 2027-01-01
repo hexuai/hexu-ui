@@ -45,6 +45,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub search: SearchFeatures,
     #[serde(default)]
+    pub agent_fork_context: bool,
+    #[serde(default)]
     pub agent_detach: bool,
     #[serde(default)]
     pub agent_background_work: bool,
@@ -58,6 +60,8 @@ pub struct ServerFeatures {
     pub skill_management: bool,
     #[serde(default)]
     pub terminal_create_with_id: bool,
+    #[serde(default)]
+    pub terminal_handoff: bool,
     #[serde(default, rename = "terminal-palette-ownership")]
     pub terminal_palette_ownership: bool,
     #[serde(default)]
@@ -2891,6 +2895,23 @@ pub struct TerminalInfo {
     pub title: Option<String>,
     #[serde(default)]
     pub is_script: Option<bool>,
+    #[serde(default)]
+    pub handoff: Option<TerminalHandoffInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalControlOwner {
+    Agent,
+    User,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHandoffInfo {
+    pub owner: TerminalControlOwner,
+    pub can_promote: bool,
+    pub promoted: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -4138,10 +4159,47 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     build_create_agent_with_key(request_id, params, None)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkContext {
+    #[serde(rename = "type")]
+    kind: String,
+    mime_type: String,
+    title: Option<String>,
+    text: String,
+}
+
+impl ForkContext {
+    pub(crate) fn from_response(value: &Value) -> Option<Self> {
+        let attachment = Self::deserialize(value.get("attachment")?).ok()?;
+        (attachment.kind == "text"
+            && attachment.mime_type == "text/plain"
+            && !attachment.text.trim().is_empty())
+            .then_some(attachment)
+    }
+}
+
+pub(crate) fn build_create_fork(
+    request_id: &str,
+    params: &CreateAgentParams,
+    context: &ForkContext,
+) -> String {
+    build_agent_creation(request_id, params, None, Some(context))
+}
+
 pub fn build_create_agent_with_key(
     request_id: &str,
     params: &CreateAgentParams,
     idempotency_key: Option<&str>,
+) -> String {
+    build_agent_creation(request_id, params, idempotency_key, None)
+}
+
+fn build_agent_creation(
+    request_id: &str,
+    params: &CreateAgentParams,
+    idempotency_key: Option<&str>,
+    context: Option<&ForkContext>,
 ) -> String {
     let mut config = json!({
         "provider": params.provider,
@@ -4198,6 +4256,11 @@ pub fn build_create_agent_with_key(
     }
     if let Some(sandbox) = params.sandbox.as_ref().filter(|sandbox| !sandbox.env.is_empty()) {
         msg["env"] = json!(sandbox.env);
+    }
+    if let Some(context) = context {
+        let mut attachment = json!(context);
+        attachment["contextKind"] = json!("chat_history");
+        msg["attachments"] = json!([attachment]);
     }
     add_images(&mut msg, &params.images);
     wrap_session(msg)

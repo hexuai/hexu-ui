@@ -109,10 +109,34 @@ jobs:
         working-directory: ${{ env.SOURCE }}
         run: |
           if [[ -n '${{ matrix.target }}' ]]; then
-            ${{ matrix.cargo }} test --locked --no-run --target '${{ matrix.target }}'
+            ${{ matrix.cargo }} test --locked --features wasm-plugins --no-run --target '${{ matrix.target }}'
           else
-            cargo test --locked --config 'profile.dev.package."*".opt-level=2' --no-run
+            cargo test --locked --features wasm-plugins --config 'profile.dev.package."*".opt-level=2' --no-run
           fi
+      - name: Check out the portable counter
+        if: matrix.name == 'linux'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu
+          ref: abe49153e1a70d09504178221c1f19cb7944e7ac
+          persist-credentials: false
+          path: .scratch/counter
+          sparse-checkout: |
+            examples/plugins/wasm-poc
+            examples/plugins/wasm-ui-rust
+            examples/plugins/wasm-ui-c
+      - name: Click the Wasm counter through the native renderer
+        if: matrix.name == 'linux'
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          rustup target add wasm32-unknown-unknown
+          if ! command -v wasm-ld; then sudo apt-get update && sudo apt-get install -y lld clang; fi
+          for example in wasm-poc wasm-ui-rust wasm-ui-c; do
+            counter="$PWD/.scratch/counter/examples/plugins/$example"
+            (cd "$counter" && CARGO_TARGET_DIR=target ./build.sh)
+            HEXU_WASM_COUNTER="$counter" cargo test --locked --lib --features wasm-plugins \
+              --config 'profile.dev.package."*".opt-level=2' plugin_wasm::tests::counter_round_trip -- --ignored --exact
+          done
       - name: Run unit tests on Linux
         if: matrix.name == 'linux'
         working-directory: ${{ env.SOURCE }}
@@ -128,7 +152,7 @@ jobs:
           PROFILE
             export PASEO_BROWSER_BIN=/opt/hexu-ui-ci-chrome/chrome
           fi
-          cargo test --locked --config 'profile.dev.package."*".opt-level=2' -- --skip a_real_process_is_found_and_ended
+          cargo test --locked --features wasm-plugins --config 'profile.dev.package."*".opt-level=2' -- --skip a_real_process_is_found_and_ended
       - name: Save source times
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.environment == 'self-hosted' || github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true') }}
         shell: bash

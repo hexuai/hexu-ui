@@ -661,7 +661,9 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
         };
     });
     if mode != state.config.agent_graph_mode {
-        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum | GraphMode::Spydr);
+        let replay = |mode| {
+            matches!(mode, GraphMode::Classic | GraphMode::Platinum | GraphMode::Sortie | GraphMode::Spydr)
+        };
         if !replay(mode) || !replay(state.config.agent_graph_mode) {
             graph.view.playing = false;
             graph.view.time = None;

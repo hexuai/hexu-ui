@@ -36,6 +36,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     link_card::set_local(crate::local_diff::is_local_daemon(&state.daemon_url));
     let ctx = ui.ctx().clone();
     crate::browser::set_link_open_target(&ctx, state.config.link_open_target);
+    crate::browser::set_remote_host(&ctx, state.is_remote_host());
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
@@ -656,6 +657,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if let Some(notice) = media::take_notice(&ctx) {
         state.show_toast(Toast::done(notice));
     }
+    crate::transcript_export::advance(state, &ctx);
     if let Some(notice) = crate::browser::take_pending_toast(&ctx) {
         state.show_toast(notice);
     }
@@ -706,6 +708,28 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     if !ctx.will_discard() {
         sync_window_title(&ctx, state);
+        let mut intercepted_file_urls: Vec<String> = Vec::new();
+        ctx.output_mut(|o| {
+            o.commands.retain(|cmd| match cmd {
+                egui::OutputCommand::OpenUrl(open_url)
+                    if crate::browser::is_file_url(&open_url.url) =>
+                {
+                    intercepted_file_urls.push(open_url.url.clone());
+                    false
+                }
+                _ => true,
+            });
+        });
+        if !intercepted_file_urls.is_empty() {
+            let external = ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+            let cwd = state.selected_directory().map(str::to_owned);
+            for url in intercepted_file_urls {
+                if let Err(err) = crate::browser::open_link(&ctx, &url, cwd.as_deref(), external) {
+                    log::warn!("failed to open intercepted file link {url}: {err}");
+                    state.show_toast(Toast::failed("Could not open the file").detail(err));
+                }
+            }
+        }
         let copied_from_widgets: Vec<String> = ctx.output(|o| {
             o.commands
                 .iter()

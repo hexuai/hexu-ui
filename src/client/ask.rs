@@ -36,6 +36,11 @@ impl Ask {
                 "messageId": message_id,
                 "activeTurnBehavior": if *interrupt { "interrupt" } else { "steer" },
             }),
+            Self::ForkTurn { agent_id, message_id } => json!({
+                "type": "agent.fork_context.request",
+                "agentId": agent_id,
+                "boundaryMessageId": message_id,
+            }),
             Self::Commands(CommandTarget::Agent(agent_id)) => json!({
                 "type": "list_commands_request",
                 "agentId": agent_id,
@@ -81,6 +86,11 @@ impl Ask {
                 "type": "project.remove.request",
                 "projectId": project_id,
                 "force": force.then_some(true),
+            }),
+            Self::TerminalHandoff { terminal_id, owner } => json!({
+                "type": "terminal.handoff.apply.request",
+                "terminalId": terminal_id,
+                "action": owner.map_or_else(|| json!("promote"), |owner| json!(owner)),
             }),
             Self::BackgroundWork { agent_id } => json!({
                 "type": "agent.background_work.list.request",
@@ -225,6 +235,25 @@ mod tests {
         let message = &serde_json::from_str::<Value>(&wire).unwrap()["message"];
         assert_eq!(message["direction"], "before");
         assert_eq!(message["cursor"], json!({ "epoch": "e1", "seq": 21 }));
+    }
+
+    #[test]
+    fn terminal_handoff_preserves_the_selected_action() {
+        use crate::protocol::TerminalControlOwner;
+
+        for (owner, action) in [
+            (Some(TerminalControlOwner::User), "user"),
+            (Some(TerminalControlOwner::Agent), "agent"),
+            (None, "promote"),
+        ] {
+            let ask = Ask::TerminalHandoff { terminal_id: "t1".into(), owner };
+            assert_eq!(sent(&ask), json!({
+                "type": "terminal.handoff.apply.request",
+                "terminalId": "t1",
+                "action": action,
+                "requestId": "r1",
+            }));
+        }
     }
 
     #[test]

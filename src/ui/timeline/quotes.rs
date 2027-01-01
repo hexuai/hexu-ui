@@ -66,6 +66,13 @@ impl AssistantQuote {
         });
     }
 
+    pub(super) fn has_row_selection(ui: &Ui, row: egui::Id) -> bool {
+        ui.data(|data| {
+            data.get_temp::<Self>(Self::id(ui.ctx()))
+                .is_some_and(|selection| selection.row == Some(row) && selection.text.is_some())
+        })
+    }
+
     pub(super) fn show_button(
         ui: &mut Ui,
         p: &Palette,
@@ -79,7 +86,7 @@ impl AssistantQuote {
                 .and_then(|selection| selection.text)
         });
         let label = if selected.is_some() {
-            "Quote selection in the message box"
+            "Quote selection in the message box (Ctrl/Cmd+Shift+X)"
         } else {
             "Quote in the message box"
         };

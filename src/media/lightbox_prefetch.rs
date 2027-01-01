@@ -267,6 +267,24 @@ fn queue(
     false
 }
 
+pub(super) fn insert_loaded(
+    ctx: &Context,
+    uri: &str,
+    bytes: Option<&Arc<[u8]>>,
+    handle: TextureHandle,
+) {
+    let cache = cache(ctx);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache.entries.retain(|(source, _)| !source.matches(uri, bytes));
+    cache.insert(
+        Source {
+            uri: uri.into(),
+            bytes: bytes.cloned(),
+        },
+        Some(handle),
+    );
+}
+
 pub(super) fn remember_loaded(ctx: &Context, uri: &str, bytes: Option<&Arc<[u8]>>, size: Vec2) {
     let max_side = ctx.input(|i| i.max_texture_side as u32);
     if !is_inline_raster_candidate(uri, bytes)
