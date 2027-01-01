@@ -1382,6 +1382,7 @@ impl TitlebarStyle {
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GraphMode {
+    Unix3d,
     Guild,
     Platinum,
     Sortie,
