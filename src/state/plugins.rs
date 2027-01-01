@@ -143,10 +143,6 @@ impl AppState {
         self.config.builtin_plugin_uis.use_cleanup()
     }
 
-    pub const fn use_builtin_better_paseo(&self) -> bool {
-        self.config.builtin_plugin_uis.use_better_paseo()
-    }
-
     pub const fn use_builtin_daybreak(&self) -> bool {
         self.config.builtin_plugin_uis.use_daybreak()
     }
@@ -251,7 +247,6 @@ impl AppState {
             ActiveView::Cleanup => !self.use_builtin_cleanup(),
             ActiveView::Yolo => !self.config.builtin_plugin_uis.use_yolo(),
             ActiveView::Statistics => !self.config.builtin_plugin_uis.use_statistics(),
-            ActiveView::BetterPaseoTasks => !self.use_builtin_better_paseo(),
             ActiveView::Spydr => !self.config.builtin_plugin_uis.use_spydr(),
             ActiveView::Skills => !self.config.builtin_plugin_uis.use_skills(),
             ActiveView::Schedules => !self.config.builtin_plugin_uis.use_schedules(),
@@ -280,7 +275,7 @@ impl AppState {
         if disabled {
             self.active_view = ActiveView::Conversation;
         }
-        if !self.config.use_better_paseo_block_details() {
+        if !self.config.timeline_tasks.use_block_details() {
             self.block_details = None;
         }
     }
@@ -857,13 +852,13 @@ impl AppState {
         }
     }
 
-    /// Active compiled page's `(plugin, screen)` (task board is built-in).
+    /// Active compiled page's `(plugin, screen)`.
     fn open_aot_screen_id(&self) -> Option<(&str, &str)> {
         if self.sortie_explorer_workspace().is_some() {
             return Some(("sortie", "sessions"));
         }
         let (plugin_id, screen_id) = self.selected_aot_screen.as_ref()?;
-        if self.active_view != ActiveView::AotPlugin || plugin_id == "better-paseo" && screen_id == "tasks" {
+        if self.active_view != ActiveView::AotPlugin {
             return None;
         }
         let screens = self.aot_plugins.output_for(plugin_id).map_or(&[][..], |out| &out.screens);

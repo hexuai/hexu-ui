@@ -31,7 +31,7 @@ const MOST_MESSAGE: usize = 4000;
 const PAGES: [&str; 25] = [
     "Conversation",
     "NewWorkspace",
-    "BetterPaseoTasks",
+    "Tasks",
     "Schedules",
     "Processes",
     "Skills",

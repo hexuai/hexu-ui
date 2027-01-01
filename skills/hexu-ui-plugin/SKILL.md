@@ -56,7 +56,7 @@ Namespace-import+feature-check (warns only): `import * as ui from "@getpaseo/plu
 
 **Look:** `theme` exposes only `colors`(`surface0`-`surface2`/`foreground`/`foregroundMuted`/`foregroundExtraMuted`/`accent`/`accentForeground`/`border`/`statusSuccess`/`statusWarning`/`statusDanger`); give others fallbacks (`theme.fontSize?.base ?? 14`). Numeric sizes (`%` only `width`/`left`); supported styles in `mergeStyleInto`(`scripts/plugin-host/elements.js`; `minWidth`/`maxHeight`/`transform`/shadows ignored). Icons: Lucide names in `resolve_icon`(`native/hexu-ui/src/plugin_aot.rs`; unknown=blocks). `Image` blank, `Markdown` plain text, `Animated` static.
 
-**State:** Closed pages drop state; `localStorage`/module vars last until exit/recompile; persist in `useSettings`/server. Never reuse built-in IDs (`subscriptions`/`alias`/`cleanup`/`yolo`/`better-paseo`/`nested-workspaces`), else hexu-ui shows its own page.
+**State:** Closed pages drop state; `localStorage`/module vars last until exit/recompile; persist in `useSettings`/server. Never reuse built-in IDs (`subscriptions`/`alias`/`cleanup`/`yolo`/`nested-workspaces`), else hexu-ui shows its own page.
 
 ## Preview without a window
 

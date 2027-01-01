@@ -7,7 +7,7 @@ use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
-use crate::ui::better_paseo::format_tokens;
+use crate::ui::timeline_tasks::format_tokens;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::setting_row;
 use crate::ui::widgets::{

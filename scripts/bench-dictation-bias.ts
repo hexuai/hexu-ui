@@ -194,9 +194,9 @@ const CASES: BenchCase[] = [
   {
     id: "core-16",
     category: "Core hexu",
-    asrRaw: "open visualask and better paseo timeline cards",
-    reference: "open Visual Ask and Better Paseo timeline cards",
-    targetTerms: ["Visual Ask", "Better Paseo"],
+    asrRaw: "open visualask and timeline cards",
+    reference: "open Visual Ask and timeline cards",
+    targetTerms: ["Visual Ask"],
   },
   {
     id: "core-17",

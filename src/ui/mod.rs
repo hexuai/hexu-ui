@@ -4,7 +4,7 @@ pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;
 pub(crate) mod arena;
-pub mod better_paseo;
+pub mod timeline_tasks;
 pub mod browser;
 pub mod bulk_archive;
 #[cfg(hexu_ui_ghostty)]

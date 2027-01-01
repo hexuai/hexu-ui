@@ -8,7 +8,7 @@ use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
-    CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer, cua,
+    CARD_RADIUS, across, agent_graph, arena, timeline_tasks, browser, bug_reports, composer, cua,
     find, new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import,
     skills, split, spydr, statistics, sweep, tab_drag, terminal, timeline, visual_ask, widgets,
     workspace_map,
@@ -390,7 +390,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
         }
         ActiveView::Conversation => {
             let (from, right) = (motion::mark(ui), ui.available_rect_before_wrap().right());
-            better_paseo::show_block_details_panel(ui, state);
+            timeline_tasks::show_block_details_panel(ui, state);
             let to = motion::mark(ui);
             let details = (to.0 > from.0).then_some(from..to);
             let page = ui.available_rect_before_wrap();
@@ -455,8 +455,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 toast_anchor = Pos2::new(column.center().x, rect.top() - 12.0);
             }
 
-            let bp_builtin = state.use_builtin_better_paseo();
-            let bp = &state.config.better_paseo;
+            let options = &state.config.timeline_tasks;
             let opts = TimelineOpts {
                 content_width: state.config.content_width,
                 user_bubble_percent: state.config.user_bubble_percent,
@@ -466,12 +465,12 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 display: state.config.chat_display,
                 message_gap: state.config.density.message_gap(),
                 tool_gap: state.config.density.tool_gap(),
-                agent_steps: bp_builtin.then(|| bp.use_agent_steps()).flatten(),
-                tool_icons: bp_builtin && bp.use_tool_icons(),
-                open_failed_calls: bp_builtin && bp.use_open_failed(),
-                block_details_panel: bp_builtin && bp.use_block_details(),
-                rich_turn_footer: bp_builtin && bp.use_rich_footer(),
-                quote_actions: bp_builtin && bp.use_quote_actions(),
+                agent_steps: options.use_agent_steps(),
+                tool_icons: options.use_tool_icons(),
+                open_failed_calls: options.use_open_failed(),
+                block_details_panel: options.use_block_details(),
+                rich_turn_footer: options.use_rich_footer(),
+                quote_actions: options.use_quote_actions(),
             };
             let mut well = egui::Frame::new().fill(page_fill);
             if p.classic_controls() {
@@ -572,11 +571,11 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 match view {
                     ActiveView::Browser => browser::show_browser_tab(ui, state),
                     ActiveView::Cua => cua::show_tab(ui, state),
-                    ActiveView::BetterPaseoTasks => {
-                        if state.config.use_better_paseo_kanban() {
-                            better_paseo::show_kanban_tasks_board(ui, state);
+                    ActiveView::Tasks => {
+                        if state.config.timeline_tasks.use_kanban_board() {
+                            timeline_tasks::show_kanban_tasks_board(ui, state);
                         } else {
-                            plugins::show_better_paseo_tasks_board(ui, state);
+                            plugins::show_tasks_list(ui, state);
                         }
                     }
                     ActiveView::Schedules => schedules::show_schedules_screen(ui, state),

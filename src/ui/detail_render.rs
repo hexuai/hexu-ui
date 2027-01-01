@@ -1782,7 +1782,7 @@ mod tests {
             "**/*.rs",
             "*.tsx",
             "src/*/mod.rs",
-            "/home/maci/Projects/hexu/native/hexu-ui/src/ui/better_paseo.rs",
+            "/tmp/project/src/ui/timeline_tasks.rs",
             "--locked",
             "-v",
             "2 * 3 * 4",

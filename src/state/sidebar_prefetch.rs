@@ -121,7 +121,7 @@ impl AppState {
                         agent
                     }
                     SidebarHoverTarget::Tool(view) => {
-                        if matches!(view, ActiveView::BetterPaseoTasks | ActiveView::AgentGraph) {
+                        if matches!(view, ActiveView::Tasks | ActiveView::AgentGraph) {
                             row.recalling_graph = !self.ensure_archived_agents_listed(ctx);
                         } else {
                             self.prefetch_sidebar_tool(ctx, view);

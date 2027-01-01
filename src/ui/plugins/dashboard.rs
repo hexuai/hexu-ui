@@ -166,7 +166,7 @@ fn api_month(a: &SubscriptionAccount) -> Option<Month> {
 }
 
 fn monthly_lines(month: Month, lines: &mut Vec<(Tone, String)>) {
-    use crate::ui::better_paseo::format_tokens;
+    use crate::ui::timeline_tasks::format_tokens;
     if month.input > 0 || month.output > 0 {
         lines.push((
             Tone::Neutral,

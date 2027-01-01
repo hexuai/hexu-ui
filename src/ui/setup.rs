@@ -2383,7 +2383,7 @@ mod tests {
         assert_eq!(wizard.draft.settings_level, SettingsLevel::Simple);
         assert!(!wizard.draft.show_cpu_use);
         assert!(!wizard.draft.show_fps_hud);
-        assert_eq!(wizard.draft.plugin_ui_mode("better-paseo"), crate::config::PluginUiMode::BuiltIn);
+        assert!(wizard.draft.timeline_tasks.use_kanban_board());
         assert_eq!(wizard.draft.plugin_ui_mode("hive"), crate::config::PluginUiMode::Off);
         assert_eq!(wizard.draft.plugin_ui_mode("hexu-ui-agent-arena"), crate::config::PluginUiMode::Off);
         assert_eq!(wizard.draft.plugin_ui_mode("hexu-ui-resources"), crate::config::PluginUiMode::Off);

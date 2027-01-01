@@ -1,6 +1,6 @@
 use super::*;
 use SettingsSection::{
-    Agents, Animations, Appearance, BetterPaseo, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
+    Agents, Animations, Appearance, TimelineTasks, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
     LocalDaemon, Manager, Mcp, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
 };
 use egui::{Id, Key, Modifiers};
@@ -108,13 +108,13 @@ const GROUPS: &[Destination] = &[
     ),
     group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode hide previews privacy sensitive titles messages send test"),
     at(Standard, group(Notifications, "Events", "alerts permission question agent failed error finished plugins")),
-    group(BetterPaseo, "Timeline & tasks", "better paseo use enable basic"),
+    group(TimelineTasks, "Timeline & tasks", "enhanced enable basic"),
     group(
-        BetterPaseo,
+        TimelineTasks,
         "Timeline",
-        "better paseo chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
+        "chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
     ),
-    group(BetterPaseo, "Tasks", "better paseo board kanban fold empty lanes"),
+    group(TimelineTasks, "Tasks", "board kanban fold empty lanes"),
     group(
         Voice,
         super::VOICE_INPUT,
@@ -568,7 +568,7 @@ mod tests {
             ("steer queue", "While an agent is running", Standard),
             ("hide previews", "Notifications", SettingsLevel::Simple),
             ("auto update", "Updates", SettingsLevel::Simple),
-            ("better paseo", "Timeline & tasks", Standard),
+            ("enhanced", "Timeline & tasks", Standard),
             ("kanban", "Tasks", Standard),
             ("mic delay", super::super::VOICE_INPUT, Standard),
             ("enable dictation", "Dictation", Standard),

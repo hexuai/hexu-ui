@@ -175,7 +175,7 @@ impl Page {
 
     pub(super) const fn view(self) -> ActiveView {
         match self {
-            Self::Tasks => ActiveView::BetterPaseoTasks,
+            Self::Tasks => ActiveView::Tasks,
             Self::Schedules => ActiveView::Schedules,
             Self::AgentGraph => ActiveView::AgentGraph,
             Self::Arena => ActiveView::Arena,
@@ -197,7 +197,7 @@ impl Page {
 
     pub(super) fn is_available(self, state: &AppState) -> bool {
         match self {
-            Self::Tasks => state.use_builtin_better_paseo(),
+            Self::Tasks => true,
             Self::Schedules => state.config.builtin_plugin_uis.use_schedules(),
             Self::AgentGraph => state.config.builtin_plugin_uis.use_agent_graph(),
             Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
@@ -448,9 +448,7 @@ impl Command {
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
             Self::Stroll => !state.config.zen_mode,
-            Self::ToggleTasksCard => {
-                state.use_builtin_better_paseo() && state.config.better_paseo.enabled
-            }
+            Self::ToggleTasksCard => state.config.timeline_tasks.enabled,
             Self::NewAgentInWorkspace | Self::TogglePinWorkspace | Self::ArchiveWorkspace => {
                 state.selected_workspace_id.is_some()
             }
@@ -713,7 +711,7 @@ impl Command {
             Self::FocusComposer => "input prompt chat type",
             Self::ToggleDictation => "voice speech mic microphone transcribe record talk dictate",
             Self::ToggleSidebar => "left panel navigation hide show",
-            Self::ToggleTasksCard => "better paseo tasks summary counts waiting running review done archived hide show",
+            Self::ToggleTasksCard => "tasks summary counts waiting running review done archived hide show",
             Self::ToggleExplorer => "right panel files diff hide show",
             Self::Find => "search text match history",
             Self::AnswerRequest { allow: true } => "approve accept permission yes",
@@ -880,7 +878,7 @@ impl Command {
             Self::ToggleZen => mapped(ShortcutAction::ZenMode),
             Self::ToggleQuickTerminal => mapped(ShortcutAction::QuickTerminal),
             Self::Settings => mapped(ShortcutAction::OpenSettings),
-            Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => {
+            Self::Open(Page::Tasks) if state.config.timeline_tasks.use_kanban_board() => {
                 mapped(ShortcutAction::OpenTasks)
             }
             _ => Cow::Borrowed(""),
@@ -973,7 +971,7 @@ impl Command {
             Self::ToggleSidebar if state.show_left_sidebar && !state.focus_mode => {
                 Some(("Shown".into(), false))
             }
-            Self::ToggleTasksCard if state.config.use_better_paseo_sidebar_tasks_card() => {
+            Self::ToggleTasksCard if state.config.timeline_tasks.use_sidebar_tasks_card() => {
                 Some(("Shown".into(), false))
             }
             Self::ToggleExplorer if state.show_right_explorer && !state.focus_mode => {
@@ -1270,7 +1268,7 @@ impl PaletteStateKey {
             | (u32::from(state.waits_for_approval()) << 2)
             | (u32::from(state.closed_tabs.is_empty()) << 3)
             | (u32::from(state.config.experimental_aot_plugins) << 4)
-            | (u32::from(state.use_builtin_better_paseo()) << 5)
+            | (u32::from(state.config.timeline_tasks.enabled) << 5)
             | (u32::from(state.has_resources_view() || state.features().network_tunnel) << 6)
             | (u32::from(state.use_builtin_subscriptions()) << 7)
             | (u32::from(state.use_builtin_aliases()) << 8)
@@ -3923,9 +3921,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.focus_mode = false;
         }
         Command::ToggleTasksCard => {
-            state.config.better_paseo.sidebar_tasks_card ^= true;
+            state.config.timeline_tasks.sidebar_tasks_card ^= true;
             state.config.save();
-            let shown = state.config.better_paseo.sidebar_tasks_card;
+            let shown = state.config.timeline_tasks.sidebar_tasks_card;
             state.show_toast(Toast::done(if shown { "The tasks card is shown" } else { "The tasks card is hidden" }));
         }
         Command::ToggleExplorer => {

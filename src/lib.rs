@@ -1412,7 +1412,7 @@ fn run_headless_bench(bench_theme: ThemeKind) {
     println!("    eframe path:   {:.2} µs/frame ({:.0} FPS; run_ui={h_ui_us:.2} µs, tess={h_tess_us:.2} µs)", h_ui_us + h_tess_us, 1e6 / (h_ui_us + h_tess_us));
 
     // Heavy Kanban board workload (120 agents across 4 lanes + details sidebar)
-    heavy.open_view(state::ActiveView::BetterPaseoTasks);
+    heavy.open_view(state::ActiveView::Tasks);
     for _ in 0..20 {
         let mut frame = render_cache::render_frame(&ctx, raw_input.clone(), &mut heavy);
         frame.textures_delta.clear();

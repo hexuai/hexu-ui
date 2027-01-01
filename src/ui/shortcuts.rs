@@ -5,7 +5,7 @@ use crate::state::{ActiveView, AppState, CommandScope};
 use crate::toast::Toast;
 use crate::ui::widgets::ScrollKey;
 use crate::ui::{
-    better_paseo, browser, bug_reports, completions, explorer, find, input, quick_terminal, settings,
+    timeline_tasks, browser, bug_reports, completions, explorer, find, input, quick_terminal, settings,
     sidebar, stroll, tabs, widgets,
 };
 use crate::{media, mermaid};
@@ -13,7 +13,7 @@ use egui::{Key, Modifiers};
 use std::time::Duration;
 
 fn on_board(state: &AppState) -> bool {
-    state.active_view == ActiveView::BetterPaseoTasks && state.config.use_better_paseo_kanban()
+    state.active_view == ActiveView::Tasks && state.config.timeline_tasks.use_kanban_board()
 }
 
 /// The keys that open the palette. On the board `/` goes to its filter.
@@ -299,11 +299,11 @@ fn execute_shortcut_action(
             }
         }
         ShortcutAction::OpenTasks => {
-            if state.config.use_better_paseo_kanban() {
-                if state.active_view == ActiveView::BetterPaseoTasks {
+            if state.config.timeline_tasks.use_kanban_board() {
+                if state.active_view == ActiveView::Tasks {
                     state.active_view = ActiveView::Conversation;
                 } else {
-                    state.open_view(ActiveView::BetterPaseoTasks);
+                    state.open_view(ActiveView::Tasks);
                 }
             }
         }
@@ -378,7 +378,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if !modal_open && state.quick_terminal.open_id().is_none() {
             let split_visible = state.is_split_visible();
-            let kanban_on = state.config.use_better_paseo_kanban();
+            let kanban_on = state.config.timeline_tasks.use_kanban_board();
             let qt_usable = quick_terminal::is_usable(state);
             let qt_overridden = state
                 .config
@@ -548,7 +548,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
     let split_visible = state.is_split_visible();
-    let kanban_on = state.config.use_better_paseo_kanban();
+    let kanban_on = state.config.timeline_tasks.use_kanban_board();
     let qt_usable = quick_terminal::is_usable(state);
     let qt_overridden = state
         .config
@@ -718,7 +718,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             } else if !state.sidebar_filter.is_empty() {
                 state.sidebar_filter.clear();
                 state.sidebar_tree.mark_dirty();
-            } else if on_board && better_paseo::deselect_task() {
+            } else if on_board && timeline_tasks::deselect_task() {
                 // Only the details closed.
             } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
                 // Back from the past, or from the chosen agent.

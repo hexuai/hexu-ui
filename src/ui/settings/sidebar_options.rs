@@ -27,8 +27,8 @@ pub(super) fn sections(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool
     for (index, section) in order.into_iter().enumerate() {
         let (title, hint) = match section {
             Manager => ("Pin Manager chat", manager_hint.as_str()),
-            Tasks if !config.builtin_plugin_uis.use_better_paseo() || !config.better_paseo.enabled =>
-                ("Tasks card", "Requires the built-in task board."),
+            Tasks if !config.timeline_tasks.enabled =>
+                ("Tasks card", "Enable timeline enhancements in Timeline & tasks."),
             Tasks => ("Tasks card", "Show task counts by status."),
             Inbox => ("Inbox", "Show agents that need attention."),
             Working => ("Working", "Show running agents."),
@@ -44,7 +44,7 @@ pub(super) fn sections(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool
                         None
                     }
                     Tasks => {
-                        changed |= toggle(ui, &mut config.better_paseo.sidebar_tasks_card);
+                        changed |= toggle(ui, &mut config.timeline_tasks.sidebar_tasks_card);
                         None
                     }
                     Inbox => Some(&mut config.sidebar.inbox),

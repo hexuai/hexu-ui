@@ -731,7 +731,7 @@ mod tests {
 
         // Hides while Block Details or another screen is open.
         state.config.show_overview = true;
-        state.block_details = Some(crate::ui::better_paseo::BlockDetailsTarget::Row {
+        state.block_details = Some(crate::ui::timeline_tasks::BlockDetailsTarget::Row {
             agent_id: "agent-0".into(),
             row_id: 1,
             from: None,

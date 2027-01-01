@@ -12,7 +12,7 @@ use crate::state::{
     FOREGROUND_WAIT_WARNING_SECS, TimelineRow, TimelineRowKind, is_shell_tool_call, is_tool_running_status,
 };
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::better_paseo::{BlockDetailsTarget, WorkFilter};
+use crate::ui::timeline_tasks::{BlockDetailsTarget, WorkFilter};
 use crate::ui::widgets::{
     IconButton, MenuRow, Tone, cached_no_wrap_galley, context_menu, hairline, menu_row, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_pulsing_text, paint_spinner, paint_truncated_text,
@@ -155,7 +155,7 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
         let target = BlockDetailsTarget::WorkCard { agent_id, row_ids, filter };
         *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
     };
-    let key = format!("bp/work/{id:016x}");
+    let key = format!("timeline_tasks/work/{id:016x}");
     let inline = !ctx.opts.block_details_panel;
     let mut open = inline && recall::<bool>(&key).unwrap_or(false);
 
@@ -273,7 +273,7 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
     if !files.is_empty() {
         hairline(ui, p);
         ui.add_space(4.0);
-        let files_key = format!("bp/work/files/{id:016x}");
+        let files_key = format!("timeline_tasks/work/files/{id:016x}");
         let mut listed = files.len() <= FEW_FILES || recall::<bool>(&files_key).unwrap_or(false);
         if files.len() > FEW_FILES {
             let stats = files.values().fold((0, 0), |sum, f| (sum.0 + f.stats.0, sum.1 + f.stats.1));
@@ -407,7 +407,7 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
 }
 
 fn work_card_file_key(card_id: u64, path: &str) -> String {
-    format!("bp/work/file/{card_id:016x}/{path}")
+    format!("timeline_tasks/work/file/{card_id:016x}/{path}")
 }
 
 /// Inline diff expanded directly beneath a single edited file row inside a work card.

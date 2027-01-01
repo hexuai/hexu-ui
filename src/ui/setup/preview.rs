@@ -244,7 +244,7 @@ fn scaled(name: &str, height: f32) -> f32 {
 
 /// The 17 built-in sidebar tools shown in the onboarding preset density preview.
 const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
-    ("better-paseo", "Tasks"),
+    ("tasks", "Tasks"),
     ("hexu-ui-schedules", "Schedules"),
     ("hexu-ui-skills", "Skills"),
     ("subscriptions", "Subscriptions"),
@@ -266,7 +266,7 @@ const PREVIEW_SIDEBAR_TOOLS: [(&str, &str); 17] = [
 fn preview_tool_counts(d: &AppConfig) -> (usize, usize) {
     let shown = PREVIEW_SIDEBAR_TOOLS
         .iter()
-        .filter(|(id, _)| d.builtin_plugin_uis.uses_builtin_for(id))
+        .filter(|(id, _)| *id == "tasks" || d.builtin_plugin_uis.uses_builtin_for(id))
         .count();
     (shown, PREVIEW_SIDEBAR_TOOLS.len() - shown)
 }
@@ -811,7 +811,7 @@ fn paint_presets(ui: &mut Ui, p: &Palette, d: &AppConfig, rect: Rect) {
     let row_h = ui_row(15.5);
     let mut visible_idx = 0usize;
     for (id, label) in PREVIEW_SIDEBAR_TOOLS {
-        if !d.builtin_plugin_uis.uses_builtin_for(id) {
+        if id != "tasks" && !d.builtin_plugin_uis.uses_builtin_for(id) {
             continue;
         }
         let col = visible_idx % 2;

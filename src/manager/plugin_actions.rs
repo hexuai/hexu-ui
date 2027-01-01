@@ -253,7 +253,6 @@ impl AppState {
                         "alias" => ActiveView::Aliases,
                         "cleanup" => ActiveView::Cleanup,
                         "yolo" => ActiveView::Yolo,
-                        "better-paseo" => ActiveView::BetterPaseoTasks,
                         "visual-ask" => ActiveView::VisualAsk,
                         _ => return Err("Plugin has no loaded screen. Use settings or list."),
                     };

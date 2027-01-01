@@ -128,19 +128,6 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: false,
     },
     BuiltinUi {
-        id: "better-paseo",
-        name: "Better Paseo",
-        summary: "Tasks board, timeline steps, details panel and /bp-timeline.",
-        adds: &[
-            (Place::Page, "Tasks board"),
-            (Place::Chat, "Timeline steps"),
-            (Place::Details, "Details panel"),
-            (Place::MessageBox, "/bp-timeline command"),
-        ],
-        page: Some(ActiveView::BetterPaseoTasks),
-        standalone: true,
-    },
-    BuiltinUi {
         id: "nested-workspaces",
         name: "Nested projects",
         summary: "Projects inside projects in the sidebar and in Resources.",
@@ -1721,7 +1708,6 @@ mod tests {
             "paseo-alias",
             "paseo-cleanup",
             "paseo-yolo",
-            "better-paseo",
             "paseo-daybreak",
             "nested-workspaces",
             "hive",
@@ -1793,9 +1779,9 @@ mod tests {
         assert_eq!(lit(&config, &plugin), [Place::Page, Place::MessageBox]);
         plugin.enabled = false;
         assert!(lit(&config, &plugin).is_empty(), "its page needs the plugin");
-        plugin.id = "better-paseo".into();
-        assert_eq!(lit(&config, &plugin).len(), 4, "the built-in UI works without the plugin");
-        config.set_plugin_ui_mode("better-paseo", PluginUiMode::Off);
+        plugin.id = "nested-workspaces".into();
+        assert_eq!(lit(&config, &plugin).len(), 2, "the built-in UI works without the plugin");
+        config.set_plugin_ui_mode("nested-workspaces", PluginUiMode::Off);
         assert!(lit(&config, &plugin).is_empty());
     }
 

@@ -723,7 +723,7 @@ impl ChatDisplay {
     pub const fn hint(self, steps: Option<AgentStepsLevel>) -> &'static str {
         match (self, steps) {
             (Self::Full | Self::CollapseToolCalls, Some(AgentStepsLevel::Simple | AgentStepsLevel::Standard)) => {
-                "Better Paseo’s agent steps decide how tool calls show."
+                "Agent steps decide how tool calls show."
             }
             _ => self.description(),
         }
@@ -771,11 +771,11 @@ fn default_details_zoom() -> u16 {
     100
 }
 
-/// Better Paseo timeline and Tasks board toggles.
+/// Timeline and Tasks board toggles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct BetterPaseoConfig {
-    /// Master toggle for all Better Paseo features.
+pub struct TimelineTasksConfig {
+    /// Master toggle for timeline and task enhancements.
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Verbosity of per-turn tool activity.
@@ -799,7 +799,7 @@ pub struct BetterPaseoConfig {
     /// Multi-lane Kanban Tasks board with details sidebar and keyboard shortcuts.
     #[serde(default = "default_true")]
     pub kanban_tasks_board: bool,
-    /// Show the Better Paseo Tasks summary card at the top of the sidebar.
+    /// Show the Tasks summary card at the top of the sidebar.
     #[serde(default = "default_true")]
     pub sidebar_tasks_card: bool,
     /// Automatically collapse empty lanes on the Kanban Tasks board.
@@ -810,7 +810,7 @@ pub struct BetterPaseoConfig {
     pub details_zoom_percent: u16,
 }
 
-impl Default for BetterPaseoConfig {
+impl Default for TimelineTasksConfig {
     fn default() -> Self {
         Self {
             enabled: true,
@@ -828,7 +828,7 @@ impl Default for BetterPaseoConfig {
     }
 }
 
-impl BetterPaseoConfig {
+impl TimelineTasksConfig {
     pub const fn use_agent_steps(&self) -> Option<AgentStepsLevel> {
         if self.enabled {
             Some(self.agent_steps)
@@ -883,8 +883,6 @@ pub struct BuiltinPluginUisConfig {
     #[serde(default = "default_true")]
     pub yolo: bool,
     #[serde(default = "default_true")]
-    pub better_paseo: bool,
-    #[serde(default = "default_true")]
     pub daybreak: bool,
     #[serde(default = "default_true")]
     pub nested_workspaces: bool,
@@ -923,7 +921,6 @@ impl Default for BuiltinPluginUisConfig {
             aliases: true,
             cleanup: true,
             yolo: true,
-            better_paseo: true,
             daybreak: true,
             nested_workspaces: true,
             spydr: true,
@@ -958,10 +955,6 @@ impl BuiltinPluginUisConfig {
 
     pub const fn use_yolo(&self) -> bool {
         self.enabled && self.yolo
-    }
-
-    pub const fn use_better_paseo(&self) -> bool {
-        self.enabled && self.better_paseo
     }
 
     pub const fn use_daybreak(&self) -> bool {
@@ -1027,7 +1020,6 @@ impl BuiltinPluginUisConfig {
                 | "alias"
                 | "cleanup"
                 | "yolo"
-                | "better-paseo"
                 | "daybreak"
                 | "nested-workspaces"
                 | "hive"
@@ -1052,7 +1044,6 @@ impl BuiltinPluginUisConfig {
             "alias" => self.use_aliases(),
             "cleanup" => self.use_cleanup(),
             "yolo" => self.use_yolo(),
-            "better-paseo" => self.use_better_paseo(),
             "daybreak" => self.use_daybreak(),
             "nested-workspaces" => self.use_nested_workspaces(),
             "hive" => self.use_spydr(),
@@ -1078,7 +1069,6 @@ impl BuiltinPluginUisConfig {
             "alias" => self.aliases = enabled,
             "cleanup" => self.cleanup = enabled,
             "yolo" => self.yolo = enabled,
-            "better-paseo" => self.better_paseo = enabled,
             "daybreak" => self.daybreak = enabled,
             "nested-workspaces" => self.nested_workspaces = enabled,
             "hive" => self.spydr = enabled,
@@ -1323,11 +1313,10 @@ impl OnboardingPreset {
     }
 
     /// Built-in plugin UI visibility for this preset as `(plugin_id, enabled)`.
-    pub const fn builtin_tool_states(self) -> [(&'static str, bool); 20] {
+    pub const fn builtin_tool_states(self) -> [(&'static str, bool); 19] {
         let standard = matches!(self, Self::Standard | Self::Everything | Self::Daredevil);
         let power = matches!(self, Self::Everything | Self::Daredevil);
         [
-            ("better-paseo", true),
             ("quick-terminal", true),
             ("nested-workspaces", true),
             ("daybreak", true),
@@ -1576,7 +1565,7 @@ pub struct AppConfig {
     pub dictation_custom_terms: Vec<String>,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
-    pub better_paseo: BetterPaseoConfig,
+    pub timeline_tasks: TimelineTasksConfig,
     /// Per-plugin switches for built-in Rust reimplementations of Paseo plugins.
     #[serde(default)]
     pub builtin_plugin_uis: BuiltinPluginUisConfig,
@@ -1768,7 +1757,7 @@ impl Default for AppConfig {
             dictation_context_biasing: true,
             dictation_custom_terms: Vec::new(),
             auto_expand_reasoning: false,
-            better_paseo: BetterPaseoConfig::default(),
+            timeline_tasks: TimelineTasksConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
             disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
@@ -1814,7 +1803,7 @@ impl AppConfig {
         self.workspace_names = defaults.workspace_names;
         self.sidebar_trailing = defaults.sidebar_trailing;
         self.manager_pinned = defaults.manager_pinned;
-        self.better_paseo.sidebar_tasks_card = defaults.better_paseo.sidebar_tasks_card;
+        self.timeline_tasks.sidebar_tasks_card = defaults.timeline_tasks.sidebar_tasks_card;
         self.sidebar_show_agents = defaults.sidebar_show_agents;
         self.list_subagents = defaults.list_subagents;
         self.show_cpu_use = defaults.show_cpu_use;
@@ -1933,26 +1922,6 @@ impl AppConfig {
         self.alerts.needs_input_only = mode == AlertMode::NeedsInput;
     }
 
-    pub const fn use_better_paseo_kanban(&self) -> bool {
-        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_kanban_board()
-    }
-
-    pub const fn use_better_paseo_sidebar_tasks_card(&self) -> bool {
-        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_sidebar_tasks_card()
-    }
-
-    pub const fn use_better_paseo_block_details(&self) -> bool {
-        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_block_details()
-    }
-
-    pub const fn use_better_paseo_agent_steps(&self) -> Option<AgentStepsLevel> {
-        if self.builtin_plugin_uis.use_better_paseo() {
-            self.better_paseo.use_agent_steps()
-        } else {
-            None
-        }
-    }
-
     pub const fn effective_nested_workspaces(&self) -> bool {
         self.builtin_plugin_uis.use_nested_workspaces() && self.nested_workspaces
     }
@@ -2014,7 +1983,6 @@ impl AppConfig {
                         aliases: false,
                         cleanup: false,
                         yolo: false,
-                        better_paseo: false,
                         daybreak: false,
                         nested_workspaces: false,
                         spydr: false,
@@ -2110,8 +2078,8 @@ impl AppConfig {
         );
         self.dictation_custom_terms =
             crate::dictation::context_bias::sanitize_custom_terms(&self.dictation_custom_terms);
-        self.better_paseo.details_zoom_percent =
-            self.better_paseo.details_zoom_percent.clamp(60, 190);
+        self.timeline_tasks.details_zoom_percent =
+            self.timeline_tasks.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
         self.clipboard_sync.clamp();
         self.microvm.limits.clamp();
@@ -2147,7 +2115,6 @@ impl AppConfig {
                 imported.builtin_plugin_uis.aliases = false;
                 imported.builtin_plugin_uis.cleanup = false;
                 imported.builtin_plugin_uis.yolo = false;
-                imported.builtin_plugin_uis.better_paseo = false;
                 imported.builtin_plugin_uis.daybreak = false;
                 imported.builtin_plugin_uis.nested_workspaces = false;
             }
@@ -2871,7 +2838,7 @@ mod tests {
     #[test]
     fn sidebar_visibility_keeps_pins_and_reset_preserves_non_sidebar_preferences() {
         let mut config = AppConfig::default();
-        config.better_paseo.tool_icons = false;
+        config.timeline_tasks.tool_icons = false;
         config.set_plugin_ui_mode("hexu-ui-skills", PluginUiMode::Off);
         config.settings_level = SettingsLevel::Expert;
         config.manager_name = "Team".to_owned();
@@ -2898,7 +2865,7 @@ mod tests {
         sidebar.hidden_categories.insert(ToolCategory::Work);
         sidebar.set_tool_visible("cleanup", false);
         config.manager_pinned = false;
-        config.better_paseo.sidebar_tasks_card = false;
+        config.timeline_tasks.sidebar_tasks_card = false;
         config.workspace_names = WorkspaceNames::Branch;
         config.sidebar_sort = SidebarSort::CreatedAt;
         config.sidebar_trailing = SidebarTrailing::None;
@@ -3652,7 +3619,7 @@ mod tests {
         cfg.apply_onboarding_preset(OnboardingPreset::Focused);
         assert_eq!(cfg.settings_level, SettingsLevel::Simple);
         assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::Off);
-        assert_eq!(cfg.plugin_ui_mode("better-paseo"), PluginUiMode::BuiltIn);
+        assert!(cfg.timeline_tasks.use_kanban_board());
 
         cfg.apply_onboarding_preset(OnboardingPreset::Everything);
         assert_eq!(cfg.settings_level, SettingsLevel::Expert);
@@ -3680,6 +3647,6 @@ mod tests {
         cfg.apply_onboarding_preset(OnboardingPreset::Focused);
         assert_eq!(cfg.plugin_ui_mode("hive"), PluginUiMode::Off);
         assert_eq!(cfg.plugin_ui_mode("paseo-visual-ask"), PluginUiMode::Off);
-        assert_eq!(cfg.plugin_ui_mode("better-paseo"), PluginUiMode::BuiltIn);
+        assert!(cfg.timeline_tasks.use_kanban_board());
     }
 }

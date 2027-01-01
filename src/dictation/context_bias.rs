@@ -53,7 +53,6 @@ pub const CORE_DOMAIN_TERMS: &[&str] = &[
     "Paseo",
     "hexu-ui",
     "Vibe Mode",
-    "Better Paseo",
     "Visual Ask",
     "Agent Arena",
     "Setup Wizard",

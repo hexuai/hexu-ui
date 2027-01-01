@@ -1292,7 +1292,7 @@ pub fn run(only: &str) {
     // The first frame of a page that this run did not show before, with `n` agents.
     for (case, view) in [
         ("first.graph", ActiveView::AgentGraph),
-        ("first.board", ActiveView::BetterPaseoTasks),
+        ("first.board", ActiveView::Tasks),
         ("first.settings", ActiveView::Settings),
         ("first.yolo", ActiveView::Yolo),
     ] {
@@ -1380,7 +1380,7 @@ pub fn run(only: &str) {
     });
     bench.sweep("frame.board", "agents", &TO_100K, |_| 16, |n| {
         let mut app = App::with_workspaces(n);
-        app.state().open_view(ActiveView::BetterPaseoTasks);
+        app.state().open_view(ActiveView::Tasks);
         app.settle();
         app
     }, |app, _| {
@@ -1563,8 +1563,8 @@ pub fn digest() {
             alone(|| {
                 let mut app = App::with_history(203);
                 app.state().config.chat_display = display;
-                app.state().config.better_paseo.enabled = true;
-                app.state().config.better_paseo.agent_steps = steps;
+                app.state().config.timeline_tasks.enabled = true;
+                app.state().config.timeline_tasks.agent_steps = steps;
                 let scene = format!("chat.{display:?}.{steps:?}");
                 show(&scene, &mut app, vec![pointer(700.0, 400.0)]);
                 for i in 0..24 {
@@ -1641,7 +1641,7 @@ pub fn digest() {
             }
         }
     });
-    for view in [ActiveView::BetterPaseoTasks, ActiveView::NewWorkspace, ActiveView::Schedules, ActiveView::Settings] {
+    for view in [ActiveView::Tasks, ActiveView::NewWorkspace, ActiveView::Schedules, ActiveView::Settings] {
         alone(|| {
             let mut app = App::with_workspaces(40);
             app.state().open_view(view);

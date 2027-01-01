@@ -5,7 +5,7 @@ use crate::client::UiCommand;
 use crate::protocol::AgentSnapshot;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
 use crate::ui::input::{can_paste_image_to_chat, handle_clipboard_events_with};
-use crate::ui::{SpaceHold, better_paseo, composer, new_workspace, render_app};
+use crate::ui::{SpaceHold, timeline_tasks, composer, new_workspace, render_app};
 use egui::{Key, Modifiers, Pos2, Rect, Vec2};
 
 #[test]
@@ -364,7 +364,7 @@ fn typing_after_a_quote_goes_on_behind_it() {
     for _ in 0..3 {
         run_pass(&ctx, &mut state, Vec::new());
     }
-    better_paseo::insert_quote_into_composer(&mut state, "One line");
+    timeline_tasks::insert_quote_into_composer(&mut state, "One line");
     run_pass(&ctx, &mut state, Vec::new());
     run_pass(&ctx, &mut state, vec![egui::Event::Text("Why?".into())]);
     assert_eq!(state.composer_text, "> One line\n\nWhy?");

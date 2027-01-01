@@ -17,7 +17,7 @@ use crate::state::{
     FOREGROUND_WAIT_WARNING_SECS, TimelineRow, TimelineRowKind, is_shell_tool_call, is_tool_running_status,
     open_key,
 };
-use crate::ui::better_paseo::tool_copy_text;
+use crate::ui::timeline_tasks::tool_copy_text;
 use egui::{Margin, Ui};
 use std::borrow::Cow;
 
