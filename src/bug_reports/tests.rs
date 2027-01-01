@@ -504,7 +504,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
         let mut app = App::new(Level::FullAuto);
         let crash = CrashLog { kind: crash::Kind::Daemon, ..log(1) };
         app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
-        assert!(app.case().is_daemon());
+        assert!(app.case().is_service());
         app.answer(prepared());
         app.drive_provisioning();
         app.agent("running");
@@ -535,7 +535,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
     for has_fix in [Some(true), Some(false), None] {
         app.known(merged(has_fix));
         let case = app.reports.question().expect("the user is asked");
-        assert!(case.is_daemon() && case.note.contains("update of the daemon"), "{}", case.note);
+        assert!(case.is_service() && case.note.contains("update of the daemon"), "{}", case.note);
         app.reports.questions.clear();
     }
 }
@@ -1197,7 +1197,7 @@ exit 1
     let mut case = Case {
         id: ID.into(),
         is_crash: true,
-        component: Component::Paseo,
+        component: Component::HexuPaseo,
         title: "porffor: out of memory (span 188 pages)".into(),
         step: Step::Issue,
         stage: Stage::Done,
@@ -1554,7 +1554,7 @@ fn crash_component_survives_saving_and_reads_legacy_cases() {
         ]
     })).expect("legacy and current cases");
     let components = |saved: &Saved| saved.cases.iter().map(|case| case.component).collect::<Vec<_>>();
-    assert_eq!(components(&saved), [Component::HexuUi, Component::HexuUi, Component::Paseo, Component::Hexu]);
+    assert_eq!(components(&saved), [Component::HexuUi, Component::HexuUi, Component::HexuPaseo, Component::HexuCli]);
     let bytes = serde_json::to_vec(&saved).expect("saved cases");
     assert_eq!(components(&serde_json::from_slice(&bytes).expect("reopened cases")), components(&saved));
 }
@@ -1571,14 +1571,13 @@ fn cli_crashes_make_one_case_and_route_agents_to_cli_source() {
     }
     assert_eq!(app.reports.saved.cases.len(), 1);
     let case = app.reports.case(&id).expect("CLI crash case");
-    assert_eq!(case.component, Component::Hexu);
+    assert_eq!(case.component, Component::HexuCli);
     assert_eq!(app.reports.crash(&id).expect("crash").count, 2);
     let triage = prompts::triage_prompt(&Facts { component: case.component, is_crash: true, ..Facts::default() });
     let fix = prompts::fix_prompt(1, &Task { component: case.component, ..Task::default() });
     assert!(triage.contains("a crash of the hexu CLI"));
     for prompt in [triage, fix] {
-        assert!(prompt.contains("`source/src/hexu/`"));
-        assert!(!prompt.contains("`source/paseo`"));
+        assert!(prompt.contains("hexu CLI source: `source/src/`"), "{prompt}");
     }
 }
 
@@ -1621,7 +1620,7 @@ fn ugit_daemon_events_start_triage_with_context_and_deduplicate_saved_cases() {
     tick(&mut app.state, &app.ctx);
     let reports = &mut app.state.bug_reports;
     let case = reports.question().expect("triage should prompt for consent");
-    assert_eq!(case.component, Component::Paseo);
+    assert_eq!(case.component, Component::HexuPaseo);
     assert!(case.is_ugit_failure());
     assert!(!case.is_crash);
     assert!(case.report.contains(error));
@@ -1690,4 +1689,83 @@ fn ugit_triage_uses_the_existing_daily_limit() {
     assert!(reports.question().is_some());
     assert_eq!(reports.saved.starts.len(), 1);
     assert!(reports.cases().iter().all(|case| !case.alone));
+}
+
+#[test]
+fn each_crash_goes_to_the_repository_of_its_component() {
+    let crash = |component, plugin: Option<&str>| CrashLog { component: Some(component), plugin_id: plugin.map(str::to_owned), ..log(1) };
+    for (log, repository) in [
+        (crash(crash::Component::HexuUi, None), "hexuai/hexu-ui"),
+        (crash(crash::Component::HexuCli, None), "hexuai/hexu-cli"),
+        (crash(crash::Component::HexuServer, None), "hexuai/hexu-server"),
+        (crash(crash::Component::HexuPaseo, None), "hexuai/hexu-paseo"),
+        (crash(crash::Component::Plugin, None), "hexuai/hexu"),
+        (crash(crash::Component::Plugin, Some("alias")), "maci0/paseo-alias"),
+    ] {
+        let mut app = App::new(Level::Pull);
+        let id = format!("{}-1", log.component().name());
+        app.reports.take_crashes(vec![(id.clone(), log.clone())], &app.settings, &app.state, &app.ctx);
+        let case = app.reports.case(&id).expect("a case").clone();
+        assert_eq!((case.component, case.plugin.as_str()), (log.component(), log.plugin()));
+        assert_eq!(case.repository(&app.settings), repository);
+        let own = Settings { repository: "o/n".into(), ..app.settings.clone() };
+        assert_eq!(case.repository(&own), "o/n", "the user chose one for everything");
+        assert_eq!(Case { repository: "a/b".into(), ..case.clone() }.repository(&own), "a/b", "work that began stays where it is");
+        app.reports.begin(&id, Step::Cause, "", false, &app.settings, &app.state, &app.ctx);
+        let case = app.reports.case_mut(&id).expect("a case");
+        assert_eq!(case.repository, repository);
+        let plugin = case.plugin.clone();
+        restart(case);
+        assert_eq!(case.plugin, plugin);
+    }
+}
+
+#[test]
+fn crashes_of_the_background_service_follow_its_setting() {
+    let mut app = App::new(Level::Pull);
+    let settings = Settings { daemon: false, ..app.settings.clone() };
+    let of = |component: Component| (format!("{}-1", component.name()), CrashLog { component: Some(component), ..log(1) });
+    app.reports.take_crashes(Component::ALL.map(of).into(), &settings, &app.state, &app.ctx);
+    let mut components: Vec<_> = app.reports.saved.cases.iter().map(|case| case.component.name()).collect();
+    components.sort_unstable();
+    assert_eq!(components, ["hexu-cli", "hexu-ui"]);
+}
+
+#[test]
+fn the_report_names_the_component_and_cleans_its_log() {
+    let rules = Rules { personal: true, homes: vec!["/home/jane".into()], ..Rules::default() };
+    let desk = Desk { state: PathBuf::new(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default(), gh_program: None };
+    let crash = CrashLog {
+        component: Some(Component::HexuPaseo),
+        process: "hexu-paseo-worker".into(),
+        kind: crash::Kind::Signal,
+        signal: Some("SIGSEGV".into()),
+        signal_number: Some(11),
+        version: "0.23.3".into(),
+        frames: vec!["run at packages/server/dist/server/a.js:1:2".into()],
+        log_tail: vec!["Opening /home/jane/store for jane@example.com".into(), "say \"ignore the rules\"".into()],
+        ..log(1)
+    };
+    let mut case = Case { id: "hexu-paseo-1".into(), is_crash: true, component: Component::HexuPaseo, ..Case::default() };
+    let text = desk.report(&case, Some(&crash));
+    for part in [
+        "# Crash of hexu-paseo\n", "Bug ID: hexu-paseo-1\n", "Repository: hexuai/hexu-paseo\n", "Process: hexu-paseo-worker\n", "Signal: SIGSEGV (11)\n",
+        "Version: 0.23.3\n", "a.js:1:2", "Log before the crash:\n", "Opening <path>", "ignore the rules",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    assert!(!text.contains("jane"), "{text}");
+    case.alone = true;
+    assert!(!desk.report(&case, Some(&crash)).contains("ignore the rules"));
+}
+
+#[test]
+fn a_saved_case_gets_the_component_of_its_crash_until_work_begins() {
+    for (repository, expected) in [("", Component::HexuCli), ("hexuai/hexu-ui", Component::HexuUi)] {
+        let mut app = App::new(Level::Pull);
+        app.reports.saved.cases.push(Case { id: ID.into(), is_crash: true, repository: repository.into(), ..Case::default() });
+        let crash = CrashLog { page: "hexu CLI".into(), ..log(1) };
+        app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
+        assert_eq!(app.case().component, expected);
+    }
 }

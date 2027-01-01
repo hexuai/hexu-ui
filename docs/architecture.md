@@ -50,6 +50,29 @@ Windows neither overwrites nor deletes a running program. `swap` in `src/release
 
 `src/releases/windows_tests.rs` covers this. CI builds the tests on Linux and runs them on Windows.
 
+## Crash records and bug reports
+
+`src/crash.rs` reads two folders and keeps the record's file name as the Bug ID:
+
+| Folder | Written by | Components |
+| --- | --- | --- |
+| `<hexu home>/ui/crashes/` | `hexu-ui`, `hexu`, and the reader of older `daemon.log` files | `hexu-ui`, `hexu-cli`, `hexu-paseo` |
+| `<hexu home>/crashes/` | `hexu-server` ([record fields](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md)) | `hexu-server`, `hexu-paseo`, `plugin` |
+
+Records without a `component` field get one from their `kind`. A daemon crash that `hexu-server` recorded is left out of what `daemon.log` says.
+
+With the default repository setting, issues and pull requests go to the repository of the component:
+
+| Component | Also covers | Repository |
+| --- | --- | --- |
+| `hexu-ui` | | `hexuai/hexu-ui` |
+| `hexu-cli` | | `hexuai/hexu-cli` |
+| `hexu-server` | `hexu-parquet`, `hexu-agent-freeze` | `hexuai/hexu-server` |
+| `hexu-paseo` | Terminal and speech workers | `hexuai/hexu-paseo` |
+| `plugin` | Plugin compiler | `hexuai/hexu`, or `maci0/paseo-<id>` for `alias`, `subscriptions`, `cleanup`, `daybreak`, and `yolo` |
+
+Any other repository in the settings receives all reports. Reports that an agent works on keep their repository. `src/redact.rs` removes personal data before a report reaches an agent or GitHub.
+
 ## Compile-time assets (`build.rs`)
 
 - Compresses JetBrains Mono NL fonts, model pricing data, Win2k SVG icons, Rice-encoded PCM audio, and the Manager plugin snapshot (`bundled-plugins/manager/`, overridable via `HEXU_PLUGINS_DIR`) into `OUT_DIR`.

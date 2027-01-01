@@ -151,7 +151,7 @@ fn signal(entry: &Value, loose: &VecDeque<&str>) -> Option<CrashLog> {
     let lines: Vec<String> = loose.iter().map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect();
     let said = lines.iter().find_map(|line| line.strip_prefix("panic").and_then(|rest| rest.split_once(": ")).map(|(_, what)| what));
     let message = said.map_or_else(|| format!("The daemon ended with {name}"), |what| format!("The daemon ended with {name}: {what}"));
-    Some(log_of(entry, message, lines))
+    Some(CrashLog { signal: Some(name.to_owned()), ..log_of(entry, message, lines) })
 }
 
 #[cfg(test)]
@@ -193,6 +193,7 @@ mod tests {
         let text = format!("an old line\n{{\"time\":1,\"msg\":\"x\"}}\n{runtime}{before}\n{END}\n");
         let [(at, log)] = read(&text).try_into().expect("one crash");
         assert_eq!((at, log.message.as_str()), (3000, "The daemon ended with SIGSEGV: Segmentation fault at address 0x3E8"));
+        assert_eq!((log.signal.as_deref(), log.component()), (Some("SIGSEGV"), super::super::Component::HexuPaseo));
         assert_eq!(log.frames, ["panic(main thread): Segmentation fault at address 0x3E8", "Registers: rax=0x1"]);
         let again = read(&text.replace("0x3E8", "0x99").replace("rax=0x1", "rax=0x2")).remove(0).1;
         assert_eq!(log.id(), again.id());

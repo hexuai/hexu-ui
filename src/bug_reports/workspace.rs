@@ -132,9 +132,9 @@ pub fn workspace_title(case: &Case) -> String {
     }
 }
 
-/// Whether `place` is a real hexu-ui bug checkout directory for `id` (never a symlink).
+/// Whether `place` is a real bug checkout directory of this app for `id` (never a symlink).
 pub fn is_own_checkout(place: &Path, id: &str) -> bool {
-    id.starts_with("hexu-ui-")
+    crate::crash::is_id(id)
         && place.file_name().is_some_and(|name| name.to_string_lossy().starts_with(id))
         && std::fs::symlink_metadata(place).is_ok_and(|data| data.is_dir())
         && place.join("skills/hexu-ui-bug-triage/SKILL.md").is_file()
