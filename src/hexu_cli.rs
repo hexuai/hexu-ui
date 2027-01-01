@@ -1723,8 +1723,6 @@ pub fn rollback_in(prefix: &str, only: Option<&str>) -> Result<RollbackResult, S
 }
 
 /// Checks whether newer releases of `hexu`, hexu-server, or `hexu-ui` are available.
-/// Falls back to comparing `local.report.tag` against GitHub's latest release tag if the installed
-/// `hexu` predates `hexu update --check`.
 pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
     let mut command = command_in_prefix(&local.report.prefix);
     command.args(["update", "--check", "--json"]);
@@ -1733,8 +1731,7 @@ pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
         Err(error) => {
             let text = crate::display::error_text(&error);
             if text.contains("unknown option --check") || text.contains("takes no --check") {
-                let latest = crate::releases::latest_tag(&crate::releases::github_base())?;
-                Ok(fallback_update_check(local, &latest))
+                Err("Update the Hexu CLI, then check for updates again.".into())
             } else {
                 Err(error_detail(&text))
             }
@@ -1751,24 +1748,6 @@ fn parse_update_check(text: &str) -> Result<UpdateCheck, String> {
     serde_json::from_str(line)
         .map(UpdateCheck::without_skipped)
         .map_err(|error| format!("Could not read hexu update --check output: {error}"))
-}
-
-fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
-    let current = local.report.tag.clone();
-    let paseo_update = !local.report.has_release()
-        || current.as_deref().is_none_or(|tag| crate::releases::is_newer(latest, tag));
-    UpdateCheck {
-        tag: latest.to_owned(),
-        hexu_ui_tag: None,
-        current_tag: current,
-        current_hexu_ui_tag: None,
-        hexu_version: None,
-        hexu_update_available: paseo_update,
-        paseo_update_available: paseo_update,
-        hexu_ui_update_available: paseo_update,
-        update_available: paseo_update,
-        ..Default::default()
-    }
 }
 
 /// Runs `hexu update --json` (or `hexu install --json` when hexu-server is not installed yet),
@@ -2289,13 +2268,6 @@ mod tests {
         )
         .unwrap();
         assert!(installed.paseo_changed && installed.changed);
-
-        let local = Local {
-            report: Report { tag: Some("v0.23.0-hexu-8".into()), ..Report::default() },
-            ..Local::default()
-        };
-        assert!(fallback_update_check(&local, "v0.23.0-hexu-9").update_available);
-        assert!(!fallback_update_check(&local, "v0.23.0-hexu-8").update_available);
     }
 
     #[test]
@@ -2514,8 +2486,9 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("hexu");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("hexu");
         let log_file = dir.join("invocations.log");
         let body = format!(
             r#"#!/bin/sh
@@ -2562,6 +2535,10 @@ case "$1" in
   migrate)
     printf '{{"dry_run":true,"changed":false,"counts":{{"blockers":0,"warnings":1,"info":0,"fixable":1}},"findings":[{{"id":"f1","category":"links","severity":"warning","summary":"stale link","detail":"relink","fixable":true,"action_id":"a1"}}],"actions":[{{"id":"a1","finding_id":"f1","kind":"relink","summary":"relink","interrupts_daemon":false,"reversible":true}}]}}\n'
     ;;
+  update)
+    printf '%s\n' '{{"error":{{"kind":"usage","message":"unknown option --check"}}}}' >&2
+    exit 2
+    ;;
   *)
     printf '{{"error":{{"kind":"usage","message":"unknown command"}}}}\n' >&2
     exit 2
@@ -2598,6 +2575,11 @@ esac
         assert_eq!(cli.rollback(None).unwrap().directory, "rel-1");
         assert_eq!(cli.migrate_check().unwrap().counts.fixable, 1);
         assert!(cli.migrate_fix().is_ok());
+        let local = Local {
+            report: Report { prefix: dir.display().to_string(), ..Report::default() },
+            ..Local::default()
+        };
+        assert_eq!(check_updates(&local).unwrap_err(), "Update the Hexu CLI, then check for updates again.");
 
         let invocations = fs::read_to_string(&log_file).unwrap();
         assert!(invocations.contains("logs --lines 50 --json"), "{invocations}");
