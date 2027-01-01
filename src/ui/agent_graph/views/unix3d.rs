@@ -1117,7 +1117,7 @@ pub(in crate::ui::agent_graph) fn show(ui: &mut Ui, scene: &mut Scene<'_>) -> Op
     scene.graph.view.rect = view;
     scene.graph.view.card = Rect::NOTHING;
     let free = ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
-    let key = |k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+    let key = |ui: &Ui, k| free && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
     let p = scene.state.palette;
     ui.painter().rect_filled(view, 0, p.surface0);
     let transport = scene.time_line_rect();
@@ -1125,7 +1125,7 @@ pub(in crate::ui::agent_graph) fn show(ui: &mut Ui, scene: &mut Scene<'_>) -> Op
     let bottom = view.with_max_y(transport.top() - 5.0).with_min_y(transport.top() - ui_row(51.0));
     let field = view.with_min_y(top.bottom()).with_max_y(bottom.top());
     if !scene.graph.galaxy.bodies.is_empty() {
-        if key(Key::Space) {
+        if key(ui, Key::Space) {
             scene.start_replay();
         }
         scene.play(dt * SPEEDS[world.speed].0);
@@ -1136,10 +1136,10 @@ pub(in crate::ui::agent_graph) fn show(ui: &mut Ui, scene: &mut Scene<'_>) -> Op
     scene.p = p;
     ui.visuals_mut().override_text_color = Some(p.foreground);
     let (fit, mut turn) = world.toolbar(ui, scene, top, now);
-    if key(Key::Q) {
+    if key(ui, Key::Q) {
         turn.x -= 0.26;
     }
-    if key(Key::E) {
+    if key(ui, Key::E) {
         turn.x += 0.26;
     }
     let clock = Clock::new(scene);
@@ -1191,7 +1191,7 @@ pub(in crate::ui::agent_graph) fn show(ui: &mut Ui, scene: &mut Scene<'_>) -> Op
             }
         }
         goal.turn(turn.x, turn.y);
-        if fit || key(Key::R) {
+        if fit || key(ui, Key::R) {
             goal = overview;
             graph.view.selected = None;
             graph.view.follows = false;
@@ -1259,7 +1259,7 @@ pub(in crate::ui::agent_graph) fn show(ui: &mut Ui, scene: &mut Scene<'_>) -> Op
             }
             ui.ctx().request_repaint();
         }
-        if (city.inspector(ui, bottom) || key(Key::Enter))
+        if (city.inspector(ui, bottom) || key(ui, Key::Enter))
             && let Some(Target::Tower(i)) = city.selected
             && !g.bodies[i].archived
         {
