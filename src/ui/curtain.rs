@@ -43,7 +43,7 @@ struct Curtain {
 struct Glyphs {
     scale: f32,
     size: [usize; 2],
-    filled: f32,
+    atlas_generation: u32,
 }
 
 impl Glyphs {
@@ -52,12 +52,12 @@ impl Glyphs {
         ctx.fonts(|f| Self {
             scale,
             size: f.font_image_resolution(),
-            filled: f.font_atlas_fill_ratio(),
+            atlas_generation: f.font_atlas_generation(),
         })
     }
 
     fn still_holds(&self, now: &Self) -> bool {
-        self.scale == now.scale && self.size == now.size && self.filled <= now.filled
+        self.scale == now.scale && self.size == now.size && self.atlas_generation == now.atlas_generation
     }
 }
 

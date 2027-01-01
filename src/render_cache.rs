@@ -970,6 +970,10 @@ impl RetainedFrameCache {
     #[cfg(test)]
     pub fn invalidate(&mut self) {
         crate::pane::changed();
+        self.clear_retained_frames();
+    }
+
+    fn clear_retained_frames(&mut self) {
         self.settled_key = None;
         self.baked = None;
         self.retained = None;
@@ -1001,14 +1005,14 @@ pub fn compute_frame_key(
     ctx_uid: u64,
     screen: Rect,
     ppp_bits: u32,
-    atlas_fill_bits: u32,
+    atlas_generation: u32,
     state: &AppState,
 ) -> u64 {
     let mut h = FNV_OFFSET;
     h = hash_u64(h, ctx_uid);
     h = hash_u64(h, u64::from(screen.min.x.to_bits()) | (u64::from(screen.min.y.to_bits()) << 32));
     h = hash_u64(h, u64::from(screen.max.x.to_bits()) | (u64::from(screen.max.y.to_bits()) << 32));
-    h = hash_u64(h, u64::from(ppp_bits) | (u64::from(atlas_fill_bits) << 32));
+    h = hash_u64(h, u64::from(ppp_bits) | (u64::from(atlas_generation) << 32));
 
     let config = &state.config;
     let effects = config.animation_effects;
@@ -1575,6 +1579,10 @@ pub fn try_replay(
         None => return None,
     };
 
+    if !ctx.can_reuse_font_atlas(baked_atlas_bits) {
+        state.render_cache.clear_retained_frames();
+        return None;
+    }
     if !check_cache_eligibility(ctx, state, snap, had_state_updates) {
         return None;
     }
@@ -2077,7 +2085,7 @@ pub fn render_frame<'a>(
     }
 }
 
-/// Fast path of `render_frame` without locks or allocations: changes spinner, shimmer, and HUD
+/// Fast path of `render_frame` without allocations: changes spinner, shimmer, and HUD
 /// primitives in place and leaves static meshes untouched.
 fn try_retained_frame_in_place(
     ctx: &egui::Context,
@@ -2089,7 +2097,15 @@ fn try_retained_frame_in_place(
         return false;
     };
 
-    // 1. Validate raw_input with zero egui::Context locks.
+    if !ctx.can_reuse_font_atlas(ret_ref.atlas_bits) {
+        state.render_cache.clear_retained_frames();
+        return false;
+    }
+    if state.mono_font.has_ready_update() {
+        return false;
+    }
+
+    // 1. Validate raw_input.
     if let Some(sr) = raw_input.screen_rect
         && sr != ret_ref.screen_rect
     {
@@ -2757,6 +2773,13 @@ mod tests {
         assert!(try_retained_frame_in_place(&ctx, &raw_input, &mut state));
         let after = light(&state);
         assert!(before.iter().zip(&after).all(|(a, b)| a.color == b.color && a.pos != b.pos));
+
+        let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+        fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().reverse();
+        ctx.set_fonts(fonts);
+        assert!(!try_retained_frame_in_place(&ctx, &raw_input, &mut state));
+        assert!(state.render_cache.retained.is_none());
+        assert!(!state.render_cache.is_baked());
     }
 
     #[test]

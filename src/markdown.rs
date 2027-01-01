@@ -5097,7 +5097,6 @@ mod tests {
         let mut md = CachedMarkdown::from_text(source.to_owned());
         let before = show(&mut md);
         ctx.set_fonts(crate::theme::fonts_of(false));
-        crate::ui::widgets::expect_new_atlas();
         let after = show(&mut md);
         assert_ne!(before, after);
         assert_eq!(after, show(&mut CachedMarkdown::from_text(source.to_owned())));

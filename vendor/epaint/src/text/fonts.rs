@@ -261,6 +261,13 @@ impl Fonts {
             .retain(|&viewport_key, _| keep(viewport_key));
     }
 
+    /// Identifies the atlas that laid-out glyph coordinates refer to.
+    ///
+    /// Changes when the atlas is rebuilt, and stays the same as glyphs are added.
+    pub fn font_atlas_generation(&self) -> u32 {
+        self.fonts.glyphs.generation()
+    }
+
     /// How full is the font atlas?
     ///
     /// This increases as new fonts and/or glyphs are used,
@@ -436,6 +443,12 @@ impl FontsView<'_> {
     /// but can also decrease in a call to [`Fonts::begin_pass`].
     pub fn font_atlas_fill_ratio(&self) -> f32 {
         self.fonts.glyphs.fill_ratio()
+    }
+
+    /// See [`Fonts::font_atlas_generation`].
+    #[inline]
+    pub fn font_atlas_generation(&self) -> u32 {
+        self.fonts.glyphs.generation()
     }
 
     /// Will wrap text at the given width and line break at `\n`.

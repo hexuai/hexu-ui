@@ -1334,7 +1334,7 @@ mod tests {
     use crate::highlight::{LINES, MAX_LINE, Token};
     use crate::protocol::{DiffHunk, DiffLine};
     use crate::theme::{ThemeKind, contrast};
-    use crate::ui::widgets::expect_new_atlas;
+    use crate::ui::widgets::reset_atlas_next_pass;
 
     #[test]
     fn diff_highlight_prefetch_feeds_the_first_draw_without_tokenizing_on_the_ui_thread() {
@@ -1809,7 +1809,7 @@ mod tests {
         out.textures_delta.clear();
 
         // Glyph atlas reset must invalidate.
-        expect_new_atlas();
+        reset_atlas_next_pass(&ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let before = GALLEY_MISSES.get();
             let cached = cached_diff_galley(

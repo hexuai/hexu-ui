@@ -1,7 +1,6 @@
 //! The monospaced font of code and terminals: JetBrains Mono, which comes with the app, or one that
 //! is installed on this computer.
 
-use crate::ui::widgets;
 use crossbeam_channel::Receiver;
 use egui::epaint::text::{FontData, FontDefinitions, VariationCoords};
 use egui::{Context, FontFamily, FontId};
@@ -214,6 +213,11 @@ impl Switch {
         self.loading.is_some() && self.poll(ctx, rendering)
     }
 
+    /// Whether the render loop needs a full pass to install a loaded font.
+    pub fn has_ready_update(&self) -> bool {
+        self.loading.as_ref().is_some_and(|receiver| !receiver.is_empty())
+    }
+
     /// Looks, after the start, whether other fonts or another way to draw text are in use than the
     /// `kept` ones that the window started with. The next [`Self::follow`] applies them then.
     pub fn check(&mut self, ctx: &Context, kept: crate::font_cache::Kept) {
@@ -283,7 +287,6 @@ impl Switch {
         }
         self.loaded_classic = self.is_classic;
         ctx.set_fonts(fonts);
-        widgets::expect_new_atlas();
         self.changes += 1;
         true
     }
@@ -292,6 +295,7 @@ impl Switch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets;
     use egui::{Color32, Galley};
 
     fn widths(ctx: &Context) -> [f32; 4] {
@@ -353,6 +357,101 @@ mod tests {
                 }
             });
             out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn composer_rebuilds_glyphs_after_macos9_to_light_or_dark() {
+        use crate::protocol::{AgentModelDefinition, ProviderSnapshotEntry, ThinkingOption};
+        use crate::theme::ThemeKind;
+
+        const DRAFT: &str = "Draft text with glyphs";
+        const MODEL: &str = "Example model";
+        const THINKING: &str = "Extra high";
+
+        for target in [ThemeKind::Light, ThemeKind::PaseoDark] {
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+            state.config.animate_interface = false;
+            state.config.mono_font = INCLUDED.to_owned();
+            state.composer_text = DRAFT.to_owned();
+            let agent = state.agents.get_mut("agent-0").unwrap();
+            agent.snapshot.model = Some("model".into());
+            agent.snapshot.thinking_option_id = Some("high".into());
+            state.providers.push(ProviderSnapshotEntry {
+                provider: "claude".into(),
+                models: Some(vec![AgentModelDefinition {
+                    id: "model".into(),
+                    label: MODEL.into(),
+                    thinking_options: Some(vec![ThinkingOption { id: "high".into(), label: THINKING.into() }]),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            });
+
+            let rendering = TextRendering { hinting: fastframe_text::Hinting::None, ..TextRendering::default() };
+            state.text_rendering = rendering;
+            let standard_fonts = fastframe_fonts::FontSetup::default()
+                .primary(fastframe_fonts::Primary::Inter)
+                .system_fallbacks(false)
+                .definitions();
+            let mut classic_fonts = standard_fonts.clone();
+            add_to(&mut classic_fonts, INCLUDED);
+            crate::win2k::text_rendering(&rendering).apply_to(&mut classic_fonts);
+            ctx.set_fonts(classic_fonts);
+            state.mono_font = Switch::new(INCLUDED, true);
+            state.set_theme(&ctx, ThemeKind::MacOs9);
+
+            let draw = |state: &mut crate::state::AppState, prefill_size| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))),
+                    ..Default::default()
+                };
+                let mut fill = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    if let Some(size) = prefill_size {
+                        // A layout before polling makes egui defer set_fonts until the next pass.
+                        let _ = ui.painter().layout_no_wrap("WXYZ".into(), FontId::proportional(size), Color32::WHITE);
+                    }
+                    fill = ctx.fonts(|fonts| fonts.font_atlas_fill_ratio());
+                    crate::ui::render_app(ui, state);
+                });
+                out.textures_delta.clear();
+                (out.shapes, fill)
+            };
+            draw(&mut state, None);
+            assert!(state.palette.macos9);
+
+            // Control when the background load finishes so the test needs no sleeps or system fonts.
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            state.mono_font.is_classic = false;
+            state.mono_font.loading = Some(rx);
+            state.set_theme(&ctx, target);
+            state.apply_next_look(&ctx);
+            draw(&mut state, None);
+            draw(&mut state, None);
+            assert_eq!(state.palette, crate::theme::Palette::for_theme(target));
+            tx.send((faces(INCLUDED), Some(standard_fonts), None)).unwrap();
+
+            let old_atlas = ctx.fonts(|fonts| fonts.definitions().clone());
+            let (_, before_fill) = draw(&mut state, Some(12.0));
+            assert!(ctx.fonts(|fonts| fonts.definitions() == &old_atlas), "the swap was deferred");
+            let (shapes, after_fill) = draw(&mut state, Some(96.0));
+            assert!(ctx.fonts(|fonts| fonts.definitions() != &old_atlas), "the new fonts are active");
+            assert!(after_fill >= before_fill, "the fill level must not expose the replacement");
+
+            for label in [DRAFT, MODEL, THINKING] {
+                let painted = shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(&text.galley),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing composer text {label:?} after switching to {target:?}"));
+                let fresh = ctx.fonts_mut(|fonts| fonts.layout_job((*painted.job).clone()));
+                assert!(!fresh.is_empty(), "{target:?}: {label}");
+                for (painted_row, fresh_row) in painted.rows.iter().zip(&fresh.rows) {
+                    assert_eq!(painted_row.visuals.mesh, fresh_row.visuals.mesh, "{target:?}: {label}");
+                }
+                assert_eq!(painted.rows.len(), fresh.rows.len(), "{target:?}: {label}");
+            }
         }
     }
 

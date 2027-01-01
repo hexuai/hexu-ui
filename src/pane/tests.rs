@@ -128,7 +128,7 @@ fn static_shapes_fold_once_and_follow_each_input() {
             "size" => size = 16.0,
             "revision" => revision += 1,
             "theme" => window.state.palette = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Light),
-            "atlas" => widgets::expect_new_atlas(),
+            "atlas" => widgets::reset_atlas_next_pass(&window.ctx),
             _ => {}
         }
         let color = window.state.palette.foreground;
