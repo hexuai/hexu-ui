@@ -175,7 +175,7 @@ fn sidebar_bell_cycles_notification_modes() {
 
     let (ctx, mut state) = test_ctx_and_state();
     run_pass(&ctx, &mut state, Vec::new());
-    let bell = Pos2::new(state.left_sidebar_width - 23.0, 820.0 - 78.0);
+    let bell = Pos2::new(state.left_sidebar_width - 23.0, 820.0 - 57.0);
     for mode in [AlertMode::NeedsInput, AlertMode::Quiet, AlertMode::Standard] {
         click_at(&ctx, &mut state, bell);
         assert_eq!(state.config.alert_mode(), mode);
