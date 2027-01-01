@@ -22,6 +22,22 @@ const TAG: Option<&str> = option_env!("HEXU_UI_RELEASE");
 /// Names a server that stands in for GitHub, for tests. Any build is older than its releases.
 const STAND_IN: &str = "HEXU_UI_GITHUB";
 const REPO: &str = "hexuai/hexu-ui";
+const PACKAGES: &str = "hexuai/hexu";
+
+fn packaged(asset: &str) -> bool {
+    matches!(asset, "hexu-ui-linux-x64.AppImage" | "hexu-ui-linux-x64.flatpak" | "hexu-ui-macos.dmg")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn download_root(base: &str, tag: &str, asset: &str) -> String {
+    if packaged(asset) {
+        let tag = tag.replacen("hexu-ui-v", "hexu-packages-v", 1);
+        format!("{base}/{PACKAGES}/releases/download/{tag}")
+    } else {
+        format!("{base}/{REPO}/releases/download/{tag}")
+    }
+}
+
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a check that failed, for example without a network.
@@ -770,6 +786,7 @@ fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> 
 
 #[cfg(target_arch = "wasm32")]
 fn fetch_releases_list_cached<'a>(
+    _repo: &str,
     _base: &str,
     _count: usize,
     _cache: &'a mut ApiCache,
@@ -783,11 +800,12 @@ fn fetch_releases_list_cached<'a>(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_releases_list_cached<'a>(
+    repo: &str,
     base: &str,
     count: usize,
     cache: &'a mut ApiCache,
 ) -> std::result::Result<&'a [ApiRelease], ApiError> {
-    let url = format!("{}/repos/{REPO}/releases?per_page={count}", api_base(base));
+    let url = format!("{}/repos/{repo}/releases?per_page={count}", api_base(base));
     let mut request = api_agent(base, 5)
         .get(&url)
         .header("accept", "application/vnd.github+json");
@@ -862,7 +880,7 @@ fn fetch_releases_list_cached<'a>(
 
 fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
     let mut cache = ApiCache::default();
-    fetch_releases_list_cached(base, count, &mut cache)
+    fetch_releases_list_cached(REPO, base, count, &mut cache)
         .map(|list| list.to_vec())
         .map_err(|err| err.message)
 }
@@ -907,7 +925,22 @@ fn lookup_tag_for_asset(
     asset: &str,
     cache: &mut ApiCache,
 ) -> std::result::Result<AssetLookup, ApiError> {
-    match fetch_releases_list_cached(base, RELEASES_PER_PAGE, cache) {
+    if packaged(asset) {
+        let releases = fetch_releases_list_cached(PACKAGES, base, RELEASES_PER_PAGE, cache)?;
+        // Keep the embedded UI tag for version comparisons and rollback records.
+        let tag = releases.iter()
+            .filter(|r| !r.draft && !r.prerelease && is_valid_tag(&r.tag_name))
+            .filter(|r| r.assets.iter().any(|entry| entry.name == asset))
+            .filter_map(|r| r.tag_name.strip_prefix("hexu-packages-v"))
+            .max_by_key(|version| version_numbers(version))
+            .ok_or_else(|| ApiError {
+                message: format!("No published package for {asset}"),
+                retry_after: None,
+                rate_limited: false,
+            })?;
+        return Ok(AssetLookup { tag: format!("hexu-ui-v{tag}"), degraded: None });
+    }
+    match fetch_releases_list_cached(REPO, base, RELEASES_PER_PAGE, cache) {
         Ok(releases) => {
             if let Some(tag) = select_latest_ui_tag(releases, asset) {
                 return Ok(AssetLookup { tag, degraded: None });
@@ -1045,11 +1078,11 @@ fn fetch_expected_sha256(_base: &str, _tag: &str, _asset: &str) -> Result<String
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_expected_sha256(base: &str, tag: &str, asset: &str) -> Result<String> {
     let meta = api_agent(base, 10);
-    let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}.sha256");
+    let url = format!("{}/{asset}.sha256", download_root(base, tag, asset));
     let response = meta.get(&url).call().map_err(failed(&url))?;
     let status = response.status().as_u16();
     if status == 404 {
-        let sums_url = format!("{base}/{REPO}/releases/download/{tag}/SHA256SUMS");
+        let sums_url = format!("{}/SHA256SUMS", download_root(base, tag, asset));
         let sums_resp = meta.get(&sums_url).call().map_err(failed(&sums_url))?;
         let sums_status = sums_resp.status().as_u16();
         if sums_status >= 400 {
@@ -1101,7 +1134,7 @@ pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<
         win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY,
     );
     let mut out = options.open(to).map_err(failed(to.display()))?;
-    let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}");
+    let url = format!("{}/{asset}", download_root(base, tag, asset));
     let done = (|| {
         let response = agent(base, 10).get(&url).call().map_err(failed(&url))?;
         let mut body = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
@@ -1707,7 +1740,8 @@ pub(crate) mod tests {
                     .iter()
                     .find(|(tag, name, _)| path == format!("/{REPO}/releases/download/{tag}/{name}"));
                 let (head, body) = match found {
-                    _ if path.starts_with(&format!("/repos/{REPO}/releases")) => match &api_json {
+                    _ if path.starts_with(&format!("/repos/{REPO}/releases"))
+                        || path.starts_with(&format!("/repos/{PACKAGES}/releases")) => match &api_json {
                         Some(json) => ("200 OK\r\nContent-Type: application/json".to_owned(), &json[..]),
                         None => ("403 Forbidden".to_owned(), &[][..]),
                     },
@@ -2389,6 +2423,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn appimage_lookup_ignores_installer_and_preview_releases() {
+        let asset = "hexu-ui-linux-x64.AppImage";
+        let body = serde_json::json!([
+            {"tag_name": "hexu-installer-v9.0.0", "draft": false, "prerelease": false, "assets": [{"name": asset}]},
+            {"tag_name": "hexu-packages-v3.0.0", "draft": false, "prerelease": true, "assets": [{"name": asset}]},
+            {"tag_name": "hexu-packages-v1.2.3-2", "draft": false, "prerelease": false, "assets": [{"name": asset}]}
+        ]);
+        let (base, seen) = serve_custom("hexu-installer-v9.0.0", Some(body.to_string().into_bytes()), vec![]);
+        assert_eq!(latest_tag_for_asset(&base, asset).unwrap(), "hexu-ui-v1.2.3-2");
+        assert!(seen.lock().unwrap()[0].starts_with("/repos/hexuai/hexu/releases?"));
+    }
+
+    #[test]
+    fn packaged_downloads_follow_the_matching_distribution_tag() {
+        for asset in ["hexu-ui-linux-x64.AppImage", "hexu-ui-linux-x64.flatpak", "hexu-ui-macos.dmg"] {
+            assert_eq!(download_root("https://github.com", "hexu-ui-v1.2.3-2", asset),
+                "https://github.com/hexuai/hexu/releases/download/hexu-packages-v1.2.3-2");
+        }
+        assert_eq!(download_root("https://github.com", "hexu-ui-v1.2.3", "hexu-ui-linux-x64"),
+            "https://github.com/hexuai/hexu-ui/releases/download/hexu-ui-v1.2.3");
+    }
+
+    #[test]
     fn fetch_releases_list_cached_uses_etag_and_surfaces_rate_limit() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let base = format!("http://{}", listener.local_addr().expect("an address"));
@@ -2434,24 +2491,24 @@ pub(crate) mod tests {
         });
 
         let mut cache = ApiCache::default();
-        let first = fetch_releases_list_cached(&base, 100, &mut cache).expect("first 200");
+        let first = fetch_releases_list_cached(REPO, &base, 100, &mut cache).expect("first 200");
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].tag_name, "hexu-ui-v1.3.0");
         assert_eq!(cache.etag.as_deref(), Some("\"v130\""));
 
         // Second request sends If-None-Match and reuses cached releases on 304 Not Modified.
-        let second = fetch_releases_list_cached(&base, 100, &mut cache).expect("304 cached");
+        let second = fetch_releases_list_cached(REPO, &base, 100, &mut cache).expect("304 cached");
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].tag_name, "hexu-ui-v1.3.0");
 
         // Third request returns 429 with Retry-After.
-        let err_429 = fetch_releases_list_cached(&base, 100, &mut cache).unwrap_err();
+        let err_429 = fetch_releases_list_cached(REPO, &base, 100, &mut cache).unwrap_err();
         assert!(err_429.rate_limited);
         assert_eq!(err_429.retry_after, Some(Duration::from_secs(180)));
         assert!(err_429.message.contains("rate limit"), "{}", err_429.message);
 
         // Fourth request returns 403 with X-RateLimit-Remaining: 0 and X-RateLimit-Reset.
-        let err_403 = fetch_releases_list_cached(&base, 100, &mut cache).unwrap_err();
+        let err_403 = fetch_releases_list_cached(REPO, &base, 100, &mut cache).unwrap_err();
         assert!(err_403.rate_limited);
         assert!(err_403.retry_after.is_some());
 

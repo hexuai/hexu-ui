@@ -33,16 +33,13 @@ make web
 | `make release` | Build portable release binary (`HEXU_UI_PGO=1` enables 2-stage LLVM PGO + section ordering) |
 | `make check` | Run desktop and mobile locked tests |
 | `make dist` | Stage `dist/hexu-ui-<host>` + `.sha256` |
-| `make appimage` | Build Linux x64 AppImage in `dist/` |
-| `make flatpak` | Build Linux x64 Flatpak bundle in `dist/` |
 | `make cross-windows` | Cross-compile `dist/hexu-ui-windows-x64.exe` on Linux via `cargo xwin` |
-| `make dmg` | Build universal macOS DMG on macOS (`macos/cross-build.sh` + `macos/package-cross.sh` on Linux) |
 
 ## Releases
 
 1. Bump `version` in `Cargo.toml`.
 2. Tag `hexu-ui-vX.Y.Z` (or `hexu-ui-vX.Y.Z-N`) and push.
-3. `.github/workflows/release.yml` builds Linux x64 PGO + AppImage on `sortie`, Flatpak on `ubuntu-24.04`, Windows x64 via `cargo xwin`, and optional universal macOS DMG, publishing verified `SHA256SUMS`.
+3. The release workflow publishes Linux x64, Windows x64 and both macOS binaries with checksums. The [distribution repository](https://github.com/hexuai/hexu/tree/main/packaging) packages those binaries under the matching `hexu-packages-v` tag.
 
 Linux retries check the exact revision first. Other builds can reuse a successful release tag's training profile when the toolchain, build rules, training workload and dependencies match. A point release keeps the Rust symbol identifiers recorded for the UI library and binary. Cargo still builds the current source with the current version. The linker verifies the grouping of startup code. If the profile is damaged, the optimized build fails or `.text.start` loses more than 1% of its reference size, the build trains again.
 
