@@ -523,7 +523,7 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
     account_details(account, " · ")
 }
 
-pub(super) fn account_tooltip(account: &SubscriptionAccount) -> String {
+pub(crate) fn account_tooltip(account: &SubscriptionAccount) -> String {
     account_details(account, "\n")
 }
 
