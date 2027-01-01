@@ -1,0 +1,45 @@
+name: Prepare the Linux release terminal library
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Makefile'
+      - 'deps/ghostty/prefetch-arocc.sh'
+      - '.github/actions/linux-release-ghostty/action.yml'
+      - '.github/workflows/linux-release-ghostty.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-ghostty-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ZIG_BUILD: zig-x86_64-linux-0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned Zig toolchain
+        run: |
+          archive=$(mktemp "$RUNNER_TEMP/zig.XXXXXX")
+          trap 'rm -f -- "$archive"' EXIT
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+            "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$archive"
+          printf '%s  %s\n' "$ZIG_SHA256" "$archive" | sha256sum --check
+          tar -xf "$archive" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/linux-release-ghostty
+        with:
+          zig-sha256: ${{ env.ZIG_SHA256 }}
+          populate: 'true'

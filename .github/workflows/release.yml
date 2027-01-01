@@ -103,6 +103,10 @@ jobs:
             rm -rf builds/ghostty-vt
             ln -sfn "$ghostty_dir" builds/ghostty-vt
           fi
+      - uses: ./.github/actions/linux-release-ghostty
+        if: matrix.host == 'linux-x64'
+        with:
+          zig-sha256: ${{ matrix.zig_sha256 }}
       - name: Install Linux packaging and PGO tools
         if: matrix.host == 'linux-x64'
         run: |
