@@ -1,8 +1,11 @@
-use super::{WAKE_PROBE_TIMEOUT, detect_connection_stall, detect_sleep_wake_jump};
+use super::{
+    FIRST_RETRY, WAKE_PROBE_TIMEOUT, Wake, detect_connection_stall, detect_sleep_wake_jump, jittered, next_retry,
+    wait_to_retry,
+};
 use crate::client::backend::run_client_loop;
 use crate::client::inbound::handle_inbound_value;
 use crate::client::requests::{Requests, TerminalObservation, UnansweredMessage};
-use crate::client::{DaemonEvent, TerminalSlot, UiCommand, now_millis, receive};
+use crate::client::{DaemonEvent, Presence, TerminalSlot, UiCommand, now_millis, receive};
 use crate::protocol::SwitchProviderParams;
 use crossbeam_channel::unbounded;
 use serde_json::{Value, json};
@@ -570,4 +573,87 @@ async fn reconnect_flushes_the_old_burst_and_reports_unsent_commands_after_conne
         .await
         .unwrap();
     client.abort();
+}
+
+#[test]
+fn waits_double_up_to_a_limit_that_depends_on_the_host() {
+    let waits = |url: &str| -> Vec<u128> {
+        std::iter::successors(Some(FIRST_RETRY), |wait| Some(next_retry(*wait, url)))
+            .take(9)
+            .map(|wait| wait.as_millis())
+            .collect()
+    };
+    for local in ["http://127.0.0.1:6767", "ws://localhost:6767/ws", "tp3+unix:///run/daemon.sock"] {
+        assert_eq!(waits(local), [250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000, 5_000], "{local}");
+    }
+    for remote in ["ws://devbox.lan:6767/ws", "tp3+tcp://10.0.0.7:6768", "wss://relay.example/ws"] {
+        assert_eq!(waits(remote), [250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000], "{remote}");
+    }
+    let wait = Duration::from_secs(20);
+    assert_eq!(jittered(wait, 0), Duration::from_secs(15));
+    assert_eq!(jittered(wait, 25), wait);
+    assert!((0..100).all(|random| (Duration::from_secs(15)..=wait).contains(&jittered(wait, random))));
+}
+
+#[tokio::test]
+async fn a_daemon_that_drops_every_sign_in_is_tried_less_and_less_often() {
+    use tokio_tungstenite::tungstenite::{
+        handshake::server::{Request, Response},
+        http::HeaderValue,
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, _events) = unbounded();
+    let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+    let test = async {
+        let mut tried = Vec::new();
+        for _ in 0..4 {
+            let (stream, _) = listener.accept().await.unwrap();
+            tried.push(Instant::now());
+            // With these headers, one attempt is one upgrade.
+            drop(tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                let headers = response.headers_mut();
+                headers.insert("sec-websocket-protocol", HeaderValue::from_static("turbopaseo"));
+                headers.insert("x-turbopaseo-protocol", HeaderValue::from_static("1"));
+                Ok(response)
+            }).await.unwrap());
+        }
+        tried[3] - tried[2]
+    };
+    let third_wait = tokio::time::timeout(Duration::from_secs(30), test).await;
+    client.abort();
+    // 1 s less a quarter. A wait that starts over with each open socket is 250 ms.
+    let third_wait = third_wait.expect("four attempts");
+    assert!(third_wait >= Duration::from_millis(700), "{third_wait:?}");
+}
+
+#[tokio::test]
+async fn only_focus_a_reconnect_or_a_closed_window_cut_the_wait_short() {
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, _events) = unbounded();
+    let ctx = egui::Context::default();
+    let mut requests = Requests::default();
+    let focus = |focused| UiCommand::Presence(Presence { focused, ..Presence::default() });
+    let hour = Duration::from_secs(3_600);
+    let test = async {
+        cmd_tx.send(focus(true)).unwrap();
+        assert!(matches!(wait_to_retry(hour, &mut cmd_rx, &mut requests, &event_tx, &ctx).await, Wake::Retry));
+
+        // Input in a window that already has the focus repeats its presence.
+        cmd_tx.send(focus(true)).unwrap();
+        cmd_tx.send(focus(false)).unwrap();
+        cmd_tx.send(UiCommand::SetAlerts(false)).unwrap();
+        cmd_tx.send(UiCommand::Reconnect { url: "ws://devbox.lan/ws".into(), password: None }).unwrap();
+        assert!(matches!(
+            wait_to_retry(hour, &mut cmd_rx, &mut requests, &event_tx, &ctx).await,
+            Wake::Reconnect { url, password: None } if url == "ws://devbox.lan/ws"
+        ));
+        assert!(!requests.presence.focused && requests.no_alerts, "commands before it are handled");
+
+        drop(cmd_tx);
+        assert!(matches!(wait_to_retry(hour, &mut cmd_rx, &mut requests, &event_tx, &ctx).await, Wake::WindowClosed));
+    };
+    tokio::time::timeout(Duration::from_secs(30), test).await.expect("each of them ends the wait");
 }
