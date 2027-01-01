@@ -370,8 +370,10 @@ impl SidebarTree {
         let meta = build_workspace_meta(state, ws, agents, loc.naming);
         let title_str = workspace_row_title(state, ws, loc.naming);
         let title_str = match self.path_suffixes.get(ws_id) {
-            Some(suffix) => Cow::Owned(format!("{title_str} · {suffix}")),
-            None => title_str,
+            Some(suffix) if adds_path_detail(state, ws, &title_str, suffix) => {
+                Cow::Owned(format!("{title_str} · {suffix}"))
+            }
+            _ => title_str,
         };
         if let SidebarRowKind::Workspace {
             workspace_id,
@@ -590,6 +592,8 @@ impl SidebarTree {
             for row in &mut self.rows {
                 if let SidebarRowKind::Workspace { workspace_id, title, .. } = &mut row.kind
                     && let Some(suffix) = self.path_suffixes.get(workspace_id)
+                    && let Some(ws) = state.workspaces.get(workspace_id)
+                    && adds_path_detail(state, ws, title, suffix)
                 {
                     title.push_str(" · ");
                     title.push_str(suffix);
@@ -1619,6 +1623,12 @@ fn project_label<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> &'a st
         .as_deref()
         .and_then(|pid| state.projects.get(pid))
         .map_or_else(|| ws.effective_project_name(), |project| project.effective_name())
+}
+
+fn adds_path_detail(state: &AppState, ws: &WorkspaceDescriptor, title: &str, suffix: &str) -> bool {
+    let names_project = is_main_name(ws.sidebar_name(state.config.workspace_names))
+        && suffix.eq_ignore_ascii_case(project_label(state, ws));
+    !names_project && !title.split(" · ").any(|part| part.eq_ignore_ascii_case(suffix))
 }
 
 /// The title of a workspace's row. One that stands for its project starts with the project's name.

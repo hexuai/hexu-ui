@@ -251,8 +251,13 @@ fn bulk_archive_preview_cancel_and_partial_undo() {
     page.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
 
     for confirm in [false, true] {
-        let button = page.position("Archive matching");
-        page.click(button);
+        if confirm {
+            // The first click tests the button. Start the second preview without a double-click.
+            apply(&mut page.state, Action::ArchiveMatching);
+        } else {
+            let button = page.position("Archive matching");
+            page.click(button);
+        }
         let inspect = std::iter::from_fn(|| sent.try_recv().ok()).find_map(|cmd| match cmd {
             UiCommand::Ask(ask @ Ask::InspectArchive { .. }) => Some(ask),
             _ => None,
