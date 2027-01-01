@@ -4,7 +4,7 @@
 
 use crate::compaction;
 use crate::config::ContentWidthPreset;
-use crate::display::{as_sentence, format_compact_count, format_duration_secs, relative_time};
+use crate::display::{as_sentence, format_duration_secs, relative_time};
 use crate::icons::Icon;
 use crate::pane::{self, Pane};
 use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
@@ -265,7 +265,7 @@ fn show_sections(
         menu_separator(ui, p);
         let share = used as f32 / most as f32;
         let soon = state.compacting.time_left(agent).filter(|left| *left < SOON);
-        let mut figure = format!("{:.0}%", share * 100.0);
+        let mut figure = format!("{:.0}% used", share * 100.0);
         if let Some(left) = soon {
             let minutes = (left.as_secs() / 60).max(1).cast_signed();
             figure = format!("compacts in ~{} \u{b7} {figure}", format_duration_secs(minutes * 60));
@@ -274,7 +274,7 @@ fn show_sections(
         let tone = usage_tone(f64::from(compaction::fullness(agent).unwrap_or(share)) * 100.0);
         let color = tone.map_or(p.meter(), |tone| tone.fill(p));
         let bar = meter(ui, p, share, color);
-        let tokens = |count: u64| format_compact_count(usize::try_from(count).unwrap_or(usize::MAX));
+        let tokens = crate::display::format_tokens;
         let mut tip = format!("{} of {} tokens in the context window", tokens(used), tokens(most));
         if let Some(at) = compaction::mark(agent) {
             paint_meter_mark(ui.painter(), p, bar, at);

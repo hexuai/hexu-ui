@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::skills::{Library, RecentRead, SkillStats, UsageOrder, UsagePeriod, UsageStats};
 use crate::state::AgentEntry;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::timeline_tasks::format_tokens;
+use crate::display::format_tokens;
 use crate::ui::plugins::list_card;
 use crate::ui::scratch::time_ago;
 use crate::ui::widgets::{

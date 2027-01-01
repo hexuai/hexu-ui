@@ -1,6 +1,9 @@
 //! The Statistics page: tokens, cost, requests and written lines of all agents on this computer.
 
-use crate::display::{home_relative, model_name, provider_name, relative_time};
+use crate::display::{
+    format_cost as dollars, format_grouped_count as grouped, format_tokens, home_relative, model_name,
+    provider_name, relative_time,
+};
 use crate::icons::Icon;
 use crate::sidebar_tree::identity_initial;
 use crate::state::{ActiveView, AppState};
@@ -123,19 +126,6 @@ enum Action {
     UpdatePrices,
 }
 
-/// A number with a comma between thousands.
-fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut text = String::with_capacity(digits.len() * 4 / 3 + 1);
-    for (at, digit) in digits.char_indices() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
-
 fn plural(count: u64, noun: &str) -> String {
     format!("{} {noun}{}", grouped(count), if count == 1 { "" } else { "s" })
 }
@@ -155,25 +145,11 @@ fn compact(number: f64) -> String {
     format!("{text}{name}")
 }
 
-fn dollars(amount: f64) -> String {
-    match amount.abs() {
-        0.0 => "$0".to_owned(),
-        small if small < 0.005 => "<$0.01".to_owned(),
-        size => {
-            let sign = if amount < 0.0 { "-" } else { "" };
-            if size < 999.995 {
-                format!("{sign}${size:.2}")
-            } else {
-                format!("{sign}${}", grouped(size.round() as u64))
-            }
-        }
-    }
-}
-
 fn short_value(metric: Metric, value: f64) -> String {
     match metric {
         Metric::Cost if value >= 9999.5 => format!("${}", compact(value)),
         Metric::Cost => dollars(value),
+        Metric::Tokens => format_tokens(value.round() as u64),
         _ => compact(value),
     }
 }
@@ -232,14 +208,10 @@ fn level_color(p: &Palette, level: u8) -> Color32 {
 }
 
 fn effort_name(effort: &str) -> String {
-    match effort {
-        "" => "Not recorded".to_owned(),
-        "xhigh" => "Extra high".to_owned(),
-        other => {
-            let mut letters = other.chars();
-            let first = letters.next().into_iter().flat_map(char::to_uppercase);
-            first.chain(letters).collect()
-        }
+    if effort.is_empty() {
+        "Not recorded".to_owned()
+    } else {
+        crate::protocol::thinking_label(effort)
     }
 }
 
@@ -625,8 +597,8 @@ fn show_tiles(ui: &mut Ui, p: &Palette, own: &StatisticsPage, report: &Report) {
         ("Cost at list prices", dollars(cost), change, before),
         (
             "Tokens",
-            compact(amount.tokens() as f64),
-            format!("{} written by models", compact(amount.output as f64)),
+            format_tokens(amount.tokens()),
+            format!("{} written by models", format_tokens(amount.output)),
             format!("{} read, {} written", grouped(prompt), grouped(amount.output)),
         ),
         (
@@ -1061,7 +1033,7 @@ fn show_kinds(ui: &mut Ui, p: &Palette, report: &Report) {
         let bar = Rect::from_x_y_ranges(meter_right - meter..=meter_right, y - 2.0..=y + 2.0);
         paint_meter(ui, p, bar, (dollar / total) as f32, p.foreground_muted);
         if let Some(tokens) = tokens {
-            right(bar.left() - 16.0, compact(tokens as f64), p.foreground);
+            right(bar.left() - 16.0, format_tokens(tokens), p.foreground);
         }
         let room = bar.left() - ui_row(80.0) - rect.left();
         paint_truncated_text(ui.painter(), rect.left(), y, room, &title, font.clone(), p.foreground_muted);

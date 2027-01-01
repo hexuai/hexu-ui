@@ -958,9 +958,16 @@ pub struct AgentMode {
 
 impl AgentMode {
     pub fn from_raw(id: String, label: Option<String>, description: Option<String>) -> Self {
-        let label = match label.as_deref() {
-            Some(label) => sentence_label(label, false),
-            None => sentence_label(&id, true),
+        let label = match id.trim() {
+            "bypassPermissions" | "bypass-permissions" | "danger-full-access" | "full_access"
+            | "full-access" | "yolo" | "unrestricted" => {
+                "Full access".to_owned()
+            }
+            "plan_mode" | "plan-mode" => "Plan".to_owned(),
+            _ => match label.as_deref().filter(|label| !label.trim().is_empty()) {
+                Some(label) => sentence_label(label, false),
+                None => sentence_label(id.rsplit('#').next().unwrap_or(&id), true),
+            },
         };
         Self {
             id,
@@ -1007,10 +1014,15 @@ pub fn thinking_label(raw: &str) -> String {
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-'))
         .collect();
-    if compact.eq_ignore_ascii_case("xhigh") || compact.eq_ignore_ascii_case("extrahigh") {
-        return "Extra high".to_owned();
+    match compact.to_ascii_lowercase().as_str() {
+        "none" | "disabled" | "off" => "Off".to_owned(),
+        "minimal" => "Very low".to_owned(),
+        "light" | "low" => "Low".to_owned(),
+        "xhigh" | "extrahigh" | "extra" => "Extra high".to_owned(),
+        "max" | "maximum" => "Max".to_owned(),
+        "on" | "enabled" => "On".to_owned(),
+        _ => sentence_label(raw, true),
     }
-    sentence_label(raw, true)
 }
 
 /// Converts snake, camel or kebab case to sentence case.
@@ -5214,6 +5226,26 @@ mod tests {
     }
 
     #[test]
+    fn effort_aliases_keep_their_wire_ids() {
+        for (id, expected) in [
+            ("disabled", "Off"),
+            ("minimal", "Very low"),
+            ("light", "Low"),
+            ("medium", "Medium"),
+            ("high", "High"),
+            ("xhigh", "Extra high"),
+            ("extra_high", "Extra high"),
+            ("maximum", "Max"),
+            ("enabled", "On"),
+            ("ultrathink", "Ultrathink"),
+        ] {
+            let option: ThinkingOption = serde_json::from_value(json!({"id": id})).unwrap();
+            assert_eq!(option.label, expected);
+            assert_eq!(option.id, id);
+        }
+    }
+
+    #[test]
     fn modes_and_thinking_levels_read_as_names() {
         let mode = |value: Value| serde_json::from_value::<AgentMode>(value).unwrap().label;
         assert_eq!(
@@ -5227,7 +5259,7 @@ mod tests {
         assert_eq!(mode(json!({"id": "full-access"})), "Full access");
         assert_eq!(
             mode(json!({"id": "bypassPermissions"})),
-            "Bypass permissions"
+            "Full access"
         );
         let rich: AgentMode = serde_json::from_value(json!({
             "id": "auto",

@@ -1,6 +1,50 @@
 use crate::protocol::ProviderSnapshotEntry;
 use std::time::Duration;
 
+/// A number with a comma between thousands.
+pub(crate) fn format_grouped_count(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::with_capacity(digits.len() * 4 / 3 + 1);
+    for (at, digit) in digits.char_indices() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// A compact token count.
+pub(crate) fn format_tokens(n: u64) -> String {
+    let scaled = |by: f64, unit: &str| {
+        let value = n as f64 / by;
+        let text = if value < 100.0 { format!("{value:.1}") } else { format!("{value:.0}") };
+        format!("{}{unit}", text.trim_end_matches(".0"))
+    };
+    match n {
+        // Rounds to a thousand thousands.
+        999_500.. => scaled(1e6, "M"),
+        1_000.. => scaled(1e3, "k"),
+        _ => n.to_string(),
+    }
+}
+
+/// USD cost with common precision for usage and statistics views.
+pub(crate) fn format_cost(amount: f64) -> String {
+    match amount.abs() {
+        0.0 => "$0".to_owned(),
+        small if small < 0.005 => "<$0.01".to_owned(),
+        size => {
+            let sign = if amount < 0.0 { "-" } else { "" };
+            if size < 999.995 {
+                format!("{sign}${size:.2}")
+            } else {
+                format!("{sign}${}", format_grouped_count(size.round() as u64))
+            }
+        }
+    }
+}
+
 /// `text` with a capital at its start. The name hexu has none anywhere.
 pub fn capitalize(text: &str) -> String {
     if text.starts_with("hexu") {
@@ -114,7 +158,17 @@ pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
         "muse" => Cow::Borrowed("Muse Code"),
         "grok" => Cow::Borrowed("Grok Build"),
         "grok-cloud" => Cow::Borrowed("Grok Build Cloud"),
-        _ => Cow::Owned(capitalize(id)),
+        "pi" => Cow::Borrowed("Pi"),
+        "omp" => Cow::Borrowed("OMP"),
+        "glm" => Cow::Borrowed("GLM"),
+        "zai" | "z-ai" => Cow::Borrowed("Z.ai"),
+        "kimi" => Cow::Borrowed("Kimi"),
+        "minimax" => Cow::Borrowed("MiniMax"),
+        "openrouter" => Cow::Borrowed("OpenRouter"),
+        _ => match id.strip_suffix("-cloud").filter(|base| !base.is_empty()) {
+            Some(base) => Cow::Owned(format!("{} Cloud", provider_label_cow(base))),
+            None => Cow::Owned(capitalize(id)),
+        },
     }
 }
 
@@ -354,6 +408,28 @@ pub fn clock_time(iso: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_fallback_labels_match_cloud_variants() {
+        for (id, label) in [
+            ("claude", "Claude"),
+            ("codex", "Codex"),
+            ("antigravity", "Antigravity"),
+            ("opencode", "OpenCode"),
+            ("grok", "Grok Build"),
+            ("pi", "Pi"),
+            ("omp", "OMP"),
+            ("microagent", "Microagent"),
+            ("glm", "GLM"),
+            ("kimi", "Kimi"),
+            ("minimax", "MiniMax"),
+            ("openrouter", "OpenRouter"),
+        ] {
+            assert_eq!(provider_label(id), label);
+            assert_eq!(provider_label(&format!("{id}-cloud")), format!("{label} Cloud"));
+            assert_eq!(provider_entry_name(id, Some("Custom account")), "Custom account");
+        }
+    }
 
     #[test]
     fn a_reason_starts_with_a_capital_unless_a_name_does_not() {

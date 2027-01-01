@@ -4,7 +4,7 @@
 use crate::client::UiCommand;
 use crate::compaction;
 use crate::display::{
-    error_text, head, home_relative, model_name, plural, provider_name, relative_time,
+    error_text, format_cost, format_tokens, head, home_relative, model_name, plural, provider_name, relative_time,
     single_line_summary,
 };
 use crate::icons::{FileIcon, Icon};
@@ -2453,7 +2453,10 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                 let mode = snap.current_mode_id.as_deref().map(|id| {
                     let modes = snap.available_modes.as_deref().unwrap_or_default();
                     let mode = modes.iter().find(|mode| mode.id == id);
-                    mode.map_or(id, |mode| mode.label.as_str()).to_owned()
+                    mode.map_or_else(
+                        || crate::protocol::AgentMode::from_raw(id.to_string(), None, None).label,
+                        |mode| mode.label.clone(),
+                    )
                 });
                 let project = workspace.map_or(&*entry.project_label, |ws| ws.effective_project_name());
                 let provider = provider_name(&state.providers, &snap.provider);
@@ -2475,7 +2478,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                     let used = usage.context_window_used_tokens;
                     let context = used.zip(usage.context_window_max_tokens).map(|(used, max)| {
                         let percent = 100.0 * used as f64 / max.max(1) as f64;
-                        format!("{} of {} ({percent:.0}%)", format_tokens(used), format_tokens(max))
+                        format!("{} of {} ({percent:.0}% used)", format_tokens(used), format_tokens(max))
                     });
                     let facts = [
                         ("Context", context),
@@ -2827,25 +2830,6 @@ fn show_token_meters(
         tooltip(resp, p, &tip, None);
         ui.add_space(6.0);
     }
-}
-
-pub fn format_tokens(n: u64) -> String {
-    let scaled = |by: f64, unit: &str| {
-        let value = n as f64 / by;
-        let text = if value < 100.0 { format!("{value:.1}") } else { format!("{value:.0}") };
-        format!("{}{unit}", text.trim_end_matches(".0"))
-    };
-    match n {
-        // Rounds to a thousand thousands.
-        999_500.. => scaled(1e6, "M"),
-        1_000.. => scaled(1e3, "k"),
-        _ => n.to_string(),
-    }
-}
-
-/// Dollars with as many decimals as say something.
-pub fn format_cost(dollars: f64) -> String {
-    if dollars < 0.01 { "< $0.01".to_owned() } else { format!("${dollars:.2}") }
 }
 
 /// The name of an agent's thinking level in its model's list, or its id.
@@ -3305,7 +3289,7 @@ mod tests {
 
     #[test]
     fn a_cost_below_a_cent_is_not_zero() {
-        assert_eq!(format_cost(0.004), "< $0.01");
+        assert_eq!(format_cost(0.004), "<$0.01");
         assert_eq!(format_cost(1.284), "$1.28");
     }
 

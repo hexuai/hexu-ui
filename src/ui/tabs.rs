@@ -5,7 +5,7 @@
 
 use crate::ask::{Ask, RenameTarget};
 use crate::compaction;
-use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
+use crate::display::{model_name, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
@@ -2202,8 +2202,8 @@ fn paint_tab_preview_card(
         let full = compaction::fullness(&entry.snapshot).unwrap_or(share);
         let fill_color = usage_tone(f64::from(full) * 100.0)
             .map_or(p.meter(), |tone| tone.fill(p));
-        let tokens = |n: u64| format_compact_count(usize::try_from(n).unwrap_or(usize::MAX));
-        let label = format!("{}% · {} / {}", (share * 100.0).round() as u32, tokens(used), tokens(most));
+        let tokens = crate::display::format_tokens;
+        let label = format!("{}% used · {} / {}", (share * 100.0).round() as u32, tokens(used), tokens(most));
         painter.text(
             Pos2::new(x0, y + 5.0),
             Align2::LEFT_CENTER,

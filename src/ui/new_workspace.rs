@@ -13,8 +13,8 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::profiles::{self, Pick};
 use crate::ui::composer::{
-    DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
-    composer_column, composer_frame, composer_text_well, daybreak_pill, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
+    DISC, Pill, USAGE_PANEL_WIDTH, account_detail, account_tooltip, attach_button,
+    composer_column, composer_frame, composer_text_well, daybreak_pill, dictation_disc, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
     usage_tone,
@@ -975,14 +975,6 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         gauge: None,
     };
     let mut pills = Vec::from(agent_pills(providers, &draft.provider, draft.model.as_deref()));
-    let microvm_at = microvm.as_ref().map(|toggle| {
-        pills.push(toggle.pill());
-        pills.len() - 1
-    });
-    let profile_at = profile_pill.map(|pill| {
-        pills.push(pill);
-        pills.len() - 1
-    });
     let thinking_at = (!thinking_options.is_empty()).then(|| {
         let text = match draft.thinking_option_id.as_deref() {
             Some(id) => thinking_options
@@ -1037,15 +1029,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let account_at = (!accounts.is_empty()).then(|| {
         let base = chosen_account.map_or("Account", |a| a.label.as_str());
         let text = match used {
-            Some(pct) => format!("{base} · {pct:.0}%"),
+            Some(pct) => format!("{base} · {pct:.0}% used"),
             None => base.to_owned(),
         };
         let tooltip = match chosen_account {
-            Some(acc) => format!("Account: {base} · {}", account_detail(acc)),
+            Some(acc) => format!("Account: {base}\n{}", account_tooltip(acc)),
             None => format!("Account: {base}"),
         };
         pills.push(Pill {
-            icon: Icon::CircleUserRound,
+            icon: if chosen_account.is_some_and(SubscriptionAccount::is_api) { Icon::KeyRound } else { Icon::CircleUserRound },
             brand: None,
             text: text.into(),
             tooltip,
@@ -1066,7 +1058,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         pills.push(switch);
         pills.len() - 1
     });
-    let widths = fit_account_pills(ui, &mut pills, account_at.filter(|_| used.is_some()));
+    let microvm_at = microvm.as_ref().map(|toggle| {
+        pills.push(toggle.pill());
+        pills.len() - 1
+    });
+    let profile_at = profile_pill.map(|pill| {
+        pills.push(pill);
+        pills.len() - 1
+    });
+    let widths = fit_pills(ui, &pills);
     let style = |i: usize, menu_width: f32| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,
@@ -1104,10 +1104,6 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);
         }
     });
-    let mut microvm_clicked = false;
-    if let (Some(i), Some(toggle)) = (microvm_at, &microvm) {
-        microvm_clicked = toggle.show(ui, p, &pills[i], widths[i]).clicked();
-    }
     if let Some(i) = thinking_at {
         let thinking_style = style(i, super::widgets::thinking_menu_width());
         select(ui, p, "new_ws_thinking", text(i), thinking_style, |ui| {
@@ -1196,7 +1192,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 let gauge = super::composer::current_usage(account).map(|pct| quota_gauge(p, pct));
                 let summary = super::composer::picker_summary(account);
                 let row = MenuRow {
-                    icon: gauge.is_none().then_some(Icon::CircleUserRound),
+                    icon: gauge.is_none().then_some(if account.is_api() { Icon::KeyRound } else { Icon::CircleUserRound }),
                     gauge,
                     label: &account.label,
                     detail: summary.as_deref().unwrap_or(detail),
@@ -1214,6 +1210,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         && daybreak_pill(ui, p, &pills[i], widths[i], request(is_on)).clicked()
     {
         draft.daybreak = Some(!is_on);
+    }
+    let mut microvm_clicked = false;
+    if let (Some(i), Some(toggle)) = (microvm_at, &microvm) {
+        microvm_clicked = toggle.show(ui, p, &pills[i], widths[i]).clicked();
     }
     let mut controls_input_changed = false;
     if let Some(model) = picked_model {

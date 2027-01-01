@@ -57,8 +57,8 @@ fn timestamp(s: &str) -> Option<i64> {
 }
 
 fn status(a: &SubscriptionAccount) -> &str {
-    if a.status == "signed_out" {
-        "signed_out"
+    if matches!(a.status.as_str(), "signed_out" | "expired" | "auth_needed") {
+        &a.status
     } else if a.paused() {
         "disabled"
     } else if a.ceiling_hit || a.limited_until.is_some() {
@@ -69,7 +69,9 @@ fn status(a: &SubscriptionAccount) -> &str {
 }
 
 fn readings(a: &SubscriptionAccount) -> impl Iterator<Item = &UsageWindow> {
-    a.usage.iter().filter(move |_| a.status != "signed_out" && !a.is_api()).flat_map(|u| &u.windows)
+    a.usage.iter()
+        .filter(move |_| !matches!(status(a), "signed_out" | "expired" | "auth_needed") && !a.is_api())
+        .flat_map(|u| &u.windows)
 }
 
 fn fresh(a: &SubscriptionAccount, now: i64) -> bool {
@@ -99,7 +101,7 @@ fn metric(a: &SubscriptionAccount, sort: Sort, now: i64) -> Option<f64> {
     }
     readings(a)
         .filter_map(|w| match sort {
-            Sort::Room => Some((a.ceiling(w) - w.used_percent).max(0.0)),
+            Sort::Room => Some((a.ceiling(w) - w.used_at(now)).max(0.0)),
             Sort::Reset => Some(timestamp(w.resets_at.as_deref()?)? as f64),
             _ => None,
         })
@@ -166,7 +168,7 @@ fn api_month(a: &SubscriptionAccount) -> Option<Month> {
 }
 
 fn monthly_lines(month: Month, lines: &mut Vec<(Tone, String)>) {
-    use crate::ui::timeline_tasks::format_tokens;
+    use crate::display::{format_cost, format_tokens};
     if month.input > 0 || month.output > 0 {
         lines.push((
             Tone::Neutral,
@@ -182,7 +184,7 @@ fn monthly_lines(month: Month, lines: &mut Vec<(Tone, String)>) {
         lines.push((Tone::Neutral, "No tokens counted this month".into()));
     }
     if let Some(cost) = month.cost {
-        lines.push((Tone::Info, format!("Estimated this month · ${cost:.2}")));
+        lines.push((Tone::Info, format!("Estimated this month · {}", format_cost(cost))));
     }
     if month.partial {
         lines.push((Tone::Warning, "Missing prices · add rates for all models".into()));
@@ -235,7 +237,7 @@ fn notes(a: &SubscriptionAccount, now: i64) -> Vec<(Tone, String)> {
             ),
         ));
     }
-    if a.status == "signed_out" {
+    if matches!(status(a), "signed_out" | "expired" | "auth_needed") {
         return lines;
     }
     if let Some(u) = &a.usage {
@@ -255,32 +257,7 @@ fn notes(a: &SubscriptionAccount, now: i64) -> Vec<(Tone, String)> {
         if let Some(n) = u.fable_resets {
             lines.push((Tone::Neutral, format!("Fable resets · {n}")));
         }
-        if let Some(credits) = &u.credits {
-            let text = if credits.unlimited {
-                "Unlimited credits".into()
-            } else {
-                credits.balance.map_or_else(|| "Credits available".into(), |n| format!("{n} credits left"))
-            };
-            lines.push((Tone::Info, text));
-        }
-        if let Some(n) = u.agy_credits {
-            lines.push((
-                Tone::Info,
-                format!("{n} AI credits left{}", if u.agy_credits_cached { " (cached)" } else { "" }),
-            ));
-        }
-        if let Some(extra) = u.extra_usage.as_ref().filter(|e| e.enabled) {
-            let code = extra.currency.as_deref().unwrap_or_default();
-            let scale = if matches!(code, "JPY" | "KRW") { 1.0 } else { 100.0 };
-            let mut text = "Extra usage on".to_owned();
-            if let Some(spend) = extra.spend {
-                text.push_str(&format!(" · {:.2} {code} spent", spend / scale));
-            }
-            if let Some(limit) = extra.limit {
-                text.push_str(&format!(" of {:.2} {code}", limit / scale));
-            }
-            lines.push((Tone::Neutral, text));
-        }
+        lines.extend(crate::ui::composer::usage_supplements(u));
     }
     lines
 }
@@ -321,7 +298,7 @@ fn next_actions(a: &SubscriptionAccount, now: i64, plan: &mut Vec<(i64, String)>
         return;
     }
     for w in readings(a) {
-        let left = a.ceiling(w) - w.used_percent;
+        let left = a.ceiling(w) - w.used_at(now);
         if let Some(at) = w.resets_at.as_deref().and_then(timestamp)
             && at > now
             && at - now <= 86400
@@ -329,7 +306,7 @@ fn next_actions(a: &SubscriptionAccount, now: i64, plan: &mut Vec<(i64, String)>
         {
             plan.push((
                 at,
-                format!("{} · {} · {left:.0}% left for {}", a.label, w.label, format_minutes((at - now + 59) / 60)),
+                format!("{} · {} · {left:.0}% left for {}", a.label, w.display_label(), format_minutes((at - now + 59) / 60)),
             ));
         }
     }
@@ -413,9 +390,9 @@ impl Dashboard {
                 }
                 if status(a) == "ready"
                     && fresh(a, now)
-                    && let Some(w) = readings(a).find(|w| w.rank() == 1 || w.minutes == Some(10080.0))
+                    && let Some(w) = readings(a).find(|w| w.display_label() == "Weekly" || w.minutes == Some(10080.0))
                 {
-                    weekly += w.used_percent;
+                    weekly += w.used_at(now);
                     count += 1;
                 }
             }
@@ -486,7 +463,7 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
     let reset = w.resets_at.as_deref().and_then(time_until);
     let elapsed = window_elapsed_fraction(w, now);
     let max = a.ceiling(w);
-    let used = w.used_percent;
+    let used = w.used_at(now);
     let remaining = (max - used).max(0.0);
     let fill = if a.paused() {
         p.foreground_extra_muted
@@ -494,8 +471,8 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
         usage_tone(used).map_or(p.meter(), |tone| tone.fill(p))
     };
     let cy = area.top() + ui_row(11.0);
-    let reserved = if max < 100.0 { ui_row(112.0) } else { ui_row(48.0) };
-    let label = format!("{}{}", w.label, reset.map_or_else(String::new, |s| format!(" · resets in {s}")));
+    let reserved = if max < 100.0 { ui_row(140.0) } else { ui_row(74.0) };
+    let label = format!("{}{}", w.display_label(), reset.map_or_else(String::new, |s| format!(" · resets in {s}")));
     paint_truncated_text(
         ui.painter(),
         area.left(),
@@ -508,7 +485,7 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
     if max < 100.0 {
         paint_cached_text(
             ui.painter(),
-            Pos2::new(area.right() - ui_row(48.0), cy),
+            Pos2::new(area.right() - ui_row(74.0), cy),
             Align2::RIGHT_CENTER,
             format!("Max {max:.0}%"),
             ui_font(Weight::Regular, 12.0),
@@ -519,7 +496,7 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
         ui.painter(),
         Pos2::new(area.right(), cy),
         Align2::RIGHT_CENTER,
-        format!("{used:.0}%"),
+        format!("{used:.0}% used"),
         ui_font(Weight::SemiBold, 13.0),
         p.status_text(fill, p.surface1),
     );
@@ -584,6 +561,18 @@ fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool, isolated
         "limited" => Some((Tone::Danger, "Limit reached")),
         "signed_out" => Some((Tone::Danger, "Signed out")),
         "checking" => Some((Tone::Warning, "Checking")),
+        "expired" => Some((Tone::Danger, "Expired")),
+        "auth_needed" => Some((Tone::Danger, "Auth needed")),
+        "ready" => {
+            let used = crate::ui::composer::current_usage(a);
+            match used {
+                Some(percent) if percent >= 100.0 => Some((Tone::Danger, "Exhausted")),
+                Some(percent) if usage_tone(percent).is_some() => {
+                    Some((usage_tone(percent).unwrap_or(Tone::Warning), "Low"))
+                }
+                _ => Some((Tone::Success, "Active")),
+            }
+        }
         _ => None,
     };
     if let Some((tone, text)) = state {
@@ -620,7 +609,7 @@ fn badges(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, all: bool, isolated
 
 /// The usage in words, without the state that a badge shows.
 fn usage_line(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount) {
-    if matches!(status(a), "disabled" | "signed_out") {
+    if matches!(status(a), "disabled" | "signed_out" | "expired" | "auth_needed" | "checking") {
         return;
     }
     let text = crate::ui::composer::account_detail(a);
@@ -671,7 +660,7 @@ fn card(
         );
         let dot = match status {
             "ready" => p.dot_success,
-            "limited" | "signed_out" => p.dot_danger,
+            "limited" | "signed_out" | "expired" | "auth_needed" => p.dot_danger,
             _ => p.foreground_muted,
         };
         ui.painter().circle(avatar.right_bottom() - Vec2::splat(2.0), 4.5, dot, Stroke::new(2.0, p.surface1));
@@ -751,13 +740,8 @@ fn card(
                 if let Some(project) = a.vertex.as_ref().and_then(|v| v["project"].as_str()) {
                     info.push(project);
                 }
-                if let Some(api) = &a.api {
-                    let url = api["baseUrl"].as_str().map(|url| url.trim_start_matches("https://"));
-                    info.push(url.unwrap_or(if a.family == "codex" {
-                        "OpenAI API"
-                    } else {
-                        "Anthropic API"
-                    }));
+                if let Some(url) = a.api.as_ref().and_then(|api| api["baseUrl"].as_str()) {
+                    info.push(url.trim_start_matches("https://"));
                 }
                 if info.is_empty() {
                     info.push(if a.kind == "main" {
@@ -1201,6 +1185,9 @@ mod tests {
         for (fields, state, usage) in [
             (json!({"disabled":true}), "Disabled", ""),
             (json!({"status":"signed_out"}), "Signed out", ""),
+            (json!({"status":"expired"}), "Expired", ""),
+            (json!({"status":"auth_needed"}), "Auth needed", ""),
+            (json!({}), "Exhausted", "Weekly 0% left"),
             (json!({"status":"limited","limitedUntil":"2099-01-01T00:00:00Z"}), "Limit reached", "Weekly 0% left"),
             (json!({"ceilingHit":true}), "Quota maximum", "Weekly 0% left"),
         ] {
