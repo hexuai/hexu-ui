@@ -254,7 +254,7 @@ pub(super) fn restart_menu(button: &Response, state: &mut AppState, p: &Palette)
         if row(ui, p, Icon::CircleArrowUp, label) {
             state.restart_requested = true;
         }
-        if state.updates_itself && row(ui, p, Icon::RefreshCw, "Check for updates") {
+        if (state.updates_itself || state.managed_by_hexu) && row(ui, p, Icon::RefreshCw, "Check for updates") {
             state.check_updates_requested = true;
             state.hexu_updates.check_now(&ctx);
             state.show_toast(Toast::working("Checking for updates"));

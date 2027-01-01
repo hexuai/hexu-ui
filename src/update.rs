@@ -6,7 +6,7 @@ use crate::releases::{Releases, release_tag};
 use crossbeam_channel::{Receiver, Sender};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use crate::time::{Duration, Instant};
 use std::time::SystemTime;
 
@@ -19,6 +19,8 @@ pub(crate) const PREVIOUS_ENV: &str = "HEXU_UI_PREVIOUS";
 /// How long the previous process may take to end.
 #[cfg(windows)]
 const PREVIOUS_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a program that is about to take over may be held by a virus scanner.
+pub(crate) const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the new build may take to answer `--version`.
@@ -354,6 +356,8 @@ impl Updater {
                 }
                 return;
             }
+            #[cfg(windows)]
+            crate::releases::tidy_after_hexu(&resolve_hexu_target(&path));
             watch(&path, running, &tx, &ctx);
         };
         std::thread::Builder::new().name("hexu-ui-update".into()).spawn(work).ok()?;
@@ -366,6 +370,12 @@ impl Updater {
             releases,
             last_input: Instant::now(),
         })
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn for_test(exe: PathBuf) -> Self {
+        let found = crossbeam_channel::never();
+        Self { exe, found, available: true, version: None, skipped: None, releases: None, last_input: Instant::now() }
     }
 
     fn apply_found(&mut self, found: Found) {
@@ -457,7 +467,8 @@ impl Updater {
         #[cfg(windows)]
         let err = {
             command.env(crate::known_good::GUARD_ENV, "1");
-            match command.env(PREVIOUS_ENV, std::process::id().to_string()).spawn() {
+            command.env(PREVIOUS_ENV, std::process::id().to_string());
+            match spawn(&mut command, Instant::now() + SCAN_TIMEOUT) {
                 Ok(new) => {
                     guard(new.id());
                     std::process::exit(0);
@@ -557,16 +568,7 @@ pub fn probe(exe: &Path) -> io::Result<()> {
     let mut command = probe_command(exe);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let deadline = Instant::now() + PROBE_TIMEOUT;
-    let mut child = loop {
-        match command.spawn() {
-            // A process that another thread is starting has every open file until it runs its program,
-            // so also the one that was just written.
-            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            child => break child?,
-        }
-    };
+    let mut child = spawn(&mut command, deadline)?;
     loop {
         if let Some(status) = child.try_wait()? {
             return if status.success() {
@@ -581,6 +583,21 @@ pub fn probe(exe: &Path) -> io::Result<()> {
             return Err(io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Starts a program that may have been written just now, and waits until `deadline` while it is busy.
+pub(crate) fn spawn(command: &mut Command, deadline: Instant) -> io::Result<Child> {
+    // A process that another thread is starting has every open file until it runs its program, so
+    // also the one that was just written. On Windows a virus scanner opens new programs.
+    let is_busy = |err: &io::Error| {
+        err.kind() == io::ErrorKind::ExecutableFileBusy || cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    };
+    loop {
+        match command.spawn() {
+            Err(err) if is_busy(&err) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            child => return child,
+        }
     }
 }
 
