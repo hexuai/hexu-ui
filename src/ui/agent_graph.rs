@@ -656,10 +656,13 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
         };
     });
     if mode != state.config.agent_graph_mode {
+        let has_timeline = |mode| matches!(mode, GraphMode::Classic | GraphMode::Guild);
+        if !(has_timeline(mode) && has_timeline(state.config.agent_graph_mode)) {
+            graph.view.playing = false;
+            graph.view.time = None;
+        }
         state.config.agent_graph_mode = mode;
         state.config.save();
-        graph.view.playing = false;
-        graph.view.time = None;
         state.changes.pane(crate::pane::Pane::Page);
         ui.ctx().request_repaint();
     }
