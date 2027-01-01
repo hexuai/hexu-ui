@@ -24,6 +24,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
   let aliases: Record<string, string> = {};
   let aliasRevision = "revision-1";
   let expanded = false;
+  let receivedSessionQuery = false;
   const receive = (reply: Reply, frame: string | ArrayBuffer) => {
     try {
       assert.equal(typeof frame, "string");
@@ -84,6 +85,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
     fetch(req, server) {
       const url = new URL(req.url);
       assert.equal(url.pathname, "/ws");
+      if (url.searchParams.get("ticket") === "temporary-fixture") receivedSessionQuery = true;
       const relay = url.searchParams.get("role") === "client";
       if (relay) {
         assert.equal(url.searchParams.get("serverId"), "srv_smoke");
@@ -165,11 +167,14 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       { name: "WebGPU unavailable", query: "?renderer=webgpu&demo", backend: "WebGL2", noWebGpu: true },
       { name: "WebGPU adapter fallback", query: "?renderer=webgpu&demo", backend: "WebGL2", noAdapter: true },
       { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true },
+      { name: "direct URL", query: "?url=" + encodeURIComponent(`ws://127.0.0.1:${daemon.port}/ws`), backend: "WebGL2", live: true, keepUrl: true },
+      { name: "session URL", query: "?theme=dark&url=" + encodeURIComponent(`ws://127.0.0.1:${daemon.port}/ws?ticket=temporary-fixture`), backend: "WebGL2", live: true, sessionUrl: true },
       { name: "protected relay", query: "?url=" + encodeURIComponent(relay), backend: "WebGL2", live: true, relay: true },
       { name: "Alias Wasm", query: "?renderer=webgl2", backend: "WebGL2", live: true, alias: true },
     ].filter((test) => !test.alias || aliasPlugin);
     for (const test of cases) {
       requests.clear();
+      receivedSessionQuery = false;
       aliasEnabled = Boolean(test.alias);
       const page = await browser.newPage({ viewport: { width: 1100, height: 750 }, deviceScaleFactor: 1 });
       const errors: string[] = [];
@@ -248,9 +253,14 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
           await page.keyboard.press("Enter");
           await waitFor(() => expanded, "the Wasm command sends the expanded prompt");
         }
-        if (test.relay) {
+        if (test.relay || test.sessionUrl) {
           assert.equal(new URL(page.url()).searchParams.has("url"), false);
         }
+        if (test.sessionUrl) {
+          assert.equal(new URL(page.url()).searchParams.get("theme"), "dark");
+          assert.ok(receivedSessionQuery, "the session-only query must reach the daemon");
+        }
+        if (test.keepUrl) assert.ok(new URL(page.url()).searchParams.has("url"));
         assert.deepEqual(protocolErrors, []);
         assert.deepEqual(errors, []);
         console.log(`${test.name}: ${test.backend}, canvas rendered with no browser errors`);

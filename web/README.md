@@ -31,7 +31,7 @@ Open `http://127.0.0.1:4173/` in a browser. The default WebSocket URL comes from
 Query parameters:
 
 - `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL. For a direct cross-origin connection, allow the app's HTTP origin in the daemon configuration.
-- Paste a protected relay pairing link in Connection settings, or paste its `#offer=…` fragment after the app URL. An encoded `relay://` address also works as `?url=`. The browser clears pairing material from the address bar after reading it and keeps it in memory for the tab.
+- Paste a protected relay pairing link in Connection settings, or paste its `#offer=…` fragment after the app URL. An encoded `relay://` address also works as `?url=`. After reading the address, the browser removes pairing material and query-bearing endpoint overrides from its address bar. Use Connection settings when an endpoint has credentials so the initial page URL stays clear of them.
 - `?renderer=webgpu` prefers WebGPU and falls back to WebGL2 if initialization fails.
 - `?renderer=webgl2` prefers WebGL2 and falls back to WebGPU if initialization fails.
 - `?renderer=auto` uses the default order, WebGL2 then WebGPU. The canvas reports the active backend in its `data-renderer` attribute.
