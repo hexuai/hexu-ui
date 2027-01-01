@@ -15,9 +15,9 @@ use wasmi::{
 };
 
 const MODULE_BYTES: usize = 512 * 1024;
-const MEMORY_BYTES: usize = 4 * 1024 * 1024;
-const MESSAGE_BYTES: usize = 16 * 1024;
-const FUEL: u64 = 200_000;
+const MEMORY_BYTES: usize = 16 * 1024 * 1024;
+const MESSAGE_BYTES: usize = 512 * 1024;
+const FUEL: u64 = 4_000_000;
 
 struct Guest {
     store: Store<StoreLimits>,

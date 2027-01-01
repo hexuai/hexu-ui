@@ -159,7 +159,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: maci0/paseo-alias
-          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          ref: f8c38f03685d1029c5ab5220918252d6cd92a5cc
           path: .scratch/alias
           persist-credentials: false
       - name: Run Alias through the desktop Wasm client

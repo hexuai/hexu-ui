@@ -4,7 +4,7 @@ use std::path::Path;
 
 // Full settings snapshots and multiline edits execute on the background
 // plugin thread. Keep the smaller preview budget for screen-only clients.
-const SETTINGS_FUEL: u64 = 12_000_000;
+const SETTINGS_FUEL: u64 = 60_000_000;
 
 /// Desktop only. Never pass the native client's workspace, agent list, other
 /// plugins' settings or draft to an untrusted module.
@@ -270,8 +270,23 @@ mod tests {
         root["answers"] = json!([{"call":1,"output":{"status":"saved"}}]);
         client.eval(&root.to_string()).unwrap();
         root["answers"] = json!([]);
-        root["settings"]["aliases"]["aliases"] = json!({"big":"x".repeat(4000)});
+        let prompt = "Review the source. ".repeat(27_500);
+        root["settings"]["aliases"]["aliases"] = json!({"big": &prompt});
+        root["event"] = json!({"kind":"press","id":"t:big"});
+        let frame = client.eval(&root.to_string()).unwrap();
+        let crate::plugin_aot::PluginUiNode::Vstack { children, .. } = &frame.screens[0].tree else {
+            panic!("expected alias screen");
+        };
+        assert!(children.iter().any(|node| matches!(
+            node,
+            crate::plugin_aot::PluginUiNode::Text { text, .. } if text == &prompt
+        )));
         client.eval(&root.to_string()).unwrap();
+        root["event"] = json!({"kind":"press","id":"c:big"});
+        let frame = client.eval(&root.to_string()).unwrap();
+        assert!(
+            matches!(&frame.effects[..], [PluginEffect::Copy { text, .. }] if text == &prompt)
+        );
     }
     #[test]
     #[ignore = "requires HEXU_WASM_ALIAS"]

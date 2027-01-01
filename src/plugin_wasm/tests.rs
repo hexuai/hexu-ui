@@ -37,7 +37,7 @@ fn limits_apply_before_instantiation_and_to_growth() {
     let mut guest = Guest::load(&module(
         1,
         "i32.const 0",
-        "i32.const 64 memory.grow drop i64.const 0",
+        &format!("i32.const {pages} memory.grow drop i64.const 0"),
     ))
     .unwrap();
     let error = guest.render(b"{}").err().unwrap();
@@ -58,7 +58,11 @@ fn traps_and_invalid_buffers_stay_inside_the_plugin() {
             "i64.const 0xffffffff00000008",
             "output pointer",
         ),
-        ("i32.const 0", "i64.const 16385", "response length"),
+        (
+            "i32.const 0",
+            &format!("i64.const {}", MESSAGE_BYTES + 1),
+            "response length",
+        ),
         ("i32.const 0", "i64.const 1", "Invalid screen"),
     ] {
         let error = stopped(&module(1, input, eval));
