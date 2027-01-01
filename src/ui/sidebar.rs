@@ -33,11 +33,11 @@ use crate::ui::settings;
 use crate::ui::subagents::state_color;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, context_menu,
+    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley, context_menu,
     paint_hairline,
-    has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, menu_width, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
-    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, scroll_into_view, search_field,
-    select, menu_caption,
+    has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
+    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, row_galley_top, scroll_into_view, search_field,
+    menu_caption, truncated_galley,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -63,6 +63,14 @@ pub fn bar_bottom(ui: &Ui, center: f32) -> f32 {
     center - bar_center(ui, Rect::ZERO) + BAR_HEIGHT
 }
 const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
+/// The row of the host button, the connection status and the bell, where the footer is too narrow
+/// to have them beside the other buttons.
+const FOOTER_STATUS_HEIGHT: f32 = 26.0;
+
+fn footer_height(separate_status: bool) -> f32 {
+    FOOTER_CONTROLS_HEIGHT + if separate_status { ui_row(FOOTER_STATUS_HEIGHT) } else { 0.0 }
+}
+
 /// Rows are inset from the panel edge so their hover fill has a margin.
 const ROW_INSET_X: f32 = 8.0;
 /// Primary icon column center (nav, projects, top-level workspaces).
@@ -155,7 +163,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         state.update_toast.covers.to_bits().hash(&mut h);
         state.update_ready.hash(&mut h);
         state.yolo_mode.hash(&mut h);
-        std::mem::discriminant(&state.connection).hash(&mut h);
+        connection_status(state).hash(&mut h);
         state.vibe.active.hash(&mut h);
         super::vibe::orb_listening(state).hash(&mut h);
         h.finish()
@@ -188,10 +196,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         for &section in &order[..fixed] {
             show_card(ui, state, &p, &pill, section);
         }
-        let separate_status = ui.max_rect().width() < 240.0 + ui_row(185.0);
-        let footer_height = ui_row(28.0)
-            + FOOTER_CONTROLS_HEIGHT
-            + if separate_status { ui_row(22.0) } else { 0.0 };
+        let separate_status = ui.max_rect().width() < 320.0 + ui_row(185.0);
+        let footer_height = footer_height(separate_status);
         let search_extra = if state.sidebar_filter.trim().is_empty() {
             0.0
         } else {
@@ -260,7 +266,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.request_repaint();
         }
         ui.add_space(section_gap);
-        // Pinned above the host bar. Painted before the list so that typing filters in the same frame.
+        // Pinned above the footer. Painted before the list so that typing filters in the same frame.
         let bottom = ui.max_rect().bottom() - footer_height;
         let search = Rect::from_min_max(
             Pos2::new(ui.max_rect().left(), (bottom - search_height).max(ui.cursor().top())),
@@ -348,7 +354,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
             let key = u64::from(super::vibe::orb_listening(state))
                 | (u64::from(controls) << 1)
-                | (u64::from(has_graph) << 2);
+                | (u64::from(has_graph) << 2)
+                | (u64::from(matches!(state.connection, ConnectionState::Connected(_))) << 3)
+                | (u64::from(matches!(state.connection, ConnectionState::Connecting(_))) << 4)
+                | (u64::from(state.reconnecting) << 5);
             pane::area(ui, Part { place: footer, key, ..part("footer") }, |ui| {
                 show_footer(ui, state, &p, separate_status, home_dx, controls);
             });
@@ -4437,9 +4446,9 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     let bar = ui.max_rect();
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
-    let host_y = bar.top() + 6.0 + ui_row(28.0) * 0.5;
     // The buttons end level with the page card.
     let cy = bar.bottom() - 22.0;
+    let host_y = if separate_status { bar.top() + 4.0 + ui_row(FOOTER_STATUS_HEIGHT) * 0.5 } else { cy };
     let id = ui.scope_id();
     let has_yolo = state.config.builtin_plugin_uis.use_yolo();
     let compact_row = has_yolo && bar.width() < 233.0;
@@ -4566,8 +4575,55 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             state.toggle_zen_mode(&ctx);
         }
     }
+    // The center of the leftmost button in the row of the bell.
+    let mut side_x = if separate_status { bar.right() - ROW_INSET_X - util_pad + button_step } else { x };
+    if crate::alerts::SUPPORTED {
+        side_x -= button_step;
+        let mode = state.config.alert_mode();
+        let icon = match mode {
+            AlertMode::Standard => Icon::Bell,
+            AlertMode::NeedsInput => Icon::BellDot,
+            AlertMode::Quiet => Icon::BellOff,
+        };
+        let next = mode.next();
+        let tooltip = format!("Notifications · {}. Click for {}.", mode.label(), next.label());
+        let bell = IconButton::new(icon, &tooltip)
+            .small()
+            .accent(mode == AlertMode::NeedsInput)
+            .active(mode == AlertMode::Quiet)
+            .show_at(ui, p, Pos2::new(side_x, host_y), id.with("notifications"));
+        footer::alerts_menu(&bell, state, p);
+        if bell.clicked() {
+            footer::set_alert_mode(state, next);
+        }
+    }
+    if state.config.clipboard_sync.enabled && state.features().clipboard_sync {
+        side_x -= button_step;
+        let paused = state.clipboard_sync.paused;
+        let summary = state
+            .clipboard_sync
+            .summary_text(&state.config.clipboard_sync, Some(true));
+        let (is_paused, hint) = if paused { (" is paused", "Click to resume.") } else { ("", "Click to pause.") };
+        let tooltip = format!("Clipboard sync{is_paused}. {summary}. {hint}");
+        let clip = IconButton::new(Icon::ClipboardPaste, &tooltip)
+            .small()
+            .accent(!paused)
+            .active(paused)
+            .show_at(ui, p, Pos2::new(side_x, host_y), id.with("clipboard_sync"));
+        footer::clipboard_menu(&clip, state, p);
+        if clip.clicked() {
+            state.toggle_clipboard_sync_paused();
+        }
+    }
+    if !separate_status {
+        x = side_x;
+    }
+    let host_x = bar.left() + ROW_INSET_X + 12.0;
+    footer::show_host_button(ui, state, p, Pos2::new(host_x, host_y), id.with("host"));
+    let status_left = host_x + 18.0;
+
     // Beside the connection status, plugin icons leave room for its badge.
-    let status_room = if separate_status { 0.0 } else { 100.0 };
+    let status_room = if separate_status { 0.0 } else { 130.0 };
     let first_icon = bar.left() + ROW_INSET_X + 12.0 + status_room;
     let mut plugin_event = None;
     if state.config.experimental_aot_plugins {
@@ -4588,83 +4644,21 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         state.dispatch_aot_event(&plugin_id, &event, ui.ctx());
     }
 
-    let status = if separate_status {
-        // Halfway between the host above and the buttons below.
-        let middle = (host_y + ui_row(14.0) + cy - 14.0) * 0.5;
-        let columns = bar.left() + ROW_INSET_X..=bar.right() - ROW_INSET_X;
-        Rect::from_x_y_ranges(columns, middle - ui_row(11.0)..=middle + ui_row(11.0))
-    } else {
-        Rect::from_min_max(
-            Pos2::new(bar.left() + ROW_INSET_X, cy - 12.0),
-            Pos2::new(x - 17.0, cy + 12.0),
-        )
-    };
-    show_footer_status(ui, state, p, status);
-
-    let alert_x = bar.right() - ROW_INSET_X - 14.0;
-    if crate::alerts::SUPPORTED {
-        let mode = state.config.alert_mode();
-        let icon = match mode {
-            AlertMode::Standard => Icon::Bell,
-            AlertMode::NeedsInput => Icon::BellDot,
-            AlertMode::Quiet => Icon::BellOff,
-        };
-        let next = mode.next();
-        let tooltip = format!("Notifications · {}. Click for {}.", mode.label(), next.label());
-        let bell = IconButton::new(icon, &tooltip)
-            .small()
-            .accent(mode == AlertMode::NeedsInput)
-            .active(mode == AlertMode::Quiet)
-            .show_at(ui, p, Pos2::new(alert_x, host_y), id.with("notifications"));
-        footer::alerts_menu(&bell, state, p);
-        if bell.clicked() {
-            footer::set_alert_mode(state, next);
-        }
-    }
-
-    let mut host_right = if crate::alerts::SUPPORTED {
-        alert_x - 16.0
-    } else {
-        bar.right() - ROW_INSET_X
-    };
-    if state.config.clipboard_sync.enabled && state.features().clipboard_sync {
-        let clip_x = host_right - 14.0;
-        let paused = state.clipboard_sync.paused;
-        let summary = state
-            .clipboard_sync
-            .summary_text(&state.config.clipboard_sync, Some(true));
-        let (is_paused, hint) = if paused { (" is paused", "Click to resume.") } else { ("", "Click to pause.") };
-        let tooltip = format!("Clipboard sync{is_paused}. {summary}. {hint}");
-        let clip = IconButton::new(Icon::ClipboardPaste, &tooltip)
-            .small()
-            .accent(!paused)
-            .active(paused)
-            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"));
-        footer::clipboard_menu(&clip, state, p);
-        if clip.clicked() {
-            state.toggle_clipboard_sync_paused();
-        }
-        host_right = clip_x - 16.0;
-    }
-    let host = Rect::from_min_max(
-        Pos2::new(bar.left() + ROW_INSET_X, host_y - ui_row(28.0) * 0.5),
-        Pos2::new(host_right, host_y + ui_row(28.0) * 0.5),
+    let status_right = if separate_status { side_x } else { x } - 17.0;
+    let status = Rect::from_min_max(
+        Pos2::new(status_left, host_y - 12.0),
+        Pos2::new(status_right.min(bar.right() - ROW_INSET_X), host_y + 12.0),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(host), |ui| {
-        show_host_select(ui, state, p, host.width());
-    });
+    show_footer_status(ui, state, p, status);
 }
 
 fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
-    let (color, label) = match &state.connection {
-        ConnectionState::Connected(_) => (p.dot_success, "Online"),
-        ConnectionState::Connecting(_) => (p.dot_warning, "Connecting"),
-        ConnectionState::Disconnected(_) => (p.dot_danger, "Offline"),
-    };
+    let (color, label) = (connection_color(state, p), connection_status(state));
     let cy = rect.center().y;
     let status_font = ui_font(Weight::Medium, 12.0);
     let label_pos = Pos2::new(rect.left() + 17.0, cy);
-    let galley = cached_no_wrap_galley(ui.painter(), label, status_font.clone(), p.foreground);
+    let room = rect.right() - label_pos.x - 6.0;
+    let galley = truncated_galley(ui.painter(), label, status_font, p.foreground, room);
     let badge = Rect::from_min_max(
         Pos2::new(rect.left(), cy - ui_row(18.0) * 0.5),
         Pos2::new(label_pos.x + galley.size().x + 6.0, cy + ui_row(18.0) * 0.5),
@@ -4672,14 +4666,8 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     ui.painter().rect_filled(badge, CornerRadius::same(5), color.gamma_multiply(0.14));
     ui.painter()
         .circle_filled(Pos2::new(rect.left() + 8.0, cy), 3.0, color);
-    paint_cached_text(
-        ui.painter(),
-        label_pos,
-        Align2::LEFT_CENTER,
-        label,
-        status_font,
-        p.foreground,
-    );
+    let top = row_galley_top(ui.painter(), cy, &galley);
+    ui.painter().galley(Pos2::new(label_pos.x, top), galley, p.foreground);
     if !matches!(state.connection, ConnectionState::Connected(_)) {
         return;
     }
@@ -4687,15 +4675,24 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     let mut x = badge.right() + 7.0;
     let font = ui_font(Weight::Regular, 12.0);
     if let Some(rtt) = state.rtt {
+        let latency = crate::display::format_latency(rtt);
+        let galley = cached_no_wrap_galley(ui.painter(), &latency, font.clone(), p.foreground_muted);
+        if x + galley.size().x > rect.right() {
+            return;
+        }
         let latency = paint_cached_text(
             ui.painter(),
             Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            crate::display::format_latency(rtt),
+            latency,
             font.clone(),
             p.foreground_muted,
         );
         x = latency.right() + 8.0;
+    }
+    // Less than this is an arrow and an ellipsis.
+    if rect.right() - x < 32.0 {
+        return;
     }
 
     pane::changes_every_second();
@@ -4783,25 +4780,30 @@ fn paint_traffic_preview(ui: &Ui, p: &Palette, rect: Rect, stats: &FrameStats) {
     }
 }
 
-fn footer_host_label(state: &AppState) -> &str {
-    state
-        .config
-        .hosts
-        .iter()
-        .find(|host| host.is_at(&state.daemon_url))
-        .map_or("Select host", |host| host.label.as_str())
+/// The state of the connection to the current host in a word.
+fn connection_status(state: &AppState) -> &'static str {
+    match &state.connection {
+        ConnectionState::Connected(_) => "Online",
+        ConnectionState::Connecting(_) => "Connecting",
+        ConnectionState::Disconnected(_) if state.reconnecting => "Reconnecting",
+        ConnectionState::Disconnected(_) => "Offline",
+    }
+}
+
+fn connection_color(state: &AppState, p: &Palette) -> egui::Color32 {
+    match &state.connection {
+        ConnectionState::Connected(_) => p.dot_success,
+        ConnectionState::Connecting(_) => p.dot_warning,
+        ConnectionState::Disconnected(_) if state.reconnecting => p.dot_warning,
+        ConnectionState::Disconnected(_) => p.dot_danger,
+    }
 }
 
 pub(crate) fn saved_host_status(state: &AppState, host: &SavedHost) -> (bool, &'static str) {
     let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
     let current = host.is_at(&state.daemon_url) || at_relay;
     let status = if current {
-        match &state.connection {
-            ConnectionState::Connected(_) => "Online",
-            ConnectionState::Connecting(_) => "Connecting",
-            ConnectionState::Disconnected(_) if state.reconnecting => "Reconnecting",
-            ConnectionState::Disconnected(_) => "Offline",
-        }
+        connection_status(state)
     } else {
         match state.host_presence.get(host.server_id.as_deref().unwrap_or(&host.id)) {
             Some(HostStatus::Online) => "Online",
@@ -4847,94 +4849,6 @@ fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -
         selected: current,
         ..Default::default()
     }).clicked() && !current
-}
-
-fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f32) {
-    let (label, tip) = match &state.connection {
-        ConnectionState::Connected(info) => {
-            let host = if info.hostname.is_empty() {
-                "local"
-            } else {
-                info.hostname.as_str()
-            };
-            let mut tip = format!("Connected to {host}");
-            if let Some(rtt) = state.rtt {
-                tip.push_str(&format!(", {}", crate::display::format_latency(rtt)));
-            }
-            (host.to_owned(), tip)
-        }
-        ConnectionState::Connecting(url) => (
-            footer_host_label(state).to_owned(),
-            format!("Connecting to {url}"),
-        ),
-        ConnectionState::Disconnected(reason) => (footer_host_label(state).to_owned(), reason.clone()),
-    };
-    let mut switch_to = None;
-    let mut open_settings = false;
-    let mut open_local_daemon = false;
-    let mut open_desktop_tab = false;
-    let is_local = crate::local_diff::is_local_daemon(&state.daemon_url);
-    let is_connected = matches!(state.connection, ConnectionState::Connected(_));
-    let desktop_row_label = if state.cua_is_remote_host() {
-        "Open remote desktop"
-    } else {
-        "Open desktop tab"
-    };
-    let states: Vec<String> = state.config.hosts.iter().map(|host| host_status(state, p, host).2).collect();
-    let rows = state.config.hosts.iter().zip(&states).map(|(host, detail)| (&*host.label, &**detail));
-    let style = SelectStyle {
-        icon: Some(Icon::Server),
-        tooltip: &tip,
-        width: Some(max_width),
-        opens_up: true,
-        // With the room of the dots.
-        menu_width: menu_width(ui, rows) + 22.0,
-        ..Default::default()
-    };
-    select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
-        for host in &state.config.hosts {
-            if show_host_row(ui, state, p, host) {
-                switch_to = Some(host.clone());
-            }
-        }
-        menu_separator(ui, p);
-        if is_connected {
-            let desktop_row = MenuRow {
-                icon: Some(Icon::Monitor),
-                label: desktop_row_label,
-                ..Default::default()
-            };
-            open_desktop_tab = menu_row(ui, p, desktop_row).clicked();
-        }
-        if is_local {
-            let daemon_row = MenuRow {
-                icon: Some(Icon::SquareTerminal),
-                label: "Local daemon settings",
-                ..Default::default()
-            };
-            open_local_daemon = menu_row(ui, p, daemon_row).clicked();
-        }
-        let row = MenuRow {
-            icon: Some(Icon::Plug),
-            label: "Connection settings",
-            ..Default::default()
-        };
-        open_settings = menu_row(ui, p, row).clicked();
-    });
-    if open_desktop_tab {
-        state.open_cua_tab();
-    } else if open_local_daemon {
-        settings::open_local_daemon_section();
-        state.active_view = ActiveView::Settings;
-    } else if open_settings {
-        settings::open_connection_section();
-        state.active_view = ActiveView::Settings;
-    }
-    if let Some(host) = switch_to {
-        let name = host.label.clone();
-        state.connect_to_saved_host(&host);
-        state.show_toast(Toast::working(format!("Switching to {name}")));
-    }
 }
 
 #[cfg(test)]
@@ -5230,39 +5144,6 @@ mod tests {
         assert_host_row(&state, &host, "relay · Online", state.palette.status_success);
         state.host_presence.insert("remote".into(), HostStatus::Offline);
         assert_host_row(&state, &host, "relay · Offline", state.palette.status_danger);
-    }
-
-    #[test]
-    fn the_host_menu_is_as_wide_as_its_rows() {
-        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
-        state.config.hosts.push(SavedHost {
-            id: "basement".into(),
-            label: "Build server in the basement".into(),
-            is_relay: true,
-            ..Default::default()
-        });
-        let mut cut = Vec::new();
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                egui::Popup::open_id(ui.ctx(), ui.make_persistent_id("sidebar_host_switcher"));
-                let p = state.palette;
-                // The menu opens upwards.
-                ui.add_space(600.0);
-                show_host_select(ui, &mut state, &p, 160.0);
-            });
-            out.textures_delta.clear();
-            cut = out.shapes.iter().filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text().starts_with("Build") || text.galley.text().starts_with("relay") => {
-                    Some((text.galley.text().to_owned(), text.galley.elided))
-                }
-                _ => None,
-            }).collect();
-        }
-        assert_eq!(cut, [("relay · Unknown".to_owned(), false), ("Build server in the basement".to_owned(), false)]);
     }
 
     #[test]
@@ -6606,8 +6487,8 @@ mod tests {
         let (field, list, named) = layout(&mut state, &mut time);
         let bell = footer_button(&named, "Notifications");
         assert!(list.bottom() <= field.top(), "list {list:?} above filter {field:?}");
-        assert!(field.bottom() <= bell.top(), "filter {field:?} above host row {bell:?}");
-        assert!(bell.top() - field.bottom() < 24.0, "nothing between filter {field:?} and host row {bell:?}");
+        assert!(field.bottom() <= bell.top(), "filter {field:?} above status row {bell:?}");
+        assert!(bell.top() - field.bottom() < 24.0, "nothing between filter {field:?} and status row {bell:?}");
 
         let help = footer_button(&named, "Help and diagnostics");
         let settings = footer_button(&named, "Settings");
@@ -6721,5 +6602,244 @@ mod tests {
 
         choose(&mut state, "Zen Mode", &["Zen Mode settings"], "Enter Zen Mode");
         assert!(state.config.zen_mode);
+    }
+
+    fn connect(state: &mut AppState, hostname: &str) {
+        let info = serde_json::json!({
+            "serverId": "srv_devbox",
+            "hostname": hostname,
+            "features": { "clipboardSync": true },
+        });
+        state.connection = ConnectionState::Connected(serde_json::from_value(info).expect("server info"));
+    }
+
+    fn save_hosts(state: &mut AppState) {
+        let current = SavedHost {
+            id: "devbox".into(),
+            label: "Devbox".into(),
+            ws_url: state.daemon_url.clone(),
+            server_id: Some("srv_devbox".into()),
+            ..Default::default()
+        };
+        let other = SavedHost {
+            id: "basement".into(),
+            label: "Build server in the basement".into(),
+            ws_url: "ws://basement.test:6767/ws".into(),
+            is_relay: true,
+            ..Default::default()
+        };
+        state.config.hosts = vec![current, other];
+    }
+
+    /// Clicks the host button named `name` and returns the texts on screen once its menu is open.
+    fn open_host_menu(
+        ctx: &egui::Context,
+        state: &mut AppState,
+        time: &mut f64,
+        name: &str,
+        button: egui::PointerButton,
+    ) -> Vec<(String, Rect)> {
+        footer_frame(ctx, state, time, Vec::new());
+        let (named, _) = footer_frame(ctx, state, time, Vec::new());
+        for event in pointer_click(footer_button(&named, name).center(), button) {
+            footer_frame(ctx, state, time, vec![event]);
+        }
+        *time += 1.0;
+        footer_frame(ctx, state, time, Vec::new()).1
+    }
+
+    fn click_menu_row(ctx: &egui::Context, state: &mut AppState, time: &mut f64, texts: &[(String, Rect)], row: &str) {
+        let at = texts.iter().rev().find_map(|(text, rect)| (text == row).then_some(rect.center()));
+        let at = at.unwrap_or_else(|| panic!("no row {row:?} in {texts:?}"));
+        for event in pointer_click(at, egui::PointerButton::Primary) {
+            footer_frame(ctx, state, time, vec![event]);
+        }
+        footer_frame(ctx, state, time, Vec::new());
+        assert!(!egui::Popup::is_any_open(ctx), "the menu stayed open after {row:?}");
+    }
+
+    #[test]
+    fn clicking_the_host_button_lists_the_status_and_the_hosts() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        save_hosts(&mut state);
+        connect(&mut state, "devbox.lan");
+        let endpoint = crate::cua::redact_url_for_display(&state.daemon_url);
+        let mut time = 0.0;
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+            let texts = open_host_menu(&ctx, &mut state, &mut time, "devbox.lan · Online", button);
+            for expected in [
+                "devbox.lan",
+                endpoint.as_str(),
+                "Server ID: srv_devbox",
+                "Devbox",
+                "Online · devbox.lan",
+                "Build server in the basement",
+                "relay · Unknown",
+                "Connection settings",
+            ] {
+                assert!(texts.iter().any(|(text, _)| text == expected), "{button:?} misses {expected:?}: {texts:?}");
+            }
+            assert!(!texts.iter().any(|(text, _)| text == "Reconnect"), "nothing to reconnect");
+            click_menu_row(&ctx, &mut state, &mut time, &texts, "Copy host ID");
+        }
+
+        let name = "devbox.lan · Online";
+        let texts = open_host_menu(&ctx, &mut state, &mut time, name, egui::PointerButton::Primary);
+        click_menu_row(&ctx, &mut state, &mut time, &texts, "Connection settings");
+        assert_eq!(state.active_view, ActiveView::Settings);
+        state.active_view = ActiveView::Conversation;
+
+        let texts = open_host_menu(&ctx, &mut state, &mut time, name, egui::PointerButton::Primary);
+        click_menu_row(&ctx, &mut state, &mut time, &texts, "Build server in the basement");
+        assert_eq!(state.daemon_url, "ws://basement.test:6767/ws");
+    }
+
+    #[test]
+    fn an_offline_host_menu_shows_the_reason_and_reconnects() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        save_hosts(&mut state);
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        let mut time = 0.0;
+        let texts = open_host_menu(&ctx, &mut state, &mut time, "Devbox · Offline", egui::PointerButton::Primary);
+        for expected in ["Connection refused", "Server ID: srv_devbox", "Copy host ID"] {
+            assert!(texts.iter().any(|(text, _)| text == expected), "misses {expected:?}: {texts:?}");
+        }
+        click_menu_row(&ctx, &mut state, &mut time, &texts, "Reconnect");
+        assert!(matches!(state.connection, ConnectionState::Connecting(_)));
+    }
+
+    #[test]
+    fn the_host_menu_hides_the_key_of_a_relay() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        state.daemon_url = "relay://relay.test:443/srv_a?ssl=true&key=topsecret".into();
+        state.config.hosts = vec![SavedHost {
+            label: "Remote".into(),
+            ws_url: "ws://remote.test:6767/ws".into(),
+            relay_url: Some(state.daemon_url.clone()),
+            ..Default::default()
+        }];
+        state.connection = ConnectionState::Disconnected("Timed out".into());
+        let mut time = 0.0;
+        let texts = open_host_menu(&ctx, &mut state, &mut time, "Remote · Offline", egui::PointerButton::Primary);
+        assert!(texts.iter().any(|(text, _)| text == "relay://relay.test:443/srv_a"), "{texts:?}");
+        assert!(!texts.iter().any(|(text, _)| text.contains("topsecret")), "{texts:?}");
+    }
+
+    #[test]
+    fn the_host_menu_is_as_wide_as_its_rows() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        save_hosts(&mut state);
+        let mut cut = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = state.palette;
+                let id = egui::Id::unique("host_button");
+                egui::Popup::open_id(ui.ctx(), footer::host_popup_id(id));
+                footer::show_host_button(ui, &mut state, &p, Pos2::new(20.0, 700.0), id);
+            });
+            out.textures_delta.clear();
+            cut = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("Build") || text.galley.text().starts_with("relay") => {
+                    Some((text.galley.text().to_owned(), text.galley.elided))
+                }
+                _ => None,
+            }).collect();
+        }
+        assert_eq!(cut, [("relay · Unknown".to_owned(), false), ("Build server in the basement".to_owned(), false)]);
+    }
+
+    #[test]
+    fn the_dot_of_the_host_button_follows_the_connection_in_every_theme() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let url = state.daemon_url.clone();
+        for theme in crate::theme::ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            state.palette = p;
+            let offline = || ConnectionState::Disconnected("Connection refused".into());
+            for (connection, reconnecting, color) in [
+                (ConnectionState::Connected(Default::default()), false, p.dot_success),
+                (ConnectionState::Connecting(url.clone()), false, p.dot_warning),
+                (offline(), true, p.dot_warning),
+                (offline(), false, p.dot_danger),
+            ] {
+                state.connection = connection;
+                state.reconnecting = reconnecting;
+                let center = Pos2::new(40.0, 40.0);
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    footer::show_host_button(ui, &mut state, &p, center, egui::Id::unique("host_button"));
+                });
+                out.textures_delta.clear();
+                let button = Rect::from_center_size(center, Vec2::splat(24.0));
+                let dot = out.shapes.iter().rev().find_map(|shape| match &shape.shape {
+                    egui::Shape::Circle(circle) if button.contains_rect(circle.visual_bounding_rect()) => Some(circle.fill),
+                    _ => None,
+                });
+                assert_eq!(dot, Some(color), "{theme:?}, {}", connection_status(&state));
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_is_tight_and_its_buttons_stay_apart_at_every_width() {
+        use crate::theme::ThemeKind;
+        assert_eq!(footer_height(false), 48.0);
+        assert_eq!(footer_height(true), 48.0 + ui_row(26.0));
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        connect(&mut state, "devbox.lan");
+        state.config.clipboard_sync.enabled = true;
+        let mut time = 0.0;
+        let themes = [
+            ThemeKind::PaseoDark,
+            ThemeKind::Windows2000,
+            ThemeKind::MacOs9,
+            ThemeKind::NextStep,
+            ThemeKind::WinXp,
+        ];
+        for (theme, width) in themes.into_iter().flat_map(|theme| [220.0, 232.0, 280.0, 440.0, 580.0].map(|width| (theme, width))) {
+            state.palette = Palette::for_theme(theme);
+            ctx.data_mut(|data| data.clear());
+            state.left_sidebar_width = width;
+            footer_frame(&ctx, &mut state, &mut time, Vec::new());
+            let (named, texts) = footer_frame(&ctx, &mut state, &mut time, Vec::new());
+            assert!((state.left_sidebar_width - width).abs() <= 2.0, "{width} became {}", state.left_sidebar_width);
+            let buttons = [
+                "devbox.lan · Online", "Notifications", "Clipboard sync", "Zen Mode", "Vibe Mode", "YOLO mode",
+                "Restart", "Refresh", "Theme", "Settings", "Help and diagnostics",
+            ]
+            .map(|name| (name, footer_button(&named, name)));
+            for (index, (name, rect)) in buttons.iter().enumerate() {
+                assert!(rect.left() >= 0.0 && rect.right() <= width, "{name} leaves the sidebar: {rect:?}");
+                for (other, beside) in &buttons[index + 1..] {
+                    assert!(!rect.shrink(0.5).intersects(beside.shrink(0.5)), "{theme:?} {width}: {name} {rect:?} on {other} {beside:?}");
+                }
+            }
+            let host = buttons[0].1;
+            let help = buttons[10].1;
+            let online = texts.iter().find_map(|(text, rect)| {
+                (text == "Online" && rect.top() > 700.0 && rect.left() < width).then_some(*rect)
+            });
+            let online = online.expect("connection status");
+            for (name, rect) in &buttons {
+                assert!(!online.intersects(*rect), "{theme:?} {width}: the status is on {name}");
+            }
+            let one_row = width > 320.0 + ui_row(185.0);
+            assert_eq!((host.center().y - help.center().y).abs() < 1.0, one_row, "{width}");
+            let field = ctx.read_response(filter_field(&ctx).expect("filter field")).expect("drawn").rect;
+            let below = help.center().y + 22.0 - field.bottom();
+            assert!(below <= footer_height(!one_row) + 14.0, "{theme:?} {width}: {below} below the filter");
+            assert!(field.bottom() <= host.top(), "{theme:?} {width}: filter {field:?} on {host:?}");
+        }
     }
 }

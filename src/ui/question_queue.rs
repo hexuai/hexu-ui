@@ -269,7 +269,7 @@ mod tests {
             crate::theme_list::ThemeRef::Builtin(crate::theme::ThemeKind::default()).palette();
         let mut run = |events| {
             let mut request = None;
-            let frame = ctx.run_ui(
+            let mut frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
                     events,
@@ -277,6 +277,7 @@ mod tests {
                 },
                 |ui| request = queue.render(ui, &palette, 1.0),
             );
+            frame.textures_delta.clear();
             (frame.shapes, request)
         };
         run(vec![]);

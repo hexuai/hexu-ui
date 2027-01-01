@@ -167,6 +167,14 @@ pub(crate) fn program() -> PathBuf {
     in_folder(&home.join(".local")).unwrap_or_else(|| name.into())
 }
 
+/// The `opt/hexu` folder that `hexu` installs its releases into.
+pub(crate) fn releases_folder() -> PathBuf {
+    std::env::var_os("HEXU_PREFIX")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| std::env::home_dir().unwrap_or_default().join(".local"), PathBuf::from)
+        .join("opt/hexu")
+}
+
 #[cfg(not(test))]
 pub(crate) fn bundled_skills(home: &Path) -> PathBuf {
     let prefix = std::env::var_os("HEXU_PREFIX").map(PathBuf::from)

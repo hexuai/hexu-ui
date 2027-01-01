@@ -1,15 +1,21 @@
-//! The right-click menus of the buttons in the sidebar footer.
+//! The host button of the sidebar footer, and the right-click menus of its buttons.
 
-use super::{ToolMenuAction, apply_tool_menu_action, configure_sidebar_row};
-use crate::config::AlertMode;
+use super::{
+    ToolMenuAction, apply_tool_menu_action, configure_sidebar_row, connection_color, connection_status, host_status,
+    saved_host_status, show_host_row,
+};
+use crate::config::{AlertMode, SavedHost};
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
 use crate::state::{ActiveView, AppState, ConnectionState};
-use crate::theme::Palette;
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
-use crate::ui::widgets::{MenuRow, context_menu, menu_row, menu_separator};
+use crate::ui::widgets::{
+    IconButton, MenuRow, context_menu, menu_row, menu_scroll, menu_separator, menu_width, wrapped_galley,
+};
 use crate::ui::{help, settings};
-use egui::{Response, Ui};
+use egui::{Pos2, Response, RichText, Sense, Ui, Vec2};
+use fastframe_fonts::Weight;
 
 fn row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str) -> bool {
     menu_row(ui, p, MenuRow { icon: Some(icon), label, ..Default::default() }).clicked()
@@ -39,6 +45,154 @@ fn open_target(ctx: &egui::Context, state: &mut AppState, target: &str) {
 fn open_connections(ctx: &egui::Context, state: &mut AppState) {
     settings::open_connection_section();
     show_settings(ctx, state);
+}
+
+fn current_host(state: &AppState) -> Option<&SavedHost> {
+    state.config.hosts.iter().find(|host| saved_host_status(state, host).0)
+}
+
+fn host_name(state: &AppState) -> &str {
+    let saved = current_host(state).map(|host| host.label.as_str());
+    match &state.connection {
+        ConnectionState::Connected(info) if !info.hostname.is_empty() => &info.hostname,
+        ConnectionState::Connected(_) => saved.unwrap_or("local"),
+        _ => saved.unwrap_or("Select host"),
+    }
+}
+
+fn host_id(state: &AppState) -> Option<&str> {
+    match &state.connection {
+        ConnectionState::Connected(info) if !info.server_id.is_empty() => Some(&info.server_id),
+        _ => current_host(state)?.server_id.as_deref().filter(|id| !id.is_empty()),
+    }
+}
+
+/// The default popup ID belongs to the context menu of the button.
+pub(super) fn host_popup_id(button: egui::Id) -> egui::Id {
+    button.with("hosts")
+}
+
+/// The button of the current host, with a dot for its connection. Both mouse buttons open the
+/// same menu.
+pub(super) fn show_host_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2, id: egui::Id) {
+    let popup = host_popup_id(id);
+    let tip = format!("{} · {}", host_name(state), connection_status(state));
+    let button = IconButton::new(Icon::Server, &tip)
+        .small()
+        .active(egui::Popup::is_id_open(ui.ctx(), popup))
+        .show_at(ui, p, center, id);
+    let dot = button.rect.right_bottom() - Vec2::splat(6.0);
+    // A rim parts the dot from the icon. Glass has no colour of its own to paint it in.
+    if p.glass.is_none() {
+        ui.painter().circle_filled(dot, 5.0, p.surface_sidebar);
+    }
+    ui.painter().circle_filled(dot, 3.5, connection_color(state, p));
+
+    egui::Popup::menu(&button)
+        .id(popup)
+        .align(egui::RectAlign::TOP_START)
+        .gap(if p.win2k { 0.0 } else { 4.0 })
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            host_menu(ui, state, p, button.rect.top());
+        });
+    context_menu(&button, |ui| host_menu(ui, state, p, button.rect.top()));
+}
+
+/// The rows of the host menu, which opens above `bottom`.
+fn host_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, bottom: f32) {
+    let ctx = ui.ctx().clone();
+    let screen = ctx.viewport_rect();
+    let details: Vec<String> = state.config.hosts.iter().map(|host| host_status(state, p, host).2).collect();
+    let rows = state.config.hosts.iter().zip(&details).map(|(host, detail)| (&*host.label, &**detail));
+    // With the room of the dots.
+    let width = (menu_width(ui, rows) + 22.0).min(screen.width() - 16.0);
+    ui.set_width(width - egui::Frame::menu(ui.style()).total_margin().sum().x);
+
+    show_host_summary(ui, state, p);
+    menu_separator(ui, p);
+    let mut switch_to = None;
+    if !state.config.hosts.is_empty() {
+        // The other rows take up to this much.
+        let room = (bottom - screen.top() - ui_row(300.0)).max(ui_row(84.0));
+        menu_scroll(ui, p, room, |ui| {
+            for host in &state.config.hosts {
+                if show_host_row(ui, state, p, host) {
+                    switch_to = Some(host.clone());
+                }
+            }
+        });
+        menu_separator(ui, p);
+    }
+    let is_connected = matches!(state.connection, ConnectionState::Connected(_));
+    if !is_connected && row(ui, p, Icon::RefreshCw, "Reconnect") {
+        state.refresh();
+        state.changes.everything();
+    }
+    let id = host_id(state).map(str::to_owned);
+    if let Some(id) = id
+        && row(ui, p, Icon::Copy, "Copy host ID")
+    {
+        crate::clipboard::write_clipboard_text(&ctx, &id);
+        state.show_toast(Toast::done("Copied host ID"));
+    }
+    let desktop = if state.cua_is_remote_host() { "Open remote desktop" } else { "Open desktop tab" };
+    if is_connected && row(ui, p, Icon::Monitor, desktop) {
+        state.open_cua_tab();
+    }
+    if crate::local_diff::is_local_daemon(&state.daemon_url)
+        && row(ui, p, Icon::SquareTerminal, "Local daemon settings")
+    {
+        settings::open_local_daemon_section();
+        show_settings(&ctx, state);
+    }
+    if row(ui, p, Icon::Plug, "Connection settings") {
+        open_connections(&ctx, state);
+    }
+    if let Some(host) = switch_to {
+        state.connect_to_saved_host(&host);
+        state.show_toast(Toast::working(format!("Switching to {}", host.label)));
+    }
+}
+
+fn show_host_summary(ui: &mut Ui, state: &AppState, p: &Palette) {
+    let p = &p.on_own_surface();
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+        let width = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (mark, _) = ui.allocate_exact_size(Vec2::new(22.0, ui_row(20.0)), Sense::hover());
+            let dot = Pos2::new(mark.left() + 7.0, mark.center().y);
+            ui.painter().circle_filled(dot, 4.0, connection_color(state, p));
+            let name = RichText::new(host_name(state)).font(ui_font(Weight::SemiBold, 13.0));
+            ui.add(egui::Label::new(name.color(p.foreground)).truncate());
+        });
+        let mut line = |text: &str| {
+            let font = ui_font(Weight::Regular, 12.0);
+            ui.add(egui::Label::new(RichText::new(text).font(font).color(p.foreground_muted)).truncate());
+            ui.add_space(2.0);
+        };
+        let status = connection_status(state);
+        match state.rtt.filter(|_| matches!(state.connection, ConnectionState::Connected(_))) {
+            Some(rtt) => line(&format!("{status} · {}", crate::display::format_latency(rtt))),
+            None => line(status),
+        }
+        // The address of a relay carries its key.
+        let endpoint = crate::cua::redact_url_for_display(&state.daemon_url);
+        if !endpoint.is_empty() {
+            line(&endpoint);
+        }
+        if let Some(id) = host_id(state) {
+            line(&format!("Server ID: {id}"));
+        }
+        if let ConnectionState::Disconnected(reason) = &state.connection
+            && !reason.is_empty()
+        {
+            let font = ui_font(Weight::Regular, 12.0);
+            ui.label(wrapped_galley(ui, reason, font, p.foreground_muted, width));
+        }
+    });
 }
 
 pub(super) fn zen_menu(button: &Response, state: &mut AppState, p: &Palette) {
