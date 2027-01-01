@@ -14,6 +14,7 @@ pub(crate) mod transcript_search;
 pub mod completions;
 pub mod daemon_settings;
 pub mod composer;
+pub(crate) mod steer_queue;
 pub mod composer_light;
 pub mod cua;
 pub mod curtain;
