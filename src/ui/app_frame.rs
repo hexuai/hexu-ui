@@ -159,6 +159,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.sync_manager(&ctx);
     visual_ask::sync(state);
+    crate::ui::composer::freeze::sync(state);
     state.sync_resource_qos(&ctx);
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);

@@ -331,9 +331,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut broadcast_action,
                     );
 
+                    let freeze_width = super::freeze::show(
+                        ui, state, &agent_id, composer_id, Pos2::new(bar.right() - 2.0 * DISC - bc_width - 14.0, cy),
+                    );
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
-                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
+                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - freeze_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
                     );
                     let mut toolbar = ui.new_child(
                         egui::UiBuilder::new()
