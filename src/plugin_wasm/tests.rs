@@ -81,6 +81,23 @@ fn no_wasi_environment_files_or_network() {
 }
 
 #[test]
+fn manifest_selects_only_a_local_v1_module() {
+    let root = std::env::temp_dir().join(format!("hexu-wasm-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("ui.wasm"), b"module").unwrap();
+    let entry = |abi, name| {
+        let manifest = json!({"wasm": {"abi":abi,"ui":name,"server":"other.wasm"}});
+        std::fs::write(root.join("paseo-plugin.json"), manifest.to_string()).unwrap();
+        read_module(&root)
+    };
+    assert_eq!(entry(1, "ui.wasm").unwrap(), b"module");
+    assert!(entry(2, "ui.wasm").is_err());
+    assert!(entry(1, "./ui.wasm").is_err());
+    assert!(entry(1, "../ui.wasm").is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rejects_effects_and_bounds_host_layout() {
     let mut tree = json!({"kind":"input","inputId":"note"});
     let reply = |tree: &Value| json!({"gen":7,"screens":[{"id":"a","title":"A","tree":tree}]});
@@ -154,20 +171,32 @@ fn click(ctx: &egui::Context, screen: &mut WasmScreen, pos: Pos2) {
 fn an_event_trap_stops_only_its_instance() {
     let reply = r#"{"gen":0,"screens":[{"id":"a","title":"A","tree":{"kind":"button","label":"Go","actionId":"go"}}]}"#;
     for (fault, message) in [("unreachable", "unreachable"), ("(loop br 0)", "fuel")] {
-        let bytes = wat::parse_str(format!(r#"(module
+        let bytes = wat::parse_str(format!(
+            r#"(module
             (memory (export "memory") 1)
             (data (i32.const 0) {reply:?})
             (func (export "hexu_input_v1") (result i32) i32.const 1024)
             (func (export "hexu_eval_v1") (param i32) (result i64)
                 local.get 0 i32.const 2 i32.gt_u if {fault} end
-                i64.const {}))"#, reply.len())).unwrap();
+                i64.const {}))"#,
+            reply.len()
+        ))
+        .unwrap();
         let ctx = egui::Context::default();
         let mut screen = WasmScreen::new(&bytes);
         let button = locate(&paint(&ctx, &mut screen, vec![]), "Go");
         click(&ctx, &mut screen, button);
-        let error = screen.0.as_ref().err().expect("expected event failure").clone();
+        let error = screen
+            .0
+            .as_ref()
+            .err()
+            .expect("expected event failure")
+            .clone();
         assert!(error.contains(message), "{error}");
-        locate(&paint(&ctx, &mut screen, vec![]), &format!("Plugin stopped: {error}"));
+        locate(
+            &paint(&ctx, &mut screen, vec![]),
+            &format!("Plugin stopped: {error}"),
+        );
         assert!(WasmScreen::new(&bytes).0.is_ok());
     }
 }
