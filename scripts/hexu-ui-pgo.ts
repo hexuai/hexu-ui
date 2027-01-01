@@ -36,8 +36,7 @@ const [raw, home, profile, startRaw] = ["raw", "home", "hexu-ui.profdata", "star
   join(work, name),
 );
 const startFunctions = join(work, "start.txt");
-rmSync(work, { recursive: true, force: true });
-for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
+mkdirSync(work, { recursive: true });
 
 // With `--target`, the flags stay away from build scripts and macros.
 const build = (flags: string[], env: Record<string, string> = {}) =>
@@ -59,6 +58,8 @@ const trainingCache = linux ? process.env.HEXU_UI_PGO_PROFILE_CACHE : undefined;
 if (trainingCache && restoreTrainingProfile(trainingCache, work)) {
   console.log("Restored Linux PGO training profile and startup function list");
 } else {
+  rmSync(work, { recursive: true, force: true });
+  for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
   const started = performance.now();
   await build([`-Cprofile-generate=${raw}`], { [linkerVariable]: "cc", HEXU_UI_PGO_BENCH: "1" });
   await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-session.ts")} ${built}`.quiet();
@@ -95,7 +96,8 @@ await build(
 if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
   throw new Error("hexu-ui-link.ts did not link hexu-ui");
 }
-if (process.platform === "linux") {
+// A fresh Cargo target may already be stripped and carry the packed crash symbols.
+if (linux && !/\s\.hexu_ui_sym\s/.test(await $`objdump -h ${built}`.quiet().text())) {
   await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-pack-symbols.ts")} ${built}`;
 }
 

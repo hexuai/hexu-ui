@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const inputs = ["hexu-ui.profdata", "start.txt"];
@@ -16,7 +16,13 @@ function checksums(dir: string): string {
 export function restoreTrainingProfile(cache: string, work: string): boolean {
   try {
     const expected = readFileSync(join(cache, manifest), "utf8");
-    for (const name of inputs) copyFileSync(join(cache, name), join(work, name));
+    if (checksums(cache) !== expected) return false;
+    for (const name of inputs) {
+      const dest = join(work, name);
+      // rustc lists the profile in every target crate's dep-info. Rewriting it invalidates all of them.
+      if (existsSync(dest) && readFileSync(dest).equals(readFileSync(join(cache, name)))) continue;
+      copyFileSync(join(cache, name), dest);
+    }
     return checksums(work) === expected;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
