@@ -2200,6 +2200,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hexu-plugin-api"
+version = "0.1.0"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=1587c3d64184853da6459ce5254a8a63e1163280#1587c3d64184853da6459ce5254a8a63e1163280"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hexu-ui"
 version = "1.1.17"
 dependencies = [
@@ -2223,6 +2232,9 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.4.4",
+ "hexu-plugin-api",
+ "hexu-update-api",
+ "hexu-update-policy-plugin",
  "image",
  "jiff",
  "js-sys",
@@ -2268,6 +2280,23 @@ dependencies = [
  "winit",
  "x11rb",
  "zbus",
+]
+
+[[package]]
+name = "hexu-update-api"
+version = "0.1.0"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=1587c3d64184853da6459ce5254a8a63e1163280#1587c3d64184853da6459ce5254a8a63e1163280"
+dependencies = [
+ "hexu-plugin-api",
+]
+
+[[package]]
+name = "hexu-update-policy-plugin"
+version = "0.1.0"
+source = "git+https://github.com/hexuai/hexu-core.git?rev=1587c3d64184853da6459ce5254a8a63e1163280#1587c3d64184853da6459ce5254a8a63e1163280"
+dependencies = [
+ "hexu-plugin-api",
+ "hexu-update-api",
 ]
 
 [[package]]

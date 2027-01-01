@@ -1,0 +1,7 @@
+{
+  "pins": ["desktop"],
+  "instances": [
+    { "id": "policy", "plugin": "update-policy", "provides": { "updates.background": 1 } },
+    { "id": "desktop", "plugin": "desktop", "needs": { "updates.background": { "version": 1 } } }
+  ]
+}

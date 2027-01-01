@@ -63,6 +63,9 @@ ruzstd = "0.9.1"
 url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+hexu-plugin-api = { git = "https://github.com/hexuai/hexu-core.git", rev = "1587c3d64184853da6459ce5254a8a63e1163280" }
+hexu-update-api = { git = "https://github.com/hexuai/hexu-core.git", rev = "1587c3d64184853da6459ce5254a8a63e1163280" }
+hexu-update-policy-plugin = { git = "https://github.com/hexuai/hexu-core.git", rev = "1587c3d64184853da6459ce5254a8a63e1163280" }
 egui_extras = { version = "0.38.1", features = ["svg", "image", "file", "http"] }
 resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process"] }

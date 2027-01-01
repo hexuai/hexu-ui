@@ -39,6 +39,12 @@ Future backends can use the same UI and gateway endpoint by implementing the ser
 
 [`skills/`](../skills/) contains the self-contained UI skills. Desktop packages publish under `hexu-ui-v*` on the [UI release track](https://github.com/hexuai/hexu-ui/releases), independently of the CLI and the server's `hexu-server-v1.0.0` release.
 
+The [desktop profile](../src/update-plugins.json) requires `updates.background` v1.
+The [host](../src/update_policy.rs) binds the trusted policy once and checks the
+current benchmark and script flags before background updates and rollback work.
+If the policy is unavailable, that work stays off. User preferences, manual
+updates, installation and restart remain in the UI.
+
 ## Updates on Windows
 
 | Installed by | Location | Updated by |

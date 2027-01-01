@@ -141,6 +141,8 @@ mod turbopaseo;
 mod ui;
 mod units;
 mod update;
+#[cfg(not(target_arch = "wasm32"))]
+mod update_policy;
 #[cfg(target_os = "linux")]
 mod vulkan_drivers;
 #[cfg(test)]
@@ -174,6 +176,7 @@ use crate::state::AppState;
 use crate::theme::ThemeKind;
 use crate::toast::Toast;
 use crate::update::Updater;
+use crate::update_policy::background_updates_enabled;
 use std::path::PathBuf;
 use std::sync::Arc;
 use crate::time::Instant;
@@ -1542,12 +1545,6 @@ fn run_headless_bench(bench_theme: ThemeKind) {
 /// Whether this process is steered by `HEXU_UI_SCRIPT` (benchmarks and PGO sessions).
 fn is_scripted_env() -> bool {
     cfg!(feature = "bench") && std::env::var_os("HEXU_UI_SCRIPT").is_some()
-}
-
-/// Self-updates and rollback guards stay off during startup benchmarks and scripted sessions so
-/// they never contact GitHub, overwrite the profiled binary on disk, or exec out of the script.
-const fn background_updates_enabled(bench_startup: bool, scripted: bool) -> bool {
-    !bench_startup && !scripted
 }
 
 /// Starts on what the GPU needs apart from the window, which takes about as long as the window.
