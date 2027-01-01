@@ -567,3 +567,25 @@ fn mid_token_agent_message_does_not_split_streamed_assistant_table() {
     tl.push_live(after_tool);
     assert_eq!(tl.rows.len(), 5);
 }
+
+#[test]
+fn cached_tail_keeps_saved_position_while_history_is_fetching() {
+    let mut timeline = AgentTimeline::new("agent");
+    timeline.fetching = true;
+    timeline.fetching_since = Some(Instant::now());
+    timeline.restoring = Some(super::Restoring::for_test(super::Reading {
+        row: 1,
+        top: 20.0,
+        rows: 5_000,
+    }));
+
+    let context = egui::Context::default();
+    let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        assert!(timeline.restore_reading(ui, None, 0.0, 50.0, false));
+        assert!(timeline.restoring.is_some());
+
+        timeline.fetching = false;
+        assert!(timeline.restore_reading(ui, None, 0.0, 50.0, false));
+        assert!(timeline.restoring.is_none());
+    });
+}

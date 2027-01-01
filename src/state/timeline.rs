@@ -1041,6 +1041,10 @@ impl AgentTimeline {
         wheeled: bool,
     ) -> bool {
         const FOLLOW: Duration = Duration::from_millis(1500);
+        // The cached tail can arrive before the page that contains the saved row.
+        if top.is_none() && !self.current && self.is_actively_fetching() && !wheeled {
+            return self.restoring.is_some();
+        }
         let Some(restoring) = &mut self.restoring else {
             return false;
         };

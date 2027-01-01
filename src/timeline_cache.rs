@@ -71,8 +71,8 @@ const MAX_CACHED_TOOL_FIELD_BYTES: usize = 16 * 1024;
 const TRUNCATED_SUFFIX: &str = "\n… (truncated in cache)";
 /// Minimum tail rows loaded per agent when reading from the local cache.
 const MIN_CACHE_TAIL_ROWS: u32 = 100;
-/// Cap background warmup reads so switching agents never competes with huge history pre-warms.
-const MAX_WARMUP_TAIL_ROWS: u32 = 200;
+/// Bound preview work on the cache worker while the daemon loads the saved reading position.
+pub(crate) const MAX_CACHE_PREVIEW_ROWS: u32 = 200;
 /// SQLite page cache budget for the read-only local `paseo.db` connection (64 MiB).
 const DAEMON_DB_CACHE_KIB: i64 = 65_536;
 /// Memory-mapped I/O window for read-only SQLite connections.
@@ -361,7 +361,7 @@ impl TimelineCacheWorker {
             guard.warmup.push_back(LoadRequest {
                 server_key: server_key.to_owned(),
                 agent_id,
-                limit: limit.clamp(MIN_CACHE_TAIL_ROWS, MAX_WARMUP_TAIL_ROWS),
+                limit: limit.clamp(MIN_CACHE_TAIL_ROWS, MAX_CACHE_PREVIEW_ROWS),
             });
             added = true;
         }
@@ -1775,6 +1775,15 @@ impl From<rusqlite::Error> for DaemonDbError {
 /// Applies read-only SQLite performance PRAGMAs (`temp_store`, `cache_size`, `mmap_size`, and
 /// optionally `query_only`). Pass `query_only = false` when the caller creates temporary views.
 pub(crate) fn configure_read_only_db(conn: &Connection, cache_kib: i64, query_only: bool) {
+    configure_read_only_db_with_mmap(conn, cache_kib, query_only, READ_ONLY_MMAP_SIZE);
+}
+
+fn configure_read_only_db_with_mmap(
+    conn: &Connection,
+    cache_kib: i64,
+    query_only: bool,
+    mmap_size: i64,
+) {
     if query_only {
         let _ = conn.execute_batch(&format!(
             "PRAGMA query_only = ON;
@@ -1787,14 +1796,20 @@ pub(crate) fn configure_read_only_db(conn: &Connection, cache_kib: i64, query_on
              PRAGMA cache_size = -{cache_kib};"
         ));
     }
-    let _ = conn.pragma_update(None, "mmap_size", READ_ONLY_MMAP_SIZE);
+    let _ = conn.pragma_update(None, "mmap_size", mmap_size);
 }
 
 pub(super) fn open_daemon_db(path: &Path) -> Result<Connection, DaemonDbError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
-    configure_read_only_db(&conn, DAEMON_DB_CACHE_KIB, true);
+    // Buffered reads were faster on a cold Linux timeline with scattered rows and an active WAL.
+    let mmap_size = if cfg!(target_os = "linux") {
+        0
+    } else {
+        READ_ONLY_MMAP_SIZE
+    };
+    configure_read_only_db_with_mmap(&conn, DAEMON_DB_CACHE_KIB, true, mmap_size);
     let needed: i64 = conn.query_row(
         "SELECT min_reader_version FROM schema_versions WHERE module = 'timeline'",
         [],
@@ -1834,17 +1849,12 @@ pub(super) fn scope_has_active_count(conn: &Connection) -> bool {
     rows.flatten().any(|col| col == "active_count")
 }
 
-/// Fetches the newest active timeline rows in ascending `rowid` order after resolving `rowid`s
-/// from the covering `timeline_rows_active` partial index.
+/// Walks the active sequence index backwards and reads only the requested payloads.
 pub(super) const DAEMON_TIMELINE_ROWS_SQL: &str =
     "SELECT seq_start, item_type, row FROM timeline_rows
-     WHERE rowid IN (
-         SELECT rowid FROM timeline_rows
-         WHERE scope_id = ?1 AND retired_by IS NULL
-         ORDER BY seq_start DESC
-         LIMIT ?2
-     )
-     ORDER BY rowid ASC";
+     WHERE scope_id = ?1 AND retired_by IS NULL
+     ORDER BY seq_start DESC
+     LIMIT ?2";
 
 pub(super) const DAEMON_TIMELINE_TEXT_SQL: &str =
     "SELECT seq_start, text_json FROM timeline_text
@@ -1969,9 +1979,7 @@ fn read_daemon_timeline_with_scratch(
             has_older: false,
         }));
     }
-    if !scratch.raw_rows.windows(2).all(|w| w[0].0 <= w[1].0) {
-        scratch.raw_rows.sort_by_key(|r| r.0);
-    }
+    scratch.raw_rows.reverse();
     let has_older = match active_count {
         Some(count) => count > max_rows as i64,
         None => scratch.raw_rows.len() > max_rows,
@@ -3715,7 +3723,7 @@ mod tests {
     }
 
     #[test]
-    fn daemon_db_pragmas_and_query_plan_use_covering_index_and_rowid_lookup() {
+    fn daemon_db_pragmas_and_query_plan_use_active_index_without_sorting() {
         let dir = TempDir::new("daemon-plan");
         let db_path = dir.0.join("paseo.db");
         create_mock_daemon_db(&db_path);
@@ -3742,6 +3750,12 @@ mod tests {
         assert_eq!(query_only, 1);
         assert_eq!(cache_size, -DAEMON_DB_CACHE_KIB);
         assert_eq!(temp_store, 2);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            conn.pragma_query_value(None, "mmap_size", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
 
         let plan: Vec<String> = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {DAEMON_TIMELINE_ROWS_SQL}"))
@@ -3752,12 +3766,12 @@ mod tests {
             .unwrap();
         let joined = plan.join("\n");
         assert!(
-            joined.contains("USING COVERING INDEX timeline_rows_active"),
-            "expected covering index scan in query plan, got:\n{joined}"
+            joined.contains("USING INDEX timeline_rows_active"),
+            "expected active sequence index in query plan, got:\n{joined}"
         );
         assert!(
-            joined.contains("INTEGER PRIMARY KEY (rowid=?)"),
-            "expected ascending rowid table lookup in query plan, got:\n{joined}"
+            !joined.contains("TEMP B-TREE") && !joined.contains("SUBQUERY"),
+            "expected one index walk in query plan, got:\n{joined}"
         );
     }
 
@@ -3768,8 +3782,7 @@ mod tests {
         create_mock_daemon_db(&db_path);
         {
             let conn = Connection::open(&db_path).expect("open");
-            // Insert an older seq_start with a higher rowid than seq_start=3 to verify ordering
-            // stays strictly chronological by seq_start despite ascending rowid table fetch.
+            // Backfilled rows must appear in sequence order regardless of insertion order.
             let backfilled_row = json!({
                 "provider": "claude",
                 "item": {"type": "assistant_message", "text": ""},
