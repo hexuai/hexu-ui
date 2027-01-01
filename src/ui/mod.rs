@@ -25,6 +25,7 @@ pub mod fs_stats;
 pub mod glass;
 pub mod help;
 pub mod home;
+pub(crate) mod file_delivery_card;
 pub(crate) mod link_card;
 pub(crate) mod link_menu;
 pub mod manager_dictation;

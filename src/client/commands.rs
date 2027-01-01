@@ -217,6 +217,7 @@ pub enum UiCommand {
         cwd: String,
         path: Option<String>,
     },
+    DownloadArtifact { cwd: String, path: String },
     ReadFile {
         request_id: String,
         cwd: String,
@@ -498,6 +499,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         }
         UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
         UiCommand::PrefetchFilesRoot(cwd) => DaemonEvent::PrefetchedFilesRoot { cwd, entries: Vec::new(), error: Some(error()) },
+        UiCommand::DownloadArtifact { .. } => DaemonEvent::ArtifactDownloaded(Err(error())),
         UiCommand::ReadFile { request_id, cwd, path } => {
             DaemonEvent::FileContentLoaded { request_id: Some(request_id), cwd, path, content: String::new(), error: Some(error()) }
         }
@@ -794,6 +796,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &cwd,
             path.as_deref(),
         )),
+        UiCommand::DownloadArtifact { .. } => None,
         UiCommand::ReadFile { request_id, cwd, path } => {
             Some(build_file_explorer_read(&request_id, &cwd, &path))
         }

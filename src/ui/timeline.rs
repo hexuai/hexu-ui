@@ -82,6 +82,7 @@ enum TimelineAction {
     OpenDetails(BlockDetailsTarget),
     OpenProviderSubagent(String),
     OpenAttachedFile(PathBuf),
+    DownloadArtifact { cwd: String, path: String },
     Quote(String),
     Toast(String),
     SetUserBubblePercent { percent: u8, commit: bool },

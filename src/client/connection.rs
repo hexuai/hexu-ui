@@ -961,6 +961,22 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         is_file: false,
                                     });
                                 }
+                                UiCommand::DownloadArtifact { cwd, path } => {
+                                    let result = if !requests.binary_file_transfer {
+                                        Err("Update the connected daemon to download artifacts".into())
+                                    } else if requests.artifact_download.is_some() {
+                                        Err("An artifact download is already in progress".into())
+                                    } else {
+                                        super::file_delivery::Download::new(cwd, path)
+                                    };
+                                    match result {
+                                        Ok(download) => {
+                                            pending_ops.push(TpC2sOp::RawJson(download.request()));
+                                            requests.artifact_download = Some(download);
+                                        }
+                                        Err(error) => emit(&event_tx, &egui_ctx, DaemonEvent::ArtifactDownloaded(Err(error))),
+                                    }
+                                }
                                 UiCommand::ReadFile { request_id, cwd, path } => {
                                     pending_ops.push(TpC2sOp::FileExplorer {
                                         request_id,
@@ -1370,6 +1386,9 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                         }
                         _ = latency_interval.tick() => {
                             let now_mono = Instant::now();
+                            if requests.artifact_download.take_if(|download| now_mono >= download.deadline).is_some() {
+                                emit(&event_tx, &egui_ctx, DaemonEvent::ArtifactDownloaded(Err("Artifact download timed out".into())));
+                            }
                             let now_wall = now_millis();
                             if !requests.handshake_accepted {
                                 if now_mono >= handshake_deadline {
@@ -1487,6 +1506,10 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 } else {
                     &event_tx
                 };
+                requests.binary_file_transfer = false;
+                if requests.artifact_download.take().is_some() {
+                    emit(event_tx, &egui_ctx, DaemonEvent::ArtifactDownloaded(Err(CONNECTION_DROPPED.into())));
+                }
                 if attention_changed || !requests.mutations.is_empty() {
                     requests.needs_full_refresh_on_reconnect = true;
                 }

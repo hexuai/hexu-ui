@@ -330,6 +330,8 @@ pub(super) fn handle_inbound_session_value(
                 }
                 requests.messages = kept_messages;
 
+                requests.binary_file_transfer =
+                    payload.pointer("/features/binaryFileTransfer").and_then(Value::as_bool) == Some(true);
                 requests.clipboard_sync_supported = info.features.clipboard_sync;
                 let sub_clipboard =
                     requests.clipboard_sync_wanted && requests.clipboard_sync_supported;
@@ -1739,6 +1741,31 @@ pub(super) fn handle_inbound_session_value(
         }
         "file_explorer_response" => {
             let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(mut download) = requests.artifact_download.take_if(|download|
+                Some(download.request_id.as_str()) == request_id)
+            {
+                match download.accept(payload) {
+                    Ok(false) => {
+                        let follow_up = download.request();
+                        requests.artifact_download = Some(download);
+                        return Some(vec![follow_up]);
+                    }
+                    Ok(true) => {
+                        let worker_tx = tx.clone();
+                        let worker_ctx = ctx.clone();
+                        if let Err(error) = std::thread::Builder::new().name("save artifact".into()).spawn(move || {
+                            emit(&worker_tx, &worker_ctx, DaemonEvent::ArtifactDownloaded(download.save()));
+                        }) {
+                            emit(tx, ctx, DaemonEvent::ArtifactDownloaded(Err(error.to_string())));
+                        }
+                    }
+                    Err(error) => emit(tx, ctx, DaemonEvent::ArtifactDownloaded(Err(error))),
+                }
+                return None;
+            }
+            if payload.get("binaryTransfer").is_some() {
+                return None;
+            }
             let cwd = payload
                 .get("cwd")
                 .and_then(Value::as_str)
