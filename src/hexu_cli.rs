@@ -64,6 +64,8 @@ pub struct Finding {
     pub message: String,
     /// The shell command that fixes it.
     pub fix: Option<String>,
+    /// Targets the installation and daemon home inspected by the CLI.
+    pub fix_command: Option<String>,
     /// What a click here can do about it.
     pub action: Option<String>,
 }

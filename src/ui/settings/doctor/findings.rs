@@ -136,7 +136,7 @@ fn of_cli(report: &Report, finding: &Finding) -> Option<Item> {
     Some(Item {
         severity: finding.severity,
         message: finding.message.clone(),
-        fix: finding.fix.as_deref().map(|command| doctor_fix(report, command)),
+        fix: finding.fix_command.clone().or_else(|| finding.fix.as_deref().map(|command| doctor_fix(report, command))),
         action: finding.action.as_deref().and_then(Action::named),
     })
 }
@@ -310,6 +310,20 @@ pub(super) mod tests {
         report.findings.clear();
         let items = list(&snapshot(Ok(report)), &[]);
         assert_eq!(items[0].fix.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn the_doctor_copy_action_prefers_the_scoped_command_from_the_cli() {
+        let command = "HEXU_PREFIX=/fixture/install PASEO_HOME=/fixture/daemon sh -c 'hexu install'";
+        let report = report(serde_json::json!([{
+            "id": "install.missing",
+            "severity": "warning",
+            "message": "Server missing",
+            "fix": "hexu install",
+            "fix_command": command,
+        }]));
+        let items = list(&snapshot(Ok(report)), &[]);
+        assert_eq!(items[0].fix.as_deref(), Some(command));
     }
 
     #[test]
