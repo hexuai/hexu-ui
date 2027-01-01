@@ -52,7 +52,7 @@ export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
     bridge,
     "layout",
     input,
-    ["close_tab", "close_other_tabs", "close_tabs_right"].includes(action),
+    ["close_tab", "close_other_tabs", "close_tabs_left", "close_tabs_right"].includes(action),
   );
 }
 

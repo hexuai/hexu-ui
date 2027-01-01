@@ -3,7 +3,7 @@ use crate::protocol::AgentSnapshot;
 use crate::state::{ActiveView, AppState};
 use crate::toast::Toast;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +107,20 @@ impl AppState {
             }
             Err(reason) => live.warnings.push(reason),
         }
+    }
+
+    /// The sessions found by the last scan, for the Manager. The handoff token and process ID stay here.
+    pub(crate) fn manager_live_sessions(&mut self, refresh: bool) -> Result<Value, &'static str> {
+        if !self.features().live_cli_sessions {
+            return Err("Live session discovery unavailable.");
+        }
+        self.scan_live(refresh);
+        let live = &self.live_cli;
+        let sessions = live.rows.iter().take(50).map(|row| json!({
+            "provider": row.provider, "title": row.title, "cwd": row.cwd,
+            "importable": row.importable, "reason": row.reason,
+        })).collect::<Vec<_>>();
+        Ok(json!({"sessions": sessions, "warnings": live.warnings, "loading": live.loading}))
     }
 
     pub(crate) fn start_handoffs(&mut self) {

@@ -17,6 +17,8 @@ const TIMEOUT: f64 = 10.0;
 pub(crate) struct SteerQueue {
     agent_id: String,
     items: Vec<QueueItem>,
+    /// Whether the daemon has listed the queue of `agent_id`.
+    loaded: bool,
     pending: Option<(String, f64, bool)>,
     next_refresh: Option<f64>,
     edit: Option<(String, String)>,
@@ -50,6 +52,7 @@ impl SteerQueue {
             });
         } else if let Some(items) = reply.items {
             self.items = items;
+            self.loaded = true;
             if self.edit.as_ref().is_some_and(|(id, _)| {
                 !self
                     .items
@@ -71,6 +74,41 @@ impl SteerQueue {
             self.edit = None;
             self.next_refresh = None;
         }
+    }
+
+    /// The queue of `agent_id`, or `None` while it loads.
+    pub(crate) fn manager_items(&self, agent_id: &str) -> Option<serde_json::Value> {
+        (self.loaded && self.agent_id == agent_id).then(|| {
+            self.items.iter().take(50).map(|item| serde_json::json!({
+                "id": item.id, "text": crate::display::single_line_summary(&item.text, 300),
+                "held": item.held, "editable": item.editable,
+            })).collect()
+        })
+    }
+
+    pub(crate) fn has_item(&self, agent_id: &str, id: &str) -> bool {
+        self.agent_id == agent_id && self.items.iter().any(|item| item.id == id)
+    }
+
+    /// Checks a change that the Manager asks for as the buttons of the row do.
+    pub(crate) fn manager_change(&mut self, agent_id: &str, action: QueueAction, now: f64) -> Result<UiCommand, &'static str> {
+        let (id, before) = match &action {
+            QueueAction::List => return Ok(self.request(action, now)),
+            QueueAction::Edit { id, .. } | QueueAction::Delete { id } => (id, None),
+            QueueAction::Move { id, before } => (id, before.as_ref()),
+        };
+        let item = self.items.iter().find(|item| item.id == *id).filter(|_| self.agent_id == agent_id);
+        let item = item.ok_or("List this agent's queue first.")?;
+        if item.state != QueueItemState::Queued || self.pending.as_ref().is_some_and(|pending| pending.2) {
+            return Err("The message or its queue is busy.");
+        }
+        if matches!(action, QueueAction::Edit { .. }) && !item.editable {
+            return Err("This message cannot be edited.");
+        }
+        if before.is_some_and(|before| before == id || !self.items.iter().any(|item| item.id == *before)) {
+            return Err("Unknown message in before.");
+        }
+        Ok(self.request(action, now))
     }
 
     fn request(&mut self, action: QueueAction, now: f64) -> UiCommand {
@@ -254,6 +292,34 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_changes_only_listed_waiting_messages_of_the_agent() {
+        let item = |id: &str, editable, state| QueueItem { id: id.into(), text: "text".into(), held: false, editable, state };
+        let mut queue = SteerQueue {
+            agent_id: "a".into(),
+            items: vec![
+                item("one", true, QueueItemState::Queued),
+                item("two", false, QueueItemState::Queued),
+                item("sending", true, QueueItemState::Dispatching),
+            ],
+            ..Default::default()
+        };
+        assert!(queue.manager_items("a").is_none());
+        queue.loaded = true;
+        assert_eq!(queue.manager_items("a").unwrap().as_array().unwrap().len(), 3);
+        assert!(queue.manager_items("b").is_none());
+        let edit = |id: &str| QueueAction::Edit { id: id.into(), text: "new".into() };
+        let before = |id: &str, before: &str| QueueAction::Move { id: id.into(), before: Some(before.into()) };
+        for (agent, action) in [
+            ("b", edit("one")), ("a", edit("two")), ("a", edit("sending")), ("a", edit("gone")),
+            ("a", before("one", "one")), ("a", before("one", "gone")),
+        ] {
+            assert!(queue.manager_change(agent, action, 0.0).is_err());
+        }
+        assert!(matches!(queue.manager_change("a", before("two", "one"), 0.0), Ok(UiCommand::SteerQueue(_))));
+        assert!(queue.manager_change("a", edit("one"), 0.0).is_err(), "one change at a time");
+    }
 
     #[test]
     fn steer_queue_bar_requires_capability_and_shows_only_current_agent() {

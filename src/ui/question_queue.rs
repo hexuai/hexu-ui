@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::ask::Ask;
 use crate::state::{AppState, ConnectionState};
@@ -25,6 +25,8 @@ pub(crate) struct QuestionQueue {
     generation: u64,
     refresh_at: f64,
     items: Vec<Question>,
+    /// Whether the daemon has listed the questions of `agent`.
+    loaded: bool,
     pending_index: usize,
     history_index: usize,
     drafts: HashMap<String, String>,
@@ -47,6 +49,7 @@ impl QuestionQueue {
         self.refresh_at -= REQUEST_TIMEOUT - REFRESH_SECONDS;
         if let Ok(reply) = output {
             self.items = crate::answers::list(&reply, "items");
+            self.loaded = true;
             self.drafts
                 .retain(|id, _| self.items.iter().any(|q| q.id == *id && q.answer.is_none()));
             self.errors.retain(|id, _| self.drafts.contains_key(id));
@@ -77,6 +80,42 @@ impl QuestionQueue {
                 self.errors.insert(question_id.to_owned(), error);
             }
         }
+    }
+
+    /// The unanswered questions of `agent_id`, or `None` while they load.
+    pub(crate) fn manager_list(&self, agent_id: &str) -> Option<Value> {
+        (self.loaded && self.agent.as_deref() == Some(agent_id)).then(|| {
+            let pending = self.items.iter().filter(|item| item.answer.is_none());
+            pending.take(50).map(|item| json!({"id": item.id, "question": item.question})).collect()
+        })
+    }
+
+    pub(crate) fn manager_answer(
+        &mut self,
+        agent_id: &str,
+        question_id: &str,
+        answer: &str,
+        now: f64,
+    ) -> Result<Ask, &'static str> {
+        if self.agent.as_deref() != Some(agent_id)
+            || !self.items.iter().any(|item| item.id == question_id && item.answer.is_none())
+        {
+            return Err("List this agent's questions first.");
+        }
+        if self.sending.get(question_id).is_some_and(|sent| now - sent < REQUEST_TIMEOUT) {
+            return Err("An answer is being sent.");
+        }
+        let answer = answer.trim();
+        if answer.is_empty() || answer.chars().count() > MAX_ANSWER_LENGTH {
+            return Err("Specify an answer of up to 4000 characters.");
+        }
+        self.sending.insert(question_id.to_owned(), now);
+        self.errors.remove(question_id);
+        Ok(Ask::AnswerQuestion {
+            agent_id: agent_id.to_owned(),
+            question_id: question_id.to_owned(),
+            answer: answer.to_owned(),
+        })
     }
 
     fn refresh(&mut self, now: f64) -> Option<Ask> {
@@ -241,7 +280,20 @@ pub(super) fn show(ui: &mut egui::Ui, state: &mut AppState, p: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn manager_answers_a_listed_question_once() {
+        let mut queue = QuestionQueue { agent: Some("a".into()), ..Default::default() };
+        assert!(queue.manager_list("a").is_none());
+        queue.listed(0, Ok(json!({"items":[{"id":"q","question":"Which?"},{"id":"old","question":"Done?","answer":"Yes"}]})));
+        assert_eq!(queue.manager_list("a").unwrap(), json!([{"id":"q","question":"Which?"}]));
+        assert!(queue.manager_list("b").is_none());
+        for (agent, id, text) in [("b", "q", "This"), ("a", "old", "This"), ("a", "q", " ")] {
+            assert!(queue.manager_answer(agent, id, text, 1.0).is_err());
+        }
+        assert!(matches!(queue.manager_answer("a", "q", " This ", 1.0), Ok(Ask::AnswerQuestion { answer, .. }) if answer == "This"));
+        assert!(queue.manager_answer("a", "q", "This", 2.0).is_err());
+    }
 
     #[test]
     fn answers_the_clicked_card_and_keeps_the_earlier_question_pending() {

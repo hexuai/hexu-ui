@@ -39,7 +39,7 @@ See [website coverage](https://github.com/hexuai/hexu/blob/main/docs/reference/m
 | (same) | `arena`, `arena_inspect`, `arena_launch` (workspace, prompt, optional contestant/contestant/judge). | `arena_launch` |
 | (same) | `explorer` (`git` = Changes), `open_file` (relative path, 1-based line?), `board_read` (latest 50 posts and pinned IDs, page with `offset` from `nextOffset`), `board_post`, `board_reply` (`parentId`), `board_pin`, `board_unpin`, `board_delete` (`postId`). Deletion clears the post and preserves thread links. | All Board writes |
 | (same) | `vibe`, `minimize_vibe`, `vibe_options`, `vibe_next_question`, `arena_options`, `zen`, `stroll`, `graph_classic`, `focus_sets`, `focus_set`. `minimize_vibe` also starts Vibe Mode, without fullscreen. | |
-| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump` (agent and optional prompt row ID, and span row ID for jumps); `hive_timeline` for the focused Hive run. | |
+| (same) | `timeline_inspect`, `timeline_open`, `timeline_jump`, `timeline_fork` (agent and optional prompt row ID, and span row ID for jumps); a fork opens a draft and sends nothing. `hive_timeline` for the focused Hive run. | |
 | (same) | `review_open`, `review_turn`, `review_stage`, `review_send` (live composer draft must match the approved text). | `review_send` |
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
@@ -72,9 +72,12 @@ Use `manager_builtin_action` with one connected window. Preview changes with `dr
 | `aliases` | `create_alias` or `update_alias` with `name` and `text`, `delete_alias` by name, or `compress_aliases`. |
 | `focus_sets` | `create_focus_set`, `update_focus_set`, `activate_focus_set`, `delete_focus_set` by `name`. Supply `members` (workspace or project IDs) or `newName` to edit. |
 | `speech_models` | `install_model`, `select_model`, `remove_model` by `modelId`. Select an installed model for `target` of `voiceMode` or `dictation`. |
+| `agent_queue` by `agentId` | `send_queued` or `withdraw_queued` by `itemId`. For `editable` messages, `edit_queued` takes either `text` or `before`, the `itemId` to move it before. |
+| `questions` by `agentId` | `answer_question` with `itemId` and `text`. |
+| `live_sessions` | Lists agents that run outside hexu. `value: true` scans again. The user takes them over in Import sessions. |
 | `cleanup_scan`, then `cleanup_targets` | `cleanup_prune` takes `target` of `agents`, `workspaces` or `projects` and stale `ids`. For `scratch` use `path` and `born` and confirm in the window. |
 
-The [action schema](shared/surface.ts) also covers projects, session import, schedule logs, agent queues, goals, background tasks, subagents, updates and skills.
+The [action schema](shared/surface.ts) also covers projects, session import, schedule logs, `reload_agent`, `mark_workspace_read`, `mark_workspace_unread`, goals, background tasks, subagents, updates and skills.
 
 ### Resource history
 

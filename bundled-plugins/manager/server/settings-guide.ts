@@ -279,7 +279,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     shortcut: null,
     summary:
       "Open the Hive workspace tab to split work into parallel subtasks. Select a run, then Timeline for the Execution Timeline; click a bar for task details. Hive settings: depth, concurrency, merging, root approval, role presets.",
-    tags: ["hive", "queen", "bees", "honeycomb", "decompose", "subtasks", "multi-agent", "tree", "presets", "workers", "concurrency", "orchestrator"],
+    tags: ["hive", "execution timeline", "queen", "bees", "honeycomb", "decompose", "subtasks", "multi-agent", "tree", "presets", "workers", "concurrency", "orchestrator"],
   },
   {
     id: "git-worktrees",

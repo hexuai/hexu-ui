@@ -1,4 +1,6 @@
 use super::*;
+use crate::ask::Ask;
+use crate::client::steer_queue::QueueAction;
 use crate::protocol::{AgentOptionControl, AgentProfile};
 
 fn nullable(p: &Value, key: &str) -> Result<Option<String>, &'static str> {
@@ -19,6 +21,8 @@ impl AppState {
             "runtime"
                 | "schedule_logs"
                 | "background_work"
+                | "questions"
+                | "live_sessions"
                 | "subagents"
                 | "profiles"
                 | "aliases"
@@ -284,6 +288,20 @@ impl AppState {
                 self.import_sessions(sessions);
             }
             "import_stop" => self.session_import.stop(),
+            "live_sessions" => return self.manager_live_sessions(p["value"] == true),
+            "mark_workspace_read" | "mark_workspace_unread" => {
+                let workspace_id = field(p, "workspaceId")?.to_owned();
+                let (ask, title) = if action == "mark_workspace_read" {
+                    (Ask::MarkWorkspaceRead { workspace_id }, "Not marked as read")
+                } else if self.features().workspace_mark_unread {
+                    (Ask::MarkWorkspaceUnread { workspace_id }, "Not marked as unread")
+                } else {
+                    return Err("Marking as unread unavailable.");
+                };
+                if !self.ask_or_warn(ask, title) {
+                    return Err("Daemon disconnected.");
+                }
+            }
             "project_search" => {
                 let query = field(p, "query")?;
                 let repos = &mut self.add_project.repos;
@@ -330,20 +348,22 @@ impl AppState {
                 if !self.projects.contains_key(id) {
                     return Err("Unknown project.");
                 }
-                self.ask(crate::ask::Ask::RemoveProject {
+                self.ask(Ask::RemoveProject {
                     project_id: id.into(),
                     force: false,
                 });
             }
             "switch_provider" | "daybreak" | "send_prompt" | "clear_progress" | "delete_agent" | "pause_goal" | "resume_goal"
             | "clear_goal" | "agent_queue" | "send_queued" | "withdraw_queued" | "background_work" | "stop_work" | "subagents"
-            | "open_subagent" | "archive_subagent" => return self.agent_action(action, p),
+            | "open_subagent" | "archive_subagent" | "reload_agent" | "edit_queued" | "questions" | "answer_question" => {
+                return self.agent_action(ctx, action, p);
+            }
             _ => return Err("Unknown built-in action."),
         }
         Ok(json!({"requested":action}))
     }
 
-    fn agent_action(&mut self, action: &str, p: &Value) -> Reply {
+    fn agent_action(&mut self, ctx: &egui::Context, action: &str, p: &Value) -> Reply {
         let id = field(p, "agentId")?;
         let agent = &self.agents.get(id).ok_or("Unknown agent.")?.snapshot;
         match action {
@@ -386,13 +406,59 @@ impl AppState {
                     return Err("Goal action unavailable.");
                 }
             }
+            "reload_agent" => {
+                if self.is_manager_agent_id(id) {
+                    return Err("Cannot reload Manager.");
+                }
+                if !self.ask_or_warn(Ask::ReloadAgent { agent_id: id.into() }, "Agent not reloaded") {
+                    return Err("Daemon disconnected.");
+                }
+            }
+            "questions" => {
+                if !self.features().async_questions {
+                    return Err("Questions unavailable.");
+                }
+                let questions = self.question_queue.manager_list(id);
+                // The open conversation keeps its questions up to date.
+                self.select_agent(id.into());
+                return Ok(json!({"loading":questions.is_none(),"questions":questions.unwrap_or_else(|| json!([]))}));
+            }
+            "answer_question" => {
+                let now = ctx.input(|input| input.time);
+                let ask = self.question_queue.manager_answer(id, field(p, "itemId")?, field(p, "text")?, now)?;
+                self.ask(ask);
+            }
             "agent_queue" => {
-                if !self.supports_agent_message_queue() {
+                let steer = self.features().steer_queue_crud;
+                if !steer && !self.supports_agent_message_queue() {
                     return Err("Queue unavailable.");
                 }
+                let editable = self.steer_queue.manager_items(id);
                 self.select_agent(id.into());
                 self.follow_queue();
-                return Ok(json!({"items":self.queue.items.iter().map(|item|&item.id).collect::<Vec<_>>() }));
+                let mut reply = json!({"items":self.queue.items.iter().map(|item|&item.id).collect::<Vec<_>>() });
+                if steer {
+                    reply["loading"] = editable.is_none().into();
+                    reply["editable"] = editable.unwrap_or_else(|| json!([]));
+                }
+                return Ok(reply);
+            }
+            "edit_queued" => {
+                let item = field(p, "itemId")?.to_owned();
+                let change = match (p["text"].as_str(), p["before"].as_str()) {
+                    (Some(text), None) if !text.trim().is_empty() => QueueAction::Edit { id: item, text: text.into() },
+                    (None, Some(before)) => QueueAction::Move { id: item, before: Some(before.into()) },
+                    _ => return Err("Specify either text or before."),
+                };
+                let now = ctx.input(|input| input.time);
+                let command = self.steer_queue.manager_change(id, change, now)?;
+                self.send_cmd(command);
+            }
+            "withdraw_queued" if self.steer_queue.has_item(id, p["itemId"].as_str().unwrap_or_default()) => {
+                let now = ctx.input(|input| input.time);
+                let change = QueueAction::Delete { id: field(p, "itemId")?.into() };
+                let command = self.steer_queue.manager_change(id, change, now)?;
+                self.send_cmd(command);
             }
             "send_queued" | "withdraw_queued" => {
                 let item = field(p, "itemId")?;
@@ -661,6 +727,45 @@ mod tests {
         assert_eq!(patch["agentProfiles"][0]["systemPrompt"], "");
         assert_eq!(patch["agentProfiles"][0]["options"], json!({}));
         assert!(state.manager_builtin(&ctx, "delete_profile", &p, "test").is_err());
+    }
+
+    #[test]
+    fn workspace_marks_and_agent_reload_are_confirmed_and_sent() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.agents.insert("a".into(), crate::state::AgentEntry::from_snapshot(AgentSnapshot { id: "a".into(), ..Default::default() }, None));
+        let mut p = json!({"agentId":"a","workspaceId":"w"});
+        assert!(state.manager_builtin(&ctx, "reload_agent", &p, "test").is_err());
+        p["confirm"] = true.into();
+        state.manager_builtin(&ctx, "reload_agent", &p, "test").unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), UiCommand::Ask(Ask::ReloadAgent { agent_id }) if agent_id == "a"));
+        state.manager_builtin(&ctx, "mark_workspace_read", &p, "test").unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), UiCommand::Ask(Ask::MarkWorkspaceRead { workspace_id }) if workspace_id == "w"));
+        assert!(state.manager_builtin(&ctx, "mark_workspace_unread", &p, "test").is_err());
+        let ConnectionState::Connected(info) = &mut state.connection else { panic!() };
+        info.features.workspace_mark_unread = true;
+        state.manager_builtin(&ctx, "mark_workspace_unread", &p, "test").unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), UiCommand::Ask(Ask::MarkWorkspaceUnread { workspace_id }) if workspace_id == "w"));
+        state.manager.agent_id = Some("a".into());
+        assert!(state.manager_builtin(&ctx, "reload_agent", &p, "test").is_err());
+    }
+
+    #[test]
+    fn live_sessions_are_scanned_once_without_tokens() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        assert!(state.manager_builtin(&ctx, "live_sessions", &json!({}), "test").is_err());
+        let ConnectionState::Connected(info) = &mut state.connection else { panic!() };
+        info.features.live_cli_sessions = true;
+        assert_eq!(state.manager_builtin(&ctx, "live_sessions", &json!({}), "test").unwrap()["loading"], true);
+        let UiCommand::Ask(ask) = rx.try_recv().unwrap() else { panic!() };
+        state.take_answer(ask, Ok(json!({"sessions":[{"token":"secret","provider":"codex","pid":7,"cwd":"/w","importable":true}]})));
+        let reply = state.manager_builtin(&ctx, "live_sessions", &json!({}), "test").unwrap();
+        assert_eq!(reply["sessions"][0]["provider"], "codex");
+        assert!(!reply.to_string().contains("secret"));
+        assert!(rx.try_recv().is_err());
+        state.manager_builtin(&ctx, "live_sessions", &json!({"value":true}), "test").unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), UiCommand::Ask(Ask::DiscoverLiveSessions { .. })));
     }
 
     #[test]

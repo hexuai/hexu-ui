@@ -1,6 +1,8 @@
 mod active_ui;
 pub(crate) use active_ui::{Attachment, DictationContext};
 mod bundle;
+#[cfg(test)]
+mod coverage;
 pub(crate) use bundle::digest as plugin_digest;
 mod organization;
 mod plugin_actions;
