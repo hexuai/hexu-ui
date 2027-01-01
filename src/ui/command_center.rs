@@ -439,6 +439,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Cua) => state.cua_available(),
             Self::ExplorerTab(ExplorerTab::Memory) => state.manager_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
+            Self::ToggleDictation => crate::dictation::CAPTURE_AVAILABLE,
             Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
             Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => state.config.timeline_tasks.enabled,

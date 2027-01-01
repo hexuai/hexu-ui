@@ -221,7 +221,7 @@ pub(super) fn show_text(
             } else {
                 "Message the agent".into()
             };
-            if crate::ui::input::SPACE_DICTATION_AVAILABLE
+            if crate::dictation::CAPTURE_AVAILABLE
                 && matches!(state.connection, ConnectionState::Connected(_))
                 && state.pasted_images.is_empty()
                 && !state.dictation.is_active()

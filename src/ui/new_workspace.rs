@@ -274,12 +274,13 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             }
 
             let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, bar.center().y);
-            if !creating && dictation_disc(ui, state, p, mic_at, id) {
+            if !creating && crate::dictation::CAPTURE_AVAILABLE && dictation_disc(ui, state, p, mic_at, id) {
                 let ctx = ui.ctx().clone();
                 state.toggle_dictation(&ctx);
             }
 
-            let pills = bar.with_min_x(bar.left() + DISC + 2.0).with_max_x(bar.right() - 2.0 * DISC - 12.0);
+            let controls_start = bar.right() - if crate::dictation::CAPTURE_AVAILABLE { 2.0 * DISC } else { DISC };
+            let pills = bar.with_min_x(bar.left() + DISC + 2.0).with_max_x(controls_start - 12.0);
             let layout = Layout::left_to_right(Align::Center);
             let mut toolbar = ui.new_child(egui::UiBuilder::new().max_rect(pills).layout(layout));
             toolbar.spacing_mut().item_spacing.x = 2.0;

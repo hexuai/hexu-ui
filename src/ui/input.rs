@@ -56,13 +56,10 @@ pub(crate) enum SpaceHold {
     ManagerHeld { started_at: f64 },
 }
 
-pub(super) const SPACE_DICTATION_AVAILABLE: bool =
-    !cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios"));
-
 pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
     use egui::Event;
 
-    if !SPACE_DICTATION_AVAILABLE {
+    if !crate::dictation::CAPTURE_AVAILABLE {
         return;
     }
 
