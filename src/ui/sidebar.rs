@@ -95,6 +95,7 @@ struct ListActions {
     toggle_pin_agent: Option<String>,
     toggle_group: Option<String>,
     copy_dir: Option<String>,
+    copy_id: Option<String>,
     /// The name of a focus set, and the project or workspace to add or take out.
     toggle_focus: Option<(String, String)>,
     /// The name of a new focus set and its first member.
@@ -3285,6 +3286,10 @@ fn apply_actions(
         crate::clipboard::write_clipboard_text(ctx, &dir);
         state.show_toast(Toast::done("Copied path"));
     }
+    if let Some(id) = actions.copy_id {
+        crate::clipboard::write_clipboard_text(ctx, &id);
+        state.show_toast(Toast::done("Copied ID"));
+    }
 }
 
 /// How many rows of the tree a row is in.
@@ -3903,6 +3908,14 @@ fn draw_workspace_row(
                 actions.copy_dir = Some(ws_dir.to_owned());
             }
         }
+        let copy_id_row = MenuRow {
+            icon: Some(Icon::Copy),
+            label: "Copy ID",
+            ..Default::default()
+        };
+        if menu_row(ui, p, copy_id_row).clicked() {
+            actions.copy_id = Some(workspace_id.clone());
+        }
         if let Some(pull) = ws.pull_request().filter(|pull| is_web_link(&pull.url)) {
             let label = format!("Open {} {}", pull.noun().to_lowercase(), pull.name());
             let row = MenuRow { icon: Some(Icon::ExternalLink), label: &label, ..Default::default() };
@@ -4226,6 +4239,14 @@ fn draw_agent_row(
                 actions.copy_dir = Some(cwd.to_owned());
             }
         }
+        let copy_id_row = MenuRow {
+            icon: Some(Icon::Copy),
+            label: "Copy ID",
+            ..Default::default()
+        };
+        if menu_row(ui, p, copy_id_row).clicked() {
+            actions.copy_id = Some(agent_id.clone());
+        }
         menu_separator(ui, p);
         let archive_row = MenuRow {
             icon: Some(Icon::Archive),
@@ -4375,6 +4396,19 @@ fn draw_provider_subagent_row(
         .clicked()
         {
             actions.open_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
+        }
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy ID",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            actions.copy_id = Some(subagent_id.clone());
         }
         if can_archive {
             menu_separator(ui, p);

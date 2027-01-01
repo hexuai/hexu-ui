@@ -77,6 +77,7 @@ enum Action {
     CloseRight(String),
     Archive(String),
     CopyDirectory(String),
+    CopyId(String),
     ExportTranscript(String),
     SplitWith(String, SplitAxis),
     OpenInSplit(String),
@@ -2322,6 +2323,10 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
             crate::clipboard::write_clipboard_text(ui.ctx(), &dir);
             state.show_toast(Toast::done("Copied path"));
         }
+        Some(Action::CopyId(id)) => {
+            crate::clipboard::write_clipboard_text(ui.ctx(), &id);
+            state.show_toast(Toast::done("Copied ID"));
+        }
         Some(Action::SplitWith(id, axis)) => {
             state.split_content_tab(PaneContent::agent(id), axis);
         }
@@ -3304,11 +3309,12 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         action = Some(Action::ExportTranscript(id.clone()));
     }
     let cwd = &tab.entry.snapshot.cwd;
-    if !cwd.is_empty() {
-        menu_separator(ui, p);
-        if row(ui, Icon::Copy, "Copy path", "", false) {
-            action = Some(Action::CopyDirectory(cwd.clone()));
-        }
+    menu_separator(ui, p);
+    if !cwd.is_empty() && row(ui, Icon::Copy, "Copy path", "", false) {
+        action = Some(Action::CopyDirectory(cwd.clone()));
+    }
+    if row(ui, Icon::Copy, "Copy ID", "", false) {
+        action = Some(Action::CopyId(id.clone()));
     }
     menu_separator(ui, p);
     if row(
