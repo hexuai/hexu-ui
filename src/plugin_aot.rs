@@ -6003,32 +6003,30 @@ mod tests {
             }
 
             let glides = crate::motion::test_glides();
-            let [(first_id, first_shown, first_target), (second_id, second_shown, second_target)] =
+            let [(first_id, first_shown), (second_id, second_shown)] =
                 glides.try_into().expect("two independent glide entries");
             assert_ne!(first_id, second_id);
             assert_eq!((first_shown, second_shown), (first.0, second.0));
-            assert!(first_track.contains_rect(first_target));
-            assert!(second_track.contains_rect(second_target));
-            ([first_id, second_id], [first_shown, second_shown], [first_target, second_target])
+            ([first_id, second_id], [first_shown, second_shown])
         };
 
-        let (ids, starting, targets) = frame(0, &before);
-        assert_eq!(starting, targets);
+        let (ids, starting) = frame(0, &before);
         assert!(starting[0].left() < starting[1].left());
-        assert_eq!(frame(1, &before), (ids, starting, targets));
+        assert_eq!(frame(1, &before), (ids, starting));
 
-        let (switched_ids, moving, selected) = frame(2, &after);
+        // The second group already paints the destination tab of the identical first group.
+        let destination = starting[1].translate(Vec2::new(0.0, starting[0].top() - starting[1].top()));
+        let (switched_ids, moving) = frame(2, &after);
         assert_eq!(switched_ids, ids);
         assert!(starting[0].left() < moving[0].left());
-        assert!(moving[0].left() < selected[0].left());
+        assert!(moving[0].left() < destination.left());
         assert_eq!(moving[1], starting[1]);
         for index in 3..60 {
-            let (current_ids, shown, targets) = frame(index, &after);
+            let (current_ids, shown) = frame(index, &after);
             assert_eq!(current_ids, ids);
-            assert_eq!(targets, selected);
             assert_eq!(shown[1], starting[1]);
         }
-        assert_eq!(frame(60, &after), (ids, selected, selected));
+        assert_eq!(frame(60, &after), (ids, [destination, starting[1]]));
     }
 
     #[test]

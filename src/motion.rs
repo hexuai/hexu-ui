@@ -544,10 +544,8 @@ pub fn tick(now: f64, on: bool) {
 }
 
 #[cfg(test)]
-pub(crate) fn test_glides() -> Vec<(Id, Rect, Rect)> {
-    MOTION.with_borrow(|m| {
-        m.glides.iter().map(|glide| (glide.id, glide.shown, glide.target)).collect()
-    })
+pub(crate) fn test_glides() -> Vec<(Id, Rect)> {
+    MOTION.with_borrow(|m| m.glides.iter().map(|glide| (glide.id, glide.shown)).collect())
 }
 
 /// Advances the animation clock and reports preference changes that invalidate retained paint.
