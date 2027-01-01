@@ -257,11 +257,25 @@ impl AppState {
 
     /// Closes every idle visible tab to the right of `anchor_id`. Running tabs stay open.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
+        self.close_tabs_beside(anchor_id, true);
+    }
+
+    /// Closes every idle visible tab to the left of `anchor_id` that is not pinned. Running tabs stay open.
+    pub fn close_tabs_to_left(&mut self, anchor_id: &str) {
+        self.close_tabs_beside(anchor_id, false);
+    }
+
+    fn close_tabs_beside(&mut self, anchor_id: &str, right: bool) {
         let mut to_close = self.tab_groups.visual_tabs(self.displayed_workspace_tab_ids().iter().copied());
         let Some(pos) = to_close.iter().position(|t| t == anchor_id) else {
             return;
         };
-        to_close.drain(..=pos);
+        if right {
+            to_close.drain(..=pos);
+        } else {
+            to_close.truncate(pos);
+            to_close.retain(|id| !self.tab_groups.is_pinned(id));
+        }
         let mut skipped = 0usize;
         to_close.retain(|id| {
             if self.tab_has_active_work(id) {

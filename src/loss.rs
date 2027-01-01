@@ -1,6 +1,6 @@
 //! The questions before an action that stops work or deletes files.
 
-use crate::ask::Ask;
+use crate::ask::{Ask, FileChange};
 use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::display::{home_relative, plural, single_line_summary};
 use crate::icons::Icon;
@@ -23,6 +23,11 @@ pub enum Removal {
     Workspaces(Preview),
     Project(String),
     Terminal(String),
+    Terminals(Vec<String>),
+    /// A file or a folder, by its path in the workspace folder `cwd`.
+    File { cwd: String, path: String },
+    /// What is not committed in these files.
+    Changes { cwd: String, paths: Vec<String> },
 }
 
 impl Removal {
@@ -30,7 +35,9 @@ impl Removal {
         match self {
             Self::Agent(_) | Self::Workspace(_) | Self::Workspaces(_) => "Archive",
             Self::Project(_) => "Remove",
-            Self::Tab(_) | Self::Terminal(_) => "Close",
+            Self::Tab(_) | Self::Terminal(_) | Self::Terminals(_) => "Close",
+            Self::File { .. } => "Delete",
+            Self::Changes { .. } => "Discard changes in",
         }
     }
 }
@@ -206,6 +213,7 @@ impl LossQuestion {
                 "Archive and delete files"
             }
             Removal::Tab(_) if self.losses.iter().any(|loss| loss.icon == Icon::CircleStop) => "Stop and close",
+            Removal::Changes { .. } => "Discard changes",
             _ => self.removal.verb(),
         }
     }
@@ -468,6 +476,47 @@ impl AppState {
         });
     }
 
+    /// Closes several terminals after one question, as they are not checked.
+    pub(crate) fn ask_to_close_terminals(&mut self, terminal_ids: Vec<String>) {
+        if terminal_ids.is_empty() {
+            return;
+        }
+        self.loss_question = Some(LossQuestion {
+            name: plural(terminal_ids.len(), "terminal"),
+            removal: Removal::Terminals(terminal_ids),
+            losses: vec![Loss::work("What runs in these terminals will be stopped".to_owned())],
+            kept: None,
+            checking: None,
+            idle: None,
+        });
+    }
+
+    pub(crate) fn ask_to_delete_file(&mut self, cwd: String, path: String, folder: bool) {
+        let name = crate::state::files::file_name(&path).to_owned();
+        let text = if folder { "The folder and all that is in it will be deleted" } else { "The file will be deleted" };
+        self.loss_question = Some(LossQuestion {
+            removal: Removal::File { cwd, path },
+            name,
+            losses: vec![Loss::files(text.to_owned())],
+            kept: None,
+            checking: None,
+            idle: None,
+        });
+    }
+
+    /// Asks before the changes of `count` files are discarded, of which `added` are new.
+    pub(crate) fn ask_to_discard(&mut self, cwd: String, paths: Vec<String>, name: String, count: usize, added: usize) {
+        let mut losses = Vec::new();
+        if count > added {
+            losses.push(Loss::files(format!("Uncommitted changes of {} will be lost", plural(count - added, "file"))));
+        }
+        if added > 0 {
+            losses.push(Loss::files(format!("{} will be deleted", plural(added, "new file"))));
+        }
+        let removal = Removal::Changes { cwd, paths };
+        self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None, idle: None });
+    }
+
     /// Takes the result of the check of a terminal, and closes the terminal if nothing runs in it.
     pub fn poll_terminal_check(&mut self) {
         let Some(question) = &mut self.loss_question else {
@@ -564,6 +613,17 @@ impl AppState {
                 self.ask(Ask::RemoveProject { project_id, force: true });
             }
             Removal::Terminal(terminal_id) => self.send_cmd(UiCommand::CloseTerminal { terminal_id }),
+            Removal::Terminals(terminal_ids) => {
+                for terminal_id in terminal_ids {
+                    self.send_cmd(UiCommand::CloseTerminal { terminal_id });
+                }
+            }
+            Removal::File { cwd, path } => {
+                self.change_file(cwd, FileChange::Delete { path });
+            }
+            Removal::Changes { cwd, paths } => {
+                self.change_file(cwd, FileChange::Discard { paths });
+            }
         }
         self.sidebar_tree.mark_dirty();
     }
@@ -684,6 +744,27 @@ mod tests {
 
     fn all(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<UiCommand> {
         std::iter::from_fn(|| sent.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn several_terminals_close_after_one_question() {
+        let (mut state, mut sent) = state(false);
+        state.ask_to_close_terminals(Vec::new());
+        assert!(state.loss_question.is_none());
+        let ids = ["t1", "t2"].map(str::to_owned).to_vec();
+        state.ask_to_close_terminals(ids.clone());
+        let question = state.loss_question.as_ref().expect("a question");
+        assert_eq!((question.name.as_str(), question.confirm_label()), ("2 terminals", "Close"));
+        assert!(all(&mut sent).is_empty());
+        state.answer_loss_question(true);
+        let closed: Vec<_> = all(&mut sent)
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                UiCommand::CloseTerminal { terminal_id } => Some(terminal_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, ids);
     }
 
     fn texts(state: &AppState) -> Vec<&str> {

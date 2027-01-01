@@ -81,6 +81,13 @@ impl LinkMenuKind {
     }
 }
 
+/// `path` as seen from the folder `cwd`, if it is in there.
+fn path_within(path: &Path, cwd: &str) -> Option<String> {
+    let relative = path.strip_prefix(cwd).ok().filter(|_| !cwd.is_empty())?;
+    let relative = relative.to_string_lossy();
+    (!relative.is_empty()).then(|| relative.into_owned())
+}
+
 fn is_html_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -260,6 +267,17 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             if menu_row(ui, p, copy_path).clicked() {
                 write_clipboard_text(ui.ctx(), &path_text);
                 browser::request_toast(ui.ctx(), Toast::done("Copied path"));
+            }
+            if let Some(relative) = cwd.and_then(|cwd| path_within(&path, cwd)) {
+                let copy_relative = MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy relative path",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, copy_relative).clicked() {
+                    write_clipboard_text(ui.ctx(), &relative);
+                    browser::request_toast(ui.ctx(), Toast::done("Copied relative path"));
+                }
             }
             if raw != path_text {
                 let copy_link = MenuRow {
@@ -651,6 +669,16 @@ mod tests {
             );
         }
         assert_eq!(LinkMenuKind::classify("   ", None), None);
+    }
+
+    #[test]
+    fn a_relative_path_is_only_for_files_in_the_folder() {
+        let within = |path: &str, cwd| path_within(Path::new(path), cwd);
+        assert_eq!(within("/repo/src/a.rs", "/repo").as_deref(), Some("src/a.rs"));
+        assert_eq!(within("/repo/src/a.rs", "/repo/").as_deref(), Some("src/a.rs"));
+        for (path, cwd) in [("/repo2/a.rs", "/repo"), ("/repo", "/repo"), ("/repo/a.rs", "")] {
+            assert_eq!(within(path, cwd), None, "{path} in {cwd:?}");
+        }
     }
 
     #[test]

@@ -1510,7 +1510,7 @@ pub fn check_cache_eligibility(
         || state.yolo_mode
         || state.yolo_confirm_open
         || !state.drop_workspace_confirm.is_empty()
-        || state.loss_question.is_some()
+        || state.is_asking()
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()
@@ -2139,7 +2139,7 @@ fn try_retained_frame_in_place(
         || state.yolo_mode
         || state.yolo_confirm_open
         || !state.drop_workspace_confirm.is_empty()
-        || state.loss_question.is_some()
+        || state.is_asking()
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()

@@ -547,6 +547,12 @@ impl DictationContext {
                 "Confirm Removal",
             ),
             (
+                state.file_name_draft.is_some(),
+                "modal",
+                "file-name",
+                "File Name",
+            ),
+            (
                 state.detach_confirm_agent.is_some(),
                 "modal",
                 "confirm-detach",

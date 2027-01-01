@@ -618,11 +618,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let plugin_link_modal = state.show_plugin_link(&ctx);
     let visual_ask_modal = visual_ask::show_modal(&ctx, state);
     show_loss_question(&ctx, state);
+    super::file_menu::show_name_dialog(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
     let is_covered = sortie_modal
         || plugin_link_modal
         || visual_ask_modal
-        || state.loss_question.is_some()
+        || state.is_asking()
         || state.manager.resources.confirming()
         || state.account_dialog.is_some()
         || state.yolo_confirm_open

@@ -376,6 +376,14 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         }
     });
     let clicked = rail.show(ui, state, p, "paseo_browser_tabs_scroll", (left, cy), entries);
+    if let Some((kept, Action::CloseMore(which))) = clicked {
+        let ids = tabs.iter().enumerate().filter(|(place, _)| which.takes(kept, *place));
+        let ids: Vec<String> = ids.map(|(_, (tab, _))| tab.browser_id.clone()).collect();
+        for id in ids {
+            close_tab(state, id);
+        }
+        return left + rail.width;
+    }
     let clicked = clicked.map(|(i, action)| (tabs[i].0.browser_id.clone(), action));
     match clicked {
         Some((id, Action::Close)) => close_tab(state, id),
@@ -408,7 +416,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         Some((_, Action::CloseSplitPane(pane_id))) => {
             state.close_split_pane(pane_id);
         }
-        Some((_, Action::Rename(_))) | None => {}
+        Some((_, Action::Rename(_) | Action::CloseMore(_))) | None => {}
     }
     left + rail.width
 }

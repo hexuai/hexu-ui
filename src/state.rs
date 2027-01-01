@@ -10,6 +10,7 @@ mod cleanup;
 mod composer;
 mod events;
 mod explorer;
+pub(crate) mod files;
 mod forwarding;
 mod history;
 mod index;
@@ -568,6 +569,8 @@ pub struct AppState {
     /// Number of sidebar-drop workspace creations currently in flight.
     pub pending_drop_workspace_creates: usize,
     pub loss_question: Option<crate::loss::LossQuestion>,
+    /// The name being typed for a new or renamed file.
+    pub(crate) file_name_draft: Option<files::FileNameDraft>,
     pending_detaches: HashSet<String>,
     /// Last archived item, timestamp, and streak count.
     pending_archives: HashSet<ArchiveTarget>,
@@ -971,6 +974,7 @@ impl AppState {
             drop_workspace_confirm: VecDeque::new(),
             pending_drop_workspace_creates: 0,
             loss_question: None,
+            file_name_draft: None,
             pending_detaches: HashSet::new(),
             pending_archives: HashSet::new(),
             archive_confirmed: 0,
@@ -1632,6 +1636,7 @@ impl AppState {
         self.pending_goal_requests.clear();
         self.goal_clear_confirm = None;
         self.drop_workspace_confirm.clear();
+        self.file_name_draft = None;
         self.pending_drop_workspace_creates = 0;
         self.pending_control_requests.clear();
         self.provider_controls_cache.clear();

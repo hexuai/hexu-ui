@@ -122,6 +122,18 @@ pub struct ServerFeatures {
     /// Daemon supports opt-in cross-host clipboard sync (`clipboard.sync.publish` / `clipboard.sync.update`).
     #[serde(default)]
     pub clipboard_sync: bool,
+    /// Daemon supports `fs.entry.create.request`, `fs.entry.rename.request` and `fs.entry.delete.request`.
+    #[serde(default)]
+    pub fs_entry_ops: bool,
+    /// Daemon supports `fs.entry.duplicate.request`.
+    #[serde(default)]
+    pub fs_entry_duplicate: bool,
+    /// Daemon supports `checkout.discard_changes.request`.
+    #[serde(default)]
+    pub checkout_discard_changes: bool,
+    /// Daemon supports `workspace.mark_unread.request`.
+    #[serde(default)]
+    pub workspace_mark_unread: bool,
     #[serde(default, deserialize_with = "read_turbopaseo_version")]
     pub turbopaseo: u8,
 }
@@ -216,6 +228,8 @@ pub struct DaemonConfig {
     pub workspace_sandbox: Option<WorkspaceSandboxSettings>,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
+    /// What the host sets for each provider, passed on as it is written there.
+    pub providers: Value,
 }
 
 /// The change that gives agents the browser tools, or takes them away. `has_legacy` is whether the

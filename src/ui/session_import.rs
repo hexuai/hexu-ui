@@ -144,7 +144,7 @@ fn take_keys(ui: &Ui, state: &AppState, import: &mut SessionImport, is_connected
     let focused = ctx.memory(|m| m.focused());
     let is_searching = focused.is_some() && focused == import.search_field;
     let is_covered = state.command_center.open
-        || state.loss_question.is_some()
+        || state.is_asking()
         || ctx.memory(|m| m.top_modal_layer().is_some());
     // A focused button takes the keys itself.
     if is_covered || (focused.is_some() && !is_searching) || import.rows().is_empty() {

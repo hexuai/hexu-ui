@@ -330,7 +330,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || state.yolo_confirm_open
             || state.detach_confirm_agent.is_some()
             || !state.drop_workspace_confirm.is_empty()
-            || state.loss_question.is_some()
+            || state.is_asking()
             || state.account_dialog.is_some()
             || bug_reports::is_question_open(state)
             || browser::is_dialog_open(state)
@@ -521,7 +521,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || !state.drop_workspace_confirm.is_empty()
-        || state.loss_question.is_some()
+        || state.is_asking()
         || state.account_dialog.is_some()
         || bug_reports::is_question_open(state)
         || browser::is_dialog_open(state)

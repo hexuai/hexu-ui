@@ -33,6 +33,7 @@ use crate::toast::Toast;
 use crate::ui::disk::show_disk_tab;
 use crate::ui::sidebar::{BAR_HEIGHT, bar_center};
 use crate::ui::tab_drag;
+use crate::ui::file_menu::{self, FileAction, FileOffers};
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
@@ -1217,6 +1218,7 @@ enum ChangeTreeAction {
     OpenFile(String),
     CopyRelative(String),
     CopyFull(String),
+    File(FileAction),
 }
 
 /// Returns whether the button was clicked.
@@ -1691,6 +1693,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                 &p,
                 view.tree_cache.rows(),
                 &view.reviewed_files,
+                FileOffers::of(state),
                 |ui, resp, path| {
                     let Some(file) = state
                         .explorer
@@ -1738,7 +1741,8 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
                     }
                     ChangeTreeAction::OpenFile(_)
                     | ChangeTreeAction::CopyRelative(_)
-                    | ChangeTreeAction::CopyFull(_) => {}
+                    | ChangeTreeAction::CopyFull(_)
+                    | ChangeTreeAction::File(_) => {}
                 }
             }
             return;
@@ -1860,6 +1864,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
             write_clipboard_text(ui.ctx(), &full.to_string_lossy());
             state.show_toast(Toast::done("Copied path"));
         }
+        Some(ChangeTreeAction::File(action)) => file_menu::apply(state, &cwd, action),
         _ => {}
     }
 }
@@ -1928,11 +1933,7 @@ pub(crate) fn manager_stage_review(
 
 /// Adds a diff line to the message draft. Returns whether there is a conversation to take it.
 fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
-    if state.selected_agent_id.is_none()
-        || state.active_view != crate::state::ActiveView::Conversation
-        || state.viewing_provider_subagent.is_some()
-        || state.broadcast.active
-    {
+    if !state.takes_references() {
         state.show_toast(Toast::warning("Open a single conversation to add review comments"));
         return false;
     }
@@ -2518,6 +2519,7 @@ fn show_changes_tree_rows(
     p: &Palette,
     rows: &[DiffTreeRow],
     reviewed: &std::collections::BTreeSet<String>,
+    offers: FileOffers,
     prefetch: impl Fn(&Ui, &egui::Response, &str),
 ) -> Option<ChangeTreeAction> {
     let mut action = None;
@@ -2533,7 +2535,7 @@ fn show_changes_tree_rows(
                     0
                 };
                 if let Some(picked) =
-                    show_diff_tree_row(ui, p, &rows[at], row_h, reviewed, lines, &prefetch)
+                    show_diff_tree_row(ui, p, &rows[at], row_h, reviewed, offers, lines, &prefetch)
                 {
                     action = Some(picked);
                 }
@@ -2543,12 +2545,14 @@ fn show_changes_tree_rows(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_diff_tree_row(
     ui: &mut Ui,
     p: &Palette,
     row: &DiffTreeRow,
     row_h: f32,
     reviewed: &std::collections::BTreeSet<String>,
+    offers: FileOffers,
     lines: u32,
     prefetch: &impl Fn(&Ui, &egui::Response, &str),
 ) -> Option<ChangeTreeAction> {
@@ -2634,6 +2638,11 @@ fn show_diff_tree_row(
                 if menu_row(ui, p, copy).clicked() {
                     action = Some(ChangeTreeAction::CopyRelative(dir_path.clone()));
                 }
+                let copy_full = MenuRow { icon: Some(Icon::Copy), label: "Copy full path", ..Default::default() };
+                if menu_row(ui, p, copy_full).clicked() {
+                    action = Some(ChangeTreeAction::CopyFull(dir_path.clone()));
+                }
+                changed_entry_rows(ui, p, offers, dir_path, Changed::Folder, &mut action);
             });
             flow::opens(&resp);
             if resp.clicked() {
@@ -2750,6 +2759,9 @@ fn show_diff_tree_row(
                 if menu_row(ui, p, copy_full).clicked() {
                     action = Some(ChangeTreeAction::CopyFull(path.clone()));
                 }
+                let is_gone = *status == FileStatusBadge::Deleted;
+                let kind = if is_gone { Changed::Deleted } else { Changed::File };
+                changed_entry_rows(ui, p, offers, path, kind, &mut action);
             });
             if resp.clicked() {
                 action = Some(ChangeTreeAction::SelectFile(path.clone()));
@@ -2761,6 +2773,40 @@ fn show_diff_tree_row(
     }
 
     action
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Changed {
+    Folder,
+    File,
+    /// A file that is no longer on the disk.
+    Deleted,
+}
+
+/// The rows at the end of the menu of a changed file, or of a folder with changes.
+fn changed_entry_rows(
+    ui: &mut Ui,
+    p: &Palette,
+    offers: FileOffers,
+    path: &str,
+    kind: Changed,
+    action: &mut Option<ChangeTreeAction>,
+) {
+    let mut take = |picked: Option<FileAction>| {
+        if let Some(picked) = picked {
+            *action = Some(ChangeTreeAction::File(picked));
+        }
+    };
+    menu_separator(ui, p);
+    if kind != Changed::Deleted {
+        if kind == Changed::File {
+            take(file_menu::open_row(ui, p, offers, path));
+        }
+        take(file_menu::show_row(ui, p, offers, path, kind == Changed::Folder));
+        take(file_menu::use_rows(ui, p, path, kind == Changed::Folder));
+        take(file_menu::duplicate_row(ui, p, offers, path));
+    }
+    take(file_menu::discard_row(ui, p, offers, path));
 }
 
 /// Where the icon of a row stands. A folder of the Windows 2000 theme has a box in front of it.
@@ -3016,6 +3062,22 @@ struct DiffLayout<'a> {
     wrap_width: f32,
 }
 
+/// The open menu of a diff line.
+#[derive(Clone)]
+struct LineMenu {
+    at: Pos2,
+    /// Whether the menu has been on screen.
+    opened: bool,
+    line: String,
+    reference: Option<String>,
+}
+
+impl LineMenu {
+    fn id(ui: &Ui) -> egui::Id {
+        ui.scope_id().with("diff_line_menu")
+    }
+}
+
 #[derive(Default)]
 struct ReviewLine {
     reference: Option<String>,
@@ -3037,12 +3099,55 @@ impl ReviewLine {
         let side = if old { "old" } else { "new" };
         let id = ui.scope_id().with(("comment", path, side, line));
         let response = ui.interact(rect, id, Sense::click());
-        if response.clicked() {
-            self.reference = Some(format!("Review {path}:{line} ({side})\n> {content}\n"));
+        let reference = || format!("Review {path}:{line} ({side})\n> {content}\n");
+        if response.secondary_clicked() {
+            let at = response.interact_pointer_pos().unwrap_or_else(|| rect.center());
+            let reference = (!self.read_only).then(reference);
+            let menu = LineMenu { at, opened: false, line: content.to_owned(), reference };
+            ui.data_mut(|data| data.insert_temp(LineMenu::id(ui), menu));
         }
-        if response.hovered() {
+        if self.read_only {
+            return;
+        }
+        if response.clicked() {
+            self.reference = Some(reference());
+        }
+        if response.hovered() && !egui::Popup::is_any_open(ui.ctx()) {
             tooltip(response, p, "Add line to review draft", None);
         }
+    }
+
+    /// Shows the menu of the line that was clicked. It stays while the pointer is on other lines.
+    fn show_menu(&mut self, ui: &Ui, p: &Palette) {
+        let id = LineMenu::id(ui);
+        let Some(menu) = ui.data(|data| data.get_temp::<LineMenu>(id)) else { return };
+        let popup = id.with("popup");
+        if menu.opened && !egui::Popup::is_id_open(ui.ctx(), popup) {
+            ui.data_mut(|data| data.remove::<LineMenu>(id));
+            return;
+        }
+        egui::Popup::new(popup, ui.ctx().clone(), menu.at, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(Layout::top_down_justified(Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .gap(0.0)
+            .open_memory((!menu.opened).then_some(egui::SetOpenCommand::Bool(true)))
+            .show(|ui| {
+                ui.set_min_width(150.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let copy = MenuRow { icon: Some(Icon::Copy), label: "Copy line", ..Default::default() };
+                if menu_row(ui, p, copy).clicked() {
+                    write_clipboard_text(ui.ctx(), &menu.line);
+                    crate::browser::request_toast(ui.ctx(), Toast::done("Copied line"));
+                }
+                if let Some(reference) = &menu.reference {
+                    let add = MenuRow { icon: Some(Icon::MessageSquare), label: "Add to review draft", ..Default::default() };
+                    if menu_row(ui, p, add).clicked() {
+                        self.reference = Some(reference.clone());
+                    }
+                }
+            });
+        ui.data_mut(|data| data.insert_temp(id, LineMenu { opened: true, ..menu }));
     }
 }
 
@@ -3258,7 +3363,7 @@ fn show_diff_rows(
                     super::glass::paint_code_plate(ui.painter(), rect, p);
                 }
                 let row_hovered = !over_pinned && ui.rect_contains_pointer(rect);
-                if row_hovered && !review.read_only {
+                if row_hovered {
                     let target = match row {
                         FlatDiffRow::UnifiedLine { old_line, new_line, line_ref, .. } =>
                             Some((new_line.is_none(), new_line.or(*old_line), *line_ref)),
@@ -3364,6 +3469,7 @@ fn show_diff_rows(
                     Stroke::new(1.0, p.border),
                 );
             }
+            review.show_menu(ui, p);
         })
     });
 
@@ -4705,6 +4811,132 @@ mod tests {
         assert!(texts.iter().any(|t| t == "vite"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "cargo"), "{texts:?}");
         with_explorer_state(view_id(), |view| view.process_filter.clear());
+    }
+
+    fn menu_pass(ctx: &egui::Context, events: Vec<egui::Event>, show: &mut dyn FnMut(&mut Ui)) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+            time: Some(ctx.input(|i| i.time) + 0.05),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show(ui));
+        out.textures_delta.clear();
+        out
+    }
+
+    fn text_at(out: &egui::FullOutput, label: &str) -> Option<Pos2> {
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect().center()),
+            _ => None,
+        })
+    }
+
+    /// Clicks at `at`. Returns what was copied and the next frame.
+    fn menu_click(
+        ctx: &egui::Context,
+        at: Pos2,
+        button: egui::PointerButton,
+        show: &mut dyn FnMut(&mut Ui),
+    ) -> (Vec<String>, egui::FullOutput) {
+        let press = |pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+        let mut copied = Vec::new();
+        for event in [egui::Event::PointerMoved(at), press(true), press(false)] {
+            let out = menu_pass(ctx, vec![event], show);
+            copied.extend(out.platform_output.commands.into_iter().filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            }));
+        }
+        menu_pass(ctx, Vec::new(), show);
+        (copied, menu_pass(ctx, Vec::new(), show))
+    }
+
+    #[test]
+    fn a_changed_row_offers_what_its_state_allows() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let file = |name: &str, status| DiffTreeRow::File {
+            file_idx: 0, path: format!("src/{name}"), name: name.into(), status, additions: 1, deletions: 0, depth: 1,
+        };
+        let rows = [
+            DiffTreeRow::Folder {
+                dir_path: "src".into(), display_name: "src".into(), depth: 0, additions: 1, deletions: 0, collapsed: false,
+            },
+            file("kept.rs", FileStatusBadge::Modified),
+            file("gone.rs", FileStatusBadge::Deleted),
+        ];
+        let reviewed = std::collections::BTreeSet::new();
+        let cases: [(&str, &[&str], &[&str]); 3] = [
+            ("src", &["Copy full path", "Open in file manager", "Duplicate"], &["Download"]),
+            ("kept.rs", &["Open externally", "Show in file manager", "Add to message", "Download"], &[]),
+            ("gone.rs", &["Copy full path"], &["Open externally", "Download", "Duplicate", "Add to message"]),
+        ];
+        for (row, offered, missing) in cases {
+            let mut picked = None;
+            let mut show = |ui: &mut Ui| {
+                let action = show_changes_tree_rows(ui, &p, &rows, &reviewed, FileOffers::all(), |_, _, _| {});
+                if let Some(ChangeTreeAction::File(action)) = action {
+                    picked = Some(action);
+                }
+            };
+            let out = menu_pass(&ctx, Vec::new(), &mut show);
+            let at = text_at(&out, row).expect("the row");
+            let (_, out) = menu_click(&ctx, at, egui::PointerButton::Secondary, &mut show);
+            for label in offered {
+                assert!(text_at(&out, label).is_some(), "{row} has no {label:?}");
+            }
+            for label in missing {
+                assert!(text_at(&out, label).is_none(), "{row} has {label:?}");
+            }
+            menu_click(&ctx, text_at(&out, "Discard changes").expect("the last row"), egui::PointerButton::Primary, &mut show);
+            let path = if row == "src" { "src".to_owned() } else { format!("src/{row}") };
+            assert_eq!(picked, Some(FileAction::Discard(path)));
+        }
+    }
+
+    #[test]
+    fn a_diff_line_is_copied_from_its_menu() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let file: crate::protocol::ParsedDiffFile = serde_json::from_value(serde_json::json!({
+            "path": "notes.txt",
+            "hunks": [{ "oldStart": 1, "oldCount": 1, "newStart": 1, "newCount": 2, "lines": [
+                { "type": "context", "content": "first line" },
+                { "type": "add", "content": "  second line" },
+            ] }],
+        })).unwrap();
+        let files = [file];
+        for read_only in [false, true] {
+            let ctx = egui::Context::default();
+            let mut cache = DiffCache::default();
+            cache.ensure_fresh_single(&files[0], DiffViewMode::Unified);
+            let mut review = ReviewLine { read_only, ..Default::default() };
+            let mut pending = None;
+            let reviewed = std::collections::BTreeSet::new();
+            let mut show = |ui: &mut Ui| {
+                show_diff_rows(
+                    ui, &p, &mut cache, &files, &reviewed, &mut pending, &mut review, DiffViewMode::Unified, 12.0,
+                    "test_diff_menu",
+                );
+            };
+            menu_pass(&ctx, Vec::new(), &mut show);
+            let out = menu_pass(&ctx, Vec::new(), &mut show);
+            let at = text_at(&out, "  second line").expect("the line");
+            let (_, out) = menu_click(&ctx, at, egui::PointerButton::Secondary, &mut show);
+            let copy = text_at(&out, "Copy line").expect("the menu stays open");
+            assert_eq!(text_at(&out, "Add to review draft").is_none(), read_only);
+            let (copied, out) = menu_click(&ctx, copy, egui::PointerButton::Primary, &mut show);
+            assert_eq!(copied, ["  second line"]);
+            assert!(text_at(&out, "Copy line").is_none(), "the menu closes");
+            if !read_only {
+                let (_, out) = menu_click(&ctx, at, egui::PointerButton::Secondary, &mut show);
+                let add = text_at(&out, "Add to review draft").unwrap();
+                menu_click(&ctx, add, egui::PointerButton::Primary, &mut show);
+                assert!(review.reference.unwrap().starts_with("Review notes.txt:2 (new)"));
+            } else {
+                assert!(review.reference.is_none());
+            }
+        }
     }
 
     #[test]

@@ -2653,6 +2653,12 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         }
     });
     let clicked = rail.show(ui, state, p, "workspace_terminal_tabs", (left, cy), entries);
+    if let Some((kept, Action::CloseMore(which))) = clicked {
+        let ids = visible_tabs(state).enumerate().filter(|(place, _)| which.takes(kept, *place));
+        let ids = ids.map(|(_, terminal)| terminal.id.clone()).collect();
+        state.ask_to_close_terminals(ids);
+        return left + rail.width;
+    }
     let clicked = clicked.and_then(|(i, action)| Some((visible_tabs(state).nth(i)?.id.clone(), action)));
     match clicked {
         Some((id, Action::Close)) => {
@@ -2694,7 +2700,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         Some((_, Action::CloseSplitPane(pane_id))) => {
             state.close_split_pane(pane_id);
         }
-        None => {}
+        Some((_, Action::CloseMore(_))) | None => {}
     }
     left + rail.width
 }
