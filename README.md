@@ -10,7 +10,7 @@ Website: [https://hexu.ai](https://hexu.ai)
 
 ### Prebuilt releases
 
-Download the latest Linux binary/AppImage/Flatpak, Windows `.exe`, or macOS universal `.dmg` from [Releases](https://github.com/hexuai/hexu-ui/releases), or install via `hexu`:
+Download [raw binaries](https://github.com/hexuai/hexu-ui/releases) or [AppImage, Flatpak and universal DMG packages](https://github.com/hexuai/hexu/releases), or install via `hexu`:
 
 ```sh
 curl -fsSL https://hexu.ai/install.sh | sh
@@ -41,7 +41,7 @@ make ghostty
 | `mobile/` | Shared transport and FFI crate (`hexu-ui-mobile`) |
 | `web/` | WebAssembly browser build entrypoint and interactive demo |
 | `deps/ghostty/` | `libghostty-vt` C bridge for native terminals |
-| `assets/`, `linux/`, `macos/`, `windows/` | Icons, fonts, audio, Flatpak/AppImage, DMG, and Windows resource packaging |
+| `assets/`, `linux/`, `macos/`, `windows/` | Icons, fonts, audio, Linux dependencies, macOS app support, and Windows resource packaging |
 | `skills/` | Self-contained bundled UI skills (`hexu-ui`, `hexu-tidy`, `hexu-ui-tabbar`, `hexu-ui-plugin`, bug triage/fix) |
 | `bundled-plugins/manager/` | Bundled Manager plugin snapshot for standalone offline builds |
 | `vendor/` | Vendored `egui` / `eframe` / `wgpu-core` patches |

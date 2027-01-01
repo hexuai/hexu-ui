@@ -1740,7 +1740,8 @@ pub(crate) mod tests {
                     .iter()
                     .find(|(tag, name, _)| path == format!("/{REPO}/releases/download/{tag}/{name}"));
                 let (head, body) = match found {
-                    _ if path.starts_with(&format!("/repos/{REPO}/releases")) => match &api_json {
+                    _ if path.starts_with(&format!("/repos/{REPO}/releases"))
+                        || path.starts_with(&format!("/repos/{PACKAGES}/releases")) => match &api_json {
                         Some(json) => ("200 OK\r\nContent-Type: application/json".to_owned(), &json[..]),
                         None => ("403 Forbidden".to_owned(), &[][..]),
                     },
@@ -2419,6 +2420,19 @@ pub(crate) mod tests {
         assert_eq!(backoff_delay(1, Some(Duration::from_secs(5))), MIN_RETRY);
         assert_eq!(backoff_delay(1, Some(Duration::from_secs(300))), Duration::from_secs(300));
         assert_eq!(backoff_delay(1, Some(Duration::from_secs(999_999))), INTERVAL);
+    }
+
+    #[test]
+    fn appimage_lookup_ignores_installer_and_preview_releases() {
+        let asset = "hexu-ui-linux-x64.AppImage";
+        let body = serde_json::json!([
+            {"tag_name": "hexu-installer-v9.0.0", "draft": false, "prerelease": false, "assets": [{"name": asset}]},
+            {"tag_name": "hexu-packages-v3.0.0", "draft": false, "prerelease": true, "assets": [{"name": asset}]},
+            {"tag_name": "hexu-packages-v1.2.3-2", "draft": false, "prerelease": false, "assets": [{"name": asset}]}
+        ]);
+        let (base, seen) = serve_custom("hexu-installer-v9.0.0", Some(body.to_string().into_bytes()), vec![]);
+        assert_eq!(latest_tag_for_asset(&base, asset).unwrap(), "hexu-ui-v1.2.3-2");
+        assert!(seen.lock().unwrap()[0].starts_with("/repos/hexuai/hexu/releases?"));
     }
 
     #[test]

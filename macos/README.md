@@ -2,7 +2,7 @@
 
 From the repository root (Xcode, Rust 1.98+), `./macos/build.sh` builds the Rust desktop binary and AppKit handlers and ad-hoc signs `target/bench-fast/hexu.app`. Bundle ID `ai.hexu.app` and `Contents/MacOS/hexu-ui` stay fixed to keep permissions and preferences across upgrades.
 
-`make dmg` builds the universal DMG (macOS 13+, Apple silicon and Intel) in `dist/`. It needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and Zig 0.17+. Install the [Hexu server gateway](../docs/architecture.md#client-and-backend-boundary) separately to connect to a local workspace.
+The [distribution repository](https://github.com/hexuai/hexu/tree/main/packaging/macos) combines the two release binaries into a universal DMG for macOS 13 and later.
 
 Unsigned downloads need **System Settings → Privacy & Security → Open Anyway** once. The updater needs a writable installation directory. Allow **Privacy & Security → App Management** if macOS blocks the update. Updates without a developer certificate can prompt again for permissions such as microphone access.
 

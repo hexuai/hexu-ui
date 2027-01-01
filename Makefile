@@ -60,7 +60,7 @@ endif
 HEXU_UI_CODEGEN_UNITS ?= $(or $(CARGO_PROFILE_RELEASE_CODEGEN_UNITS),$(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$${NUMBER_OF_PROCESSORS:-16}"))
 HEXU_UI_CARGO_ENV += CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$(HEXU_UI_CODEGEN_UNITS)"
 
-.PHONY: help ghostty release check web web-check wire-check tree dist appimage flatpak dmg exe cross-windows clean
+.PHONY: help ghostty release check web web-check wire-check dist exe cross-windows clean
 
 help:
 	@echo "make ghostty        build pinned libghostty-vt static library"
@@ -69,9 +69,6 @@ help:
 	@echo "make web            build WebAssembly browser bundle"
 	@echo "make web-check      run WebAssembly host unit tests"
 	@echo "make dist           stage portable binary and .sha256 in dist/"
-	@echo "make appimage       build Linux AppImage in dist/"
-	@echo "make flatpak        build Linux Flatpak bundle in dist/"
-	@echo "make dmg            build universal macOS DMG in dist/"
 	@echo "make exe            stage Windows release .exe in dist/"
 	@echo "make cross-windows  cross-compile Windows x64 MSVC binary on Linux"
 
@@ -140,57 +137,10 @@ wire-check: ghostty
 	  TP1_C2S_OUT="$(TP_WIRE_DIR)/tp1-c2s.bin" TP3_C2S_OUT="$(TP_WIRE_DIR)/tp3-c2s.bin" $(CARGO) test --locked turbopaseo::
 	bun scripts/tp-wire-fixture.ts read "$(TP_WIRE_DIR)"
 
-HEXU_UI_TREE := $(BUILD_DIR)/hexu-ui/tree
-tree: release
-	rm -rf "$(HEXU_UI_TREE)"
-	install -Dm755 "$(BUILD_DIR)/hexu-ui/hexu-ui" -t "$(HEXU_UI_TREE)/bin"
-	install -Dm644 "$(ROOT)/assets/hexu.desktop" -t "$(HEXU_UI_TREE)/share/applications"
-	install -Dm644 "$(BUILD_DIR)/hexu-ui/hexu-ui-licenses.txt" -t "$(HEXU_UI_TREE)/share/licenses/hexu-ui"
-	@set -eu; for size in 16 32 48 64 128 256 512; do \
-	  install -Dm644 "$(ROOT)/assets/icons/$${size}x$$size/hexu.png" \
-	    -t "$(HEXU_UI_TREE)/share/icons/hicolor/$${size}x$$size/apps"; \
-	done
-
 HEXU_UI_PACKAGE = $(DIST_DIR)/hexu-ui-$(HOST_NAME)
 define sha256_beside
 	cd "$(DIST_DIR)" && $(SHA256SUM) "$(notdir $(1))" > "$(notdir $(1)).sha256"
 endef
-
-appimage: tree
-	@test "$(HOST_NAME)" = linux-x64 || { echo "AppImage is for linux-x64 only"; exit 1; }
-	@mkdir -p "$(DIST_DIR)"
-	@set -eu; stage=$$(mktemp -d "$(BUILD_DIR)/hexu-ui/AppDir.XXXXXX"); trap 'rm -rf "$$stage" "$$stage.squashfs"' EXIT; \
-	  chmod 755 "$$stage"; \
-	  cp -a "$(HEXU_UI_TREE)" "$$stage/usr"; \
-	  cp "$$stage/usr/share/applications/hexu.desktop" "$$stage/"; \
-	  cp "$$stage/usr/share/icons/hicolor/256x256/apps/hexu.png" "$$stage/"; \
-	  ln -s hexu.png "$$stage/.DirIcon"; \
-	  ln -s usr/bin/hexu-ui "$$stage/AppRun"; \
-	  mksquashfs "$$stage" "$$stage.squashfs" -root-owned -noappend -comp zstd -b 1M -quiet -no-progress; \
-	  cat "$(HEXU_UI_PARTS)/runtime-x86_64" "$$stage.squashfs" > "$(HEXU_UI_PACKAGE).AppImage"
-	chmod 755 "$(HEXU_UI_PACKAGE).AppImage"
-	$(call sha256_beside,$(HEXU_UI_PACKAGE).AppImage)
-
-flatpak: tree
-	@mkdir -p "$(DIST_DIR)"
-	flatpak-builder --force-clean --disable-rofiles-fuse --default-branch=stable --state-dir="$(BUILD_DIR)/flatpak/state" \
-	  --repo="$(BUILD_DIR)/flatpak/repo" "$(BUILD_DIR)/flatpak/app" "$(ROOT)/linux/ai.hexu.app.yml"
-	flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-	  "$(BUILD_DIR)/flatpak/repo" "$(HEXU_UI_PACKAGE).flatpak" ai.hexu.app stable
-	$(call sha256_beside,$(HEXU_UI_PACKAGE).flatpak)
-
-dmg: HEXU_UI_PACKAGE = $(DIST_DIR)/hexu-ui-macos
-dmg:
-	@mkdir -p "$(DIST_DIR)"
-	HEXU_UI_PROFILE=release HEXU_UI_ARCHS="arm64 x86_64" CARGO_TARGET_DIR="$(HEXU_UI_TARGET)" "$(ROOT)/macos/build.sh"
-	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
-	  cp -R "$(HEXU_UI_TARGET)/release/hexu.app" "$$stage/"; \
-	  ln -s /Applications "$$stage/Applications"; \
-	  for try in 1 2 3; do \
-	    hdiutil create -ov -volname hexu -srcfolder "$$stage" -format ULFO "$(HEXU_UI_PACKAGE).dmg" && break; \
-	    test $$try -lt 3; sleep 5; \
-	  done
-	$(call sha256_beside,$(HEXU_UI_PACKAGE).dmg)
 
 dist: release
 	@mkdir -p "$(DIST_DIR)"
