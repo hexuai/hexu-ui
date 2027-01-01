@@ -5,7 +5,7 @@ use super::daybreak::{
 use super::plugins::{aot_select_tooltip, parse_max_percent, parse_trailing_percent};
 use super::usage::{account_gauge, api_session_metrics, show_api_session_summary};
 use super::{
-    Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_account_pills,
+    Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_pills,
     model_usage_row_height, options_menu_pill, permission_mode_menu_rows,
     permission_mode_menu_width, permission_mode_pill, picker_summary, quota_gauge,
     show_model_usage_submenu, show_options_menu, show_subscription_usage_card, usage_tone,
@@ -287,7 +287,7 @@ pub(super) fn show_agent_settings(
             .and_then(|id| agent.accounts.iter().find(|a| a.id == id));
         let text = match used {
             _ if running.is_some() => std::borrow::Cow::Owned(format!("{} → {base}", running.unwrap().label)),
-            Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}%")),
+            Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}% used")),
             None => std::borrow::Cow::Borrowed(base),
         };
         pills.push(Pill {
@@ -352,7 +352,7 @@ pub(super) fn show_agent_settings(
         });
         pills.len() - 1
     });
-    let widths = fit_account_pills(ui, &mut pills, account_at.filter(|_| used.is_some()));
+    let widths = fit_pills(ui, &pills);
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,

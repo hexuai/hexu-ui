@@ -18,7 +18,10 @@ impl AgentProfile {
                 .iter()
                 .find(|e| e.provider == self.provider)
                 .and_then(|e| e.modes.as_ref()?.iter().find(|m| m.id == *id));
-            parts.push(mode.map_or(id, |m| &m.label).clone());
+            parts.push(mode.map_or_else(
+                || crate::protocol::AgentMode::from_raw(id.clone(), None, None).label,
+                |mode| mode.label.clone(),
+            ));
         }
         if let Some(id) = &self.thinking_option_id {
             let options = providers

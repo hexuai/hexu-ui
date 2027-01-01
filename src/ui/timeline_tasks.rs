@@ -2453,7 +2453,10 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                 let mode = snap.current_mode_id.as_deref().map(|id| {
                     let modes = snap.available_modes.as_deref().unwrap_or_default();
                     let mode = modes.iter().find(|mode| mode.id == id);
-                    mode.map_or(id, |mode| mode.label.as_str()).to_owned()
+                    mode.map_or_else(
+                        || crate::protocol::AgentMode::from_raw(id.to_string(), None, None).label,
+                        |mode| mode.label.clone(),
+                    )
                 });
                 let project = workspace.map_or(&*entry.project_label, |ws| ws.effective_project_name());
                 let provider = provider_name(&state.providers, &snap.provider);
@@ -2475,7 +2478,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                     let used = usage.context_window_used_tokens;
                     let context = used.zip(usage.context_window_max_tokens).map(|(used, max)| {
                         let percent = 100.0 * used as f64 / max.max(1) as f64;
-                        format!("{} of {} ({percent:.0}%)", format_tokens(used), format_tokens(max))
+                        format!("{} of {} ({percent:.0}% used)", format_tokens(used), format_tokens(max))
                     });
                     let facts = [
                         ("Context", context),

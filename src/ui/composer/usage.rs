@@ -1,5 +1,5 @@
 use crate::icons::Icon;
-use crate::plugins::{SubscriptionAccount, UsageWindow};
+use crate::plugins::{SubscriptionAccount, UsageWindow, quota_window_label};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
     IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, Tone, menu_opened, menu_row, menu_row_height,
@@ -127,8 +127,7 @@ fn group_usage_windows(account: &SubscriptionAccount) -> Vec<(Option<&'static st
     vec![(None, rows)]
 }
 
-/// Normalises a window label for the compact usage popover (`"5-hour"` -> `"5h limit"`,
-/// `"Weekly"` -> `"Weekly limit"`, stripping redundant pool prefixes when grouped).
+/// Drops the pool prefix when the same name appears in a section heading.
 fn usage_window_display_label(window: &UsageWindow, grouped: bool) -> String {
     let mut raw = window.label.trim();
     if grouped {
@@ -154,26 +153,47 @@ fn usage_window_display_label(window: &UsageWindow, grouped: bool) -> String {
             }
         }
     }
-    let lower = raw.to_ascii_lowercase();
-    if lower == "5-hour" || lower == "5h" || lower == "5 hour" || lower == "5 hours" {
-        "5h limit".to_owned()
-    } else if lower == "weekly" || lower == "7-day" || lower == "7d" {
-        "Weekly limit".to_owned()
-    } else if raw.is_empty() {
-        let id = window.id.to_ascii_lowercase();
-        if id.contains("5h") || id.contains("five") || id.contains("hour") {
-            "5h limit".to_owned()
-        } else if id.contains("week") {
-            "Weekly limit".to_owned()
-        } else {
-            "Limit".to_owned()
-        }
+    if raw != window.label.trim() {
+        quota_window_label(raw).to_owned()
     } else {
-        raw.to_owned()
+        window.display_label().to_owned()
     }
 }
 
-/// Paints the Antigravity-style usage breakdown (grouped limits, reset times, and usage rings).
+pub(crate) fn usage_supplements(usage: &crate::plugins::AccountUsage) -> impl Iterator<Item = (Tone, String)> {
+    let mut credits_text = None;
+    let mut agy = None;
+    let mut extra_text = None;
+    if let Some(credits) = &usage.credits {
+        let text = if credits.unlimited {
+            "Unlimited credits".into()
+        } else {
+            credits.balance.map_or_else(|| "Credits available".into(), |n| format!("{n} credits left"))
+        };
+        credits_text = Some((Tone::Info, text));
+    }
+    if let Some(n) = usage.agy_credits {
+        agy = Some((
+            Tone::Info,
+            format!("{n} AI credits left{}", if usage.agy_credits_cached { " (cached)" } else { "" }),
+        ));
+    }
+    if let Some(extra) = usage.extra_usage.as_ref().filter(|e| e.enabled) {
+        let code = extra.currency.as_deref().unwrap_or_default();
+        let scale = if matches!(code, "JPY" | "KRW") { 1.0 } else { 100.0 };
+        let mut text = "Extra usage on".to_owned();
+        if let Some(spend) = extra.spend {
+            text.push_str(&format!(" · {:.2} {code} spent", spend / scale));
+        }
+        if let Some(limit) = extra.limit {
+            text.push_str(&format!(" of {:.2} {code}", limit / scale));
+        }
+        extra_text = Some((Tone::Neutral, text));
+    }
+    [credits_text, agy, extra_text].into_iter().flatten()
+}
+
+/// Paints quota windows, credit balances, and reset countdowns.
 /// Returns whether the user clicked the refresh button.
 fn show_usage_panel(
     ui: &mut Ui,
@@ -223,16 +243,12 @@ fn show_usage_panel(
         }
     }
 
-    if let Some(u) = account.usage.as_ref().filter(|_| account.status != "signed_out") {
-        if let Some(c) = &u.credits {
-            if c.unlimited {
-                ui.label(muted(p, "Unlimited credits"));
-            } else if let Some(n) = c.balance {
-                ui.label(muted(p, format!("{n} credits left")));
-            }
-        }
-        if let Some(n) = u.agy_credits {
-            ui.label(muted(p, format!("{n} AI credits left")));
+    if let Some(plan) = account.plan_name() {
+        crate::ui::widgets::badge(ui, p, Tone::Neutral, &plan);
+    }
+    if let Some(u) = account.usage.as_ref().filter(|_| account.problem().is_none()) {
+        for (tone, text) in usage_supplements(u) {
+            ui.label(muted(p, text).color(tone.color(p)));
         }
         if u.cached || u.error.is_some() {
             ui.label(muted(p, "Stale usage"));
@@ -240,7 +256,7 @@ fn show_usage_panel(
     }
     let groups = group_usage_windows(account);
     // Old figures of a signed-out account would look current.
-    if groups.is_empty() || account.status == "signed_out" {
+    if groups.is_empty() || account.problem().is_some() {
         ui.add_space(4.0);
         let msg = account
             .usage
@@ -282,22 +298,19 @@ fn show_usage_panel(
             if wi > 0 {
                 ui.add_space(4.0);
             }
-            let used = current_percent(window).clamp(0.0, 100.0);
+            let used = current_percent(window);
             let reset = window
                 .resets_at
                 .as_deref()
                 .and_then(crate::ui::plugins::time_until);
-            let row_h = ui_row(if reset.is_some() { 34.0 } else { 20.0 });
+            let max = account.ceiling(window);
+            let row_h = ui_row(if reset.is_some() || max < 100.0 { 34.0 } else { 20.0 });
             let (row, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
             let top_y = row.top() + ui_row(10.0);
             let (frac, ring_color) = quota_gauge(p, used);
             let pct_color = usage_tone(used).map_or(p.foreground_muted, |tone| tone.color(p));
             let pct_color = p.status_text(pct_color, p.surface1);
-            let max = account.ceiling(window);
-            let mut pct_text = format!("{used:.0}% used · {:.0}% left", (max - used).max(0.0));
-            if max < 100.0 {
-                pct_text.push_str(&format!(" · Max {max:.0}%"));
-            }
+            let pct_text = format!("{used:.0}% used");
             let ring_r = 6.5;
             let ring_center = Pos2::new(row.right() - ring_r - 1.5, top_y);
             paint_quota_ring(ui, p, ring_center, ring_r, 2.0, frac, ring_color);
@@ -319,16 +332,22 @@ fn show_usage_panel(
                 ui_font(Weight::Regular, 12.5),
                 p.foreground_muted,
             );
-            if let Some(left) = reset {
-                paint_truncated_text(
-                    ui.painter(),
-                    row.left(),
-                    row.top() + ui_row(26.0),
-                    row.width() - 4.0,
-                    &format!("Resets in {left}"),
-                    ui_font(Weight::Regular, 11.5),
-                    p.foreground_extra_muted,
-                );
+            let reset = reset.map(|left| format!("Resets in {left}"));
+            let cap = (max < 100.0).then(|| format!("Max {max:.0}%"));
+            match (reset, cap) {
+                (None, None) => {}
+                (reset, cap) => {
+                    let detail = [reset, cap].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                    paint_truncated_text(
+                        ui.painter(),
+                        row.left(),
+                        row.top() + ui_row(26.0),
+                        row.width() - 4.0,
+                        &detail,
+                        ui_font(Weight::Regular, 11.5),
+                        p.foreground_extra_muted,
+                    );
+                }
             }
         }
     }
@@ -461,19 +480,16 @@ pub(crate) fn show_model_usage_submenu(
     refresh
 }
 
-fn current_percent(window: &UsageWindow) -> f64 {
-    if let Some(at) = window.resets_at.as_deref().and_then(|s| s.parse::<jiff::Timestamp>().ok()) {
-        let left = at.as_second() - jiff::Timestamp::now().as_second();
-        if left <= 0 {
-            return 0.0;
-        }
-        crate::pane::changes_in(left);
+pub(crate) fn current_percent(window: &UsageWindow) -> f64 {
+    let now = jiff::Timestamp::now().as_second();
+    if let Some(at) = window.reset_second().filter(|&at| at > now) {
+        crate::pane::changes_in(at - now);
     }
-    window.used_percent
+    window.used_at(now)
 }
 
 pub(crate) fn current_usage(account: &SubscriptionAccount) -> Option<f64> {
-    if account.status == "signed_out" {
+    if account.is_api() || account.paused() || account.problem().is_some() {
         return None;
     }
     account.summary_windows().map(current_percent).max_by(f64::total_cmp)
@@ -492,11 +508,7 @@ pub(crate) fn picker_summary(account: &SubscriptionAccount) -> Option<String> {
     let mut windows: Vec<_> = account.summary_windows().collect();
     windows.sort_by_key(|w| w.rank());
     for w in windows {
-        let name = match w.label.as_str() {
-            "5 hours" | "5-hour window" => "5-hour",
-            "7d" | "7-day" => "Weekly",
-            label => label,
-        };
+        let name = w.display_label();
         let left = (account.ceiling(w) - current_percent(w)).max(0.0);
         parts.push(format!("{name} {left:.0}% left"));
     }
@@ -536,24 +548,21 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
         let left = (account.ceiling(window) - current_percent(window)).max(0.0);
         parts.push(format!(
             "{} {left:.0}% left{}",
-            window.label,
+            window.display_label(),
             reset.map_or_else(String::new, |time| format!(" (resets in {time})"))
         ));
     }
     if let Some(usage) = &account.usage {
-        if let Some(c) = &usage.credits {
-            if c.unlimited {
-                parts.push("Unlimited credits".into());
-            } else if let Some(n) = c.balance {
-                parts.push(format!("{n} credits"));
-            }
-        }
+        parts.extend(usage_supplements(usage).map(|(_, text)| text));
         if usage.cached || usage.error.is_some() {
             parts.push("Stale usage".into());
         }
     }
+    if let Some(plan) = account.plan_name() {
+        parts.push(plan);
+    }
     if parts.is_empty() {
-        account.plan_name().unwrap_or_else(|| "No usage data".to_owned())
+        "No usage data".to_owned()
     } else {
         parts.join(" · ")
     }
@@ -591,6 +600,87 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn provider_accounts_share_quota_copy_and_thresholds() {
+        for (family, label, expected) in [
+            ("claude", "5 hours", "5-hour"),
+            ("codex", "7d", "Weekly"),
+            ("antigravity", "Weekly limit", "Weekly"),
+            ("opencode", "daily limit", "Daily"),
+            ("grok", "weekly", "Weekly"),
+            ("pi", "24h", "Daily"),
+            ("omp", "5h", "5-hour"),
+            ("microagent", "30d", "Monthly"),
+            ("glm", "7-day", "Weekly"),
+            ("kimi", "5-hour window", "5-hour"),
+            ("minimax", "5-hour", "5-hour"),
+            ("openrouter", "monthly limit", "Monthly"),
+            ("codex-cloud", "weekly", "Weekly"),
+        ] {
+            let id = if family == "antigravity" { "agy-gemini-weekly" } else { "primary" };
+            let mut account: SubscriptionAccount = serde_json::from_value(json!({
+                "id": "a", "family": family, "label": "Work", "status": "ready", "plan": "pro",
+                "usage": {
+                    "windows": [
+                        {"id": id, "label": label, "usedPercent": 79},
+                        {"id": "secondary", "label": "Monthly", "usedPercent": 92}
+                    ],
+                    "credits": {"balance": 5}
+                }
+            })).unwrap();
+            assert_eq!(group_usage_windows(&account)[0].1[0].1, expected, "{family}");
+            let detail = account_detail(&account);
+            assert!(detail.contains(&format!("{expected} 21% left")), "{family}: {detail}");
+            assert!(detail.contains("5 credits left · Pro"), "{family}: {detail}");
+            let used = current_usage(&account).unwrap();
+            if family == "antigravity" {
+                assert_eq!(usage_tone(used), Some(Tone::Warning));
+            } else {
+                assert_eq!(usage_tone(used), Some(Tone::Danger));
+            }
+            account.status = "expired".into();
+            assert_eq!(current_usage(&account), None);
+            assert_eq!(account_detail(&account), "Expired");
+            account.status = "ready".into();
+            account.auth = "api".into();
+            assert_eq!(current_usage(&account), None);
+            assert_eq!(account_detail(&account), "API account");
+        }
+    }
+
+    #[test]
+    fn account_card_renders_multi_window_usage_with_explicit_direction() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let account: SubscriptionAccount = serde_json::from_value(json!({
+            "id": "work",
+            "family": "codex",
+            "label": "Work",
+            "plan": "pro",
+            "quotaCeilings": {"five_hour": 80},
+            "usage": {
+                "windows": [
+                    {"id": "five_hour", "label": "Session", "usedPercent": 75},
+                    {"id": "weekly", "label": "7d", "usedPercent": 90}
+                ],
+                "credits": {"balance": 10},
+                "extraUsage": {"enabled": true, "spend": 120, "limit": 500, "currency": "USD"}
+            }
+        })).unwrap();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(USAGE_PANEL_WIDTH);
+            show_subscription_usage_card(ui, &state.palette, &account, false);
+        });
+        let texts: Vec<_> = output.shapes.iter().filter_map(|item| match &item.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect();
+        for expected in ["Usage · Work", "Pro", "10 credits left", "5-hour", "75% used", "Max 80%", "Weekly", "90% used"] {
+            assert!(texts.contains(&expected), "missing {expected}: {texts:?}");
+        }
+        assert!(texts.iter().any(|text| text.contains("Extra usage on")));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn usage_panel_groups_antigravity_pools_and_formats_labels() {
         let account: SubscriptionAccount = serde_json::from_value(json!({
             "id": "agy-1",
@@ -612,12 +702,12 @@ mod tests {
         assert_eq!(groups[0].0, Some("Gemini models"));
         assert_eq!(
             groups[0].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
-            vec!["5h limit", "Weekly limit"]
+            vec!["5-hour", "Weekly"]
         );
         assert_eq!(groups[1].0, Some("Claude and GPT models"));
         assert_eq!(
             groups[1].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
-            vec!["5h limit", "Weekly limit"]
+            vec!["5-hour", "Weekly"]
         );
 
         let claude: SubscriptionAccount = serde_json::from_value(json!({
@@ -637,7 +727,7 @@ mod tests {
         assert_eq!(claude_groups[0].0, None);
         assert_eq!(
             claude_groups[0].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
-            vec!["5h limit", "Weekly limit"]
+            vec!["5-hour", "Weekly"]
         );
 
         let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Antigravity);

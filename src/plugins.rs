@@ -242,16 +242,52 @@ fn read_window_label<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String
     Ok(String::deserialize(from)?.replace("Gemini Models", "Gemini models"))
 }
 
+/// Canonical display copy for equivalent quota windows. Keep custom pool names.
+pub(crate) fn quota_window_label(raw: &str) -> &str {
+    let raw = raw.trim();
+    match raw.to_ascii_lowercase().as_str() {
+        "5h" | "5-hour" | "5 hour" | "5 hours" | "five hours" | "five_hour"
+        | "five-hour" | "5-hour window" | "5h limit" => "5-hour",
+        "week" | "weekly" | "weekly limit" | "7-day" | "7d" | "seven_day" => "Weekly",
+        "day" | "daily" | "daily limit" | "24h" | "1d" => "Daily",
+        "month" | "monthly" | "monthly limit" | "30-day" | "30d" => "Monthly",
+        "credits" => "Credits",
+        "extra_usage" | "extra usage" => "Extra usage",
+        _ => raw,
+    }
+}
+
 impl UsageWindow {
-    /// The place in a list: hours, then the whole week, then the week of single models.
+    pub(crate) fn display_label(&self) -> &str {
+        match (self.id.as_str(), self.label.trim()) {
+            ("five_hour" | "five-hour", "" | "Session") => "5-hour",
+            (_, "") => match quota_window_label(&self.id) {
+                label @ ("5-hour" | "Daily" | "Weekly" | "Monthly" | "Credits" | "Extra usage") => label,
+                _ => "Limit",
+            },
+            (_, label) => quota_window_label(label),
+        }
+    }
+
+    pub(crate) fn reset_second(&self) -> Option<i64> {
+        self.resets_at.as_deref()?.parse::<jiff::Timestamp>().ok().map(|at| at.as_second())
+    }
+
+    pub(crate) fn used_at(&self, now: i64) -> f64 {
+        if self.reset_second().is_some_and(|at| at <= now) {
+            return 0.0;
+        }
+        self.used_percent.clamp(0.0, 100.0)
+    }
+
+    /// Short windows first, then longer windows and custom pools.
     pub fn rank(&self) -> u8 {
-        let label = self.label.to_lowercase();
-        if label.contains("hour") {
-            0
-        } else if label.trim() == "weekly" {
-            1
-        } else {
-            2
+        match quota_window_label(self.display_label().rsplit(" · ").next().unwrap_or_default()) {
+            "5-hour" => 0,
+            "Daily" => 1,
+            "Weekly" => 2,
+            "Monthly" => 3,
+            _ => 4,
         }
     }
 }
@@ -506,15 +542,16 @@ impl SubscriptionAccount {
                 window.id.starts_with("agy-gemini-")
             } else {
                 matches!(window.id.as_str(), "five_hour" | "seven_day" | "primary" | "secondary")
-                    || window.rank() <= 1
+                    || matches!(window.display_label(), "5-hour" | "Daily" | "Weekly" | "Monthly")
                     || window.id.is_empty()
             }
         })
     }
 
     pub fn max_used_percent(&self) -> Option<f64> {
+        let now = jiff::Timestamp::now().as_second();
         self.summary_windows()
-            .map(|window| window.used_percent)
+            .map(|window| window.used_at(now))
             .max_by(f64::total_cmp)
     }
 }

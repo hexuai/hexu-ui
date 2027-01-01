@@ -562,8 +562,8 @@ pub(super) fn editor(
                 windows.sort_by_key(|w| w.rank());
                 for w in windows {
                     let selected = v["windowId"] == w.id;
-                    let detail = format!("{:.0}% used", w.used_percent);
-                    let row = MenuRow { label: &w.label, detail: &detail, selected, ..Default::default() };
+                    let detail = format!("{:.0}% used", crate::ui::composer::current_percent(w));
+                    let row = MenuRow { label: w.display_label(), detail: &detail, selected, ..Default::default() };
                     if menu_row(ui, p, row).clicked() {
                         v["windowId"] = json!(w.id);
                         v["percent"] = json!(a.map_or(100.0, |a| a.ceiling(w)) as u8);

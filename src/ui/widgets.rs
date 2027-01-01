@@ -3461,8 +3461,12 @@ pub fn thinking_menu(
 ) -> Option<String> {
     let usage = mode_rates::lookup(provider, model);
     let mut picked = None;
-    for option in options {
-        let row = thinking_menu_row(option, selected, provider, model, usage);
+    let mut rows: Vec<_> = options
+        .iter()
+        .map(|option| (option, thinking_menu_row(option, selected, provider, model, usage)))
+        .collect();
+    rows.sort_by_key(|(option, row)| (row.effort_bars.unwrap_or(u8::MAX), option.label != "Very low"));
+    for (option, row) in rows {
         if menu_row(ui, p, row).clicked() {
             picked = Some(option.id.clone());
         }

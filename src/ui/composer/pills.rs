@@ -20,21 +20,6 @@ pub fn fit_pills(ui: &Ui, pills: &[Pill<'_>]) -> Vec<f32> {
     widths
 }
 
-pub(in crate::ui) fn fit_account_pills(ui: &Ui, pills: &mut [Pill<'_>], usage_at: Option<usize>) -> Vec<f32> {
-    let mut widths = measure_pills(ui, pills);
-    let available = ui.available_width();
-    let gap = ui.spacing().item_spacing.x;
-    if let Some(i) = usage_at {
-        let long = format!("{} used", pills[i].text);
-        let wide = pill_text_width(ui, &long);
-        if use_wider_pill(&mut widths, i, wide, available, gap) {
-            pills[i].text = long.into();
-        }
-    }
-    shrink_to_fit(&mut widths, available, gap);
-    widths
-}
-
 fn pill_text_width(ui: &Ui, text: &str) -> f32 {
     let font = ui_font(Weight::Regular, 13.0);
     let galley = crate::ui::widgets::cached_no_wrap_galley(ui.painter(), text, font, Color32::WHITE);
@@ -51,14 +36,6 @@ fn pill_row_width(widths: &[f32], gap: f32) -> f32 {
     const TEXT_EXTRA: f32 = 22.0;
     widths.iter().map(|w| ICON_ONLY + if *w > 0.0 { w + TEXT_EXTRA } else { 0.0 }).sum::<f32>()
         + gap * widths.len().saturating_sub(1) as f32
-}
-
-fn use_wider_pill(widths: &mut [f32], i: usize, wide: f32, available: f32, gap: f32) -> bool {
-    if pill_row_width(widths, gap) + wide - widths[i] > available {
-        return false;
-    }
-    widths[i] = wide;
-    true
 }
 
 /// Drops texts from the last pill backwards until the row fits `available`, then cuts the first.
@@ -84,18 +61,6 @@ fn shrink_to_fit(widths: &mut [f32], available: f32, gap: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn account_usage_uses_the_longest_label_that_fits_the_row() {
-        let mut widths = [60.0, 40.0, 70.0];
-        assert!(!use_wider_pill(&mut widths, 2, 100.0, 350.0, 2.0));
-        assert_eq!(widths, [60.0, 40.0, 70.0]);
-        shrink_to_fit(&mut widths, 250.0, 2.0);
-        assert_eq!(widths[2], 0.0);
-        let mut widths = [60.0, 40.0, 70.0];
-        assert!(use_wider_pill(&mut widths, 2, 100.0, 360.0, 2.0));
-        assert_eq!(widths, [60.0, 40.0, 100.0]);
-    }
 
     #[test]
     fn pills_keep_their_text_when_the_row_fits() {

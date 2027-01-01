@@ -28,13 +28,12 @@ pub use editor::{
 pub use layout::*;
 pub(super) use markdown::{MarkdownColors, style_editor_markdown};
 pub(super) use options::*;
-pub(super) use pills::fit_account_pills;
 pub use pills::{Pill, fit_pills};
 pub use status::{changed_lines, latest_todos};
 pub use usage::usage_tone;
 pub(crate) use usage::{
-    USAGE_PANEL_WIDTH, account_detail, current_usage, model_usage_row_height, picker_summary, quota_gauge,
-    show_model_usage_submenu, show_subscription_usage_card,
+    USAGE_PANEL_WIDTH, account_detail, current_percent, current_usage, model_usage_row_height, picker_summary, quota_gauge,
+    show_model_usage_submenu, show_subscription_usage_card, usage_supplements,
 };
 pub(in crate::ui) use microvm::draft as draft_microvm;
 pub use view::show_composer;

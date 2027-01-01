@@ -232,14 +232,10 @@ fn level_color(p: &Palette, level: u8) -> Color32 {
 }
 
 fn effort_name(effort: &str) -> String {
-    match effort {
-        "" => "Not recorded".to_owned(),
-        "xhigh" => "Extra high".to_owned(),
-        other => {
-            let mut letters = other.chars();
-            let first = letters.next().into_iter().flat_map(char::to_uppercase);
-            first.chain(letters).collect()
-        }
+    if effort.is_empty() {
+        "Not recorded".to_owned()
+    } else {
+        crate::protocol::thinking_label(effort)
     }
 }
 

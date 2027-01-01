@@ -5,7 +5,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, MenuRow, SelectStyle, Tone, cached_no_wrap_galley, menu_caption, menu_row,
     menu_row_height, menu_separator, menu_width, paint_hover, paint_icon, paint_truncated_text,
-    permission_mode_icon, permission_mode_icon_for, permission_mode_menu_tint,
+    permission_mode_icon_for, permission_mode_menu_tint,
     permission_mode_pill_tint, permission_mode_tone, row_galley_top, select, tooltip,
     wrapped_galley,
 };
@@ -43,20 +43,23 @@ pub(in crate::ui) fn permission_mode_pill<'a>(
     modes: &'a [AgentMode],
     selected_id: Option<&'a str>,
 ) -> Pill<'a> {
-    let selected_mode = selected_id
-        .and_then(|id| modes.iter().find(|m| m.id == id))
-        .or_else(|| modes.first());
-    let text = selected_id
-        .and_then(|id| modes.iter().find(|m| m.id == id))
-        .map(|m| m.label.as_str())
-        .or(selected_id)
-        .or_else(|| selected_mode.map(|m| m.label.as_str()))
-        .unwrap_or("Default");
-    let icon = selected_mode.map_or_else(
-        || permission_mode_icon(selected_id.unwrap_or_default()),
-        permission_mode_icon_for,
-    );
-    let tint = selected_mode.and_then(|mode| permission_mode_pill_tint(p, mode));
+    let selected_mode = match selected_id {
+        Some(id) => modes.iter().find(|mode| mode.id == id),
+        None => modes.first(),
+    };
+    let fallback = selected_id
+        .filter(|_| selected_mode.is_none())
+        .map(|id| AgentMode::from_raw(id.to_owned(), None, None));
+    let mode = selected_mode.or(fallback.as_ref());
+    let text = if let Some(mode) = selected_mode {
+        std::borrow::Cow::Borrowed(mode.label.as_str())
+    } else if let Some(mode) = &fallback {
+        std::borrow::Cow::Owned(mode.label.clone())
+    } else {
+        std::borrow::Cow::Borrowed("Default")
+    };
+    let icon = mode.map_or(Icon::ShieldCheck, permission_mode_icon_for);
+    let tint = mode.and_then(|mode| permission_mode_pill_tint(p, mode));
     let desc = selected_mode
         .and_then(|m| m.description.as_deref())
         .map(str::trim)
@@ -68,7 +71,7 @@ pub(in crate::ui) fn permission_mode_pill<'a>(
     Pill {
         icon,
         brand: None,
-        text: std::borrow::Cow::Borrowed(text),
+        text,
         tooltip,
         tint,
         gauge: None,
@@ -249,14 +252,20 @@ pub(in crate::ui) fn option_control_pill<'a>(
 
 /// Filters `controls` to those that can be rendered in the composer options menu.
 fn usable_option_controls(controls: &[AgentOptionControl]) -> Vec<&AgentOptionControl> {
-    controls
+    let mut usable: Vec<_> = controls
         .iter()
         .filter(|control| match control {
             AgentOptionControl::Toggle { key, .. } => !key.is_empty(),
             AgentOptionControl::Select { key, choices, .. } => !key.is_empty() && !choices.is_empty(),
             AgentOptionControl::Unknown => false,
         })
-        .collect()
+        .collect();
+    usable.sort_by_key(|control| match control.key() {
+        Some(key) if is_speed_control_key(key) => 0,
+        Some("plan_mode") => 1,
+        _ => 2,
+    });
+    usable
 }
 
 /// Returns `(value_label, rate_detail)` for summarizing `control` in tooltips and headers.
