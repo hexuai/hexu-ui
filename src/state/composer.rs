@@ -210,23 +210,20 @@ impl AppState {
             return;
         }
 
-        // Handle `/bp-timeline [1|2|3]` (Better Paseo agent steps level)
-        if self.use_builtin_better_paseo()
-            && (text == "/bp-timeline" || text.starts_with("/bp-timeline "))
-        {
-            let arg = text.strip_prefix("/bp-timeline").unwrap_or("").trim();
+        if text == "/timeline" || text.starts_with("/timeline ") {
+            let arg = text.strip_prefix("/timeline").unwrap_or("").trim();
             let next = match arg {
-                "" => self.config.better_paseo.agent_steps.next(),
+                "" => self.config.timeline_tasks.agent_steps.next(),
                 "1" | "simple" => crate::config::AgentStepsLevel::Simple,
                 "2" | "standard" => crate::config::AgentStepsLevel::Standard,
                 "3" | "detailed" => crate::config::AgentStepsLevel::Detailed,
                 _ => {
-                    self.show_toast(Toast::warning("Use /bp-timeline with 1, 2 or 3"));
+                    self.show_toast(Toast::warning("Use /timeline with 1, 2 or 3"));
                     return;
                 }
             };
-            self.config.better_paseo.enabled = true;
-            self.config.better_paseo.agent_steps = next;
+            self.config.timeline_tasks.enabled = true;
+            self.config.timeline_tasks.agent_steps = next;
             self.config.save();
             self.composer_text.clear();
             self.show_toast(Toast::done(format!("Agent steps: {}", next.label())));
@@ -751,7 +748,7 @@ impl AppState {
         let all = [
             (ui.use_yolo(), "yolo", "[off|log]", "Approve requests of agents without asking"),
             (daybreak, "daybreak", "[on|off]", "Turn Daybreak on or off for this chat"),
-            (self.use_builtin_better_paseo(), "bp-timeline", "[1|2|3]", "Choose how much detail agent steps show"),
+            (true, "timeline", "[1|2|3]", "Choose how much detail agent steps show"),
         ];
         let shown = all.into_iter().filter(|(is_on, ..)| *is_on);
         shown

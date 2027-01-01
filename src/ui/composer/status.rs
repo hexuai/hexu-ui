@@ -193,7 +193,7 @@ pub(super) fn show_status_pills(
         action = Some(heartbeat_action);
     }
 
-    if let Some(current) = state.config.use_better_paseo_agent_steps() {
+    if let Some(current) = state.config.timeline_tasks.use_agent_steps() {
         let popup_id = ui.make_persistent_id("composer_steps");
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         // In a narrow conversation the name would push the last pill to a line of its own.

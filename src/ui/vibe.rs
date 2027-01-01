@@ -2200,8 +2200,7 @@ fn tail(text: &str, max: usize) -> &str {
 }
 
 fn show_stream(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
-    let is_builtin = state.use_builtin_better_paseo();
-    let extras = &state.config.better_paseo;
+    let extras = &state.config.timeline_tasks;
     let opts = TimelineOpts {
         content_width: state.config.content_width,
         user_bubble_percent: state.config.user_bubble_percent,
@@ -2211,9 +2210,9 @@ fn show_stream(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
         display: state.config.chat_display,
         message_gap: state.config.density.message_gap() + 4.0,
         tool_gap: state.config.density.tool_gap(),
-        agent_steps: is_builtin.then(|| extras.use_agent_steps()).flatten(),
-        tool_icons: is_builtin && extras.use_tool_icons(),
-        open_failed_calls: is_builtin && extras.use_open_failed(),
+        agent_steps: extras.use_agent_steps(),
+        tool_icons: extras.use_tool_icons(),
+        open_failed_calls: extras.use_open_failed(),
         block_details_panel: false,
         rich_turn_footer: false,
         quote_actions: false,

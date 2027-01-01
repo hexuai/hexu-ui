@@ -305,7 +305,7 @@ pub(super) fn sidebar(ui: &mut Ui, p: &Palette, c: &AppConfig, tools: &[crate::u
                     row(ui, Icon::Pin, c.manager_display_name(), "", 0.0, false, None);
                     continue;
                 }
-                Tasks if c.use_better_paseo_sidebar_tasks_card() => {
+                Tasks if c.timeline_tasks.use_sidebar_tasks_card() => {
                     row(ui, Icon::SquareKanban, "Tasks", "3", 0.0, false, None);
                     continue;
                 }
@@ -374,7 +374,7 @@ fn tool_rows(display: ChatDisplay, steps: Option<AgentStepsLevel>) -> &'static [
 
 pub(super) fn conversation(ui: &mut Ui, p: &Palette, c: &AppConfig) {
     card(ui, p, |ui| {
-        let steps = c.use_better_paseo_agent_steps();
+        let steps = c.timeline_tasks.use_agent_steps();
         let line = ui_row(23.0);
         let tools = tool_rows(c.chat_display, steps);
         let height = (line * (2.5 + tools.len() as f32)).ceil();

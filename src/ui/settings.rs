@@ -87,7 +87,7 @@ enum SettingsSection {
     Typography,
     Chat,
     Notifications,
-    BetterPaseo,
+    TimelineTasks,
     Sidebar,
     Keybindings,
     Agents,
@@ -116,7 +116,7 @@ impl SettingsSection {
         Self::Keybindings,
         Self::Chat,
         Self::Notifications,
-        Self::BetterPaseo,
+        Self::TimelineTasks,
         Self::Voice,
         Self::Agents,
         Self::Manager,
@@ -138,7 +138,7 @@ impl SettingsSection {
     const fn minimum(self) -> SettingsLevel {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications | Self::Updates => SettingsLevel::Simple,
-            Self::Animations | Self::Sidebar | Self::Keybindings | Self::BetterPaseo | Self::Voice | Self::Agents
+            Self::Animations | Self::Sidebar | Self::Keybindings | Self::TimelineTasks | Self::Voice | Self::Agents
             | Self::Manager | Self::Skills | Self::Plugins | Self::Mcp | Self::Budgets | Self::Connection | Self::LocalDaemon
             | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Performance | Self::Doctor => SettingsLevel::Expert,
@@ -153,7 +153,7 @@ impl SettingsSection {
     const fn category(self) -> (&'static str, &'static str) {
         match self {
             Self::Appearance | Self::Animations | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
-            Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
+            Self::Chat | Self::TimelineTasks | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Manager | Self::Skills | Self::Plugins | Self::Mcp | Self::Budgets | Self::Git => ("settings/work/closed", "Agent workflow"),
             Self::Connection | Self::LocalDaemon => ("settings/hosts/closed", "Hosts"),
             Self::Updates | Self::BugReports | Self::Performance | Self::Doctor | Self::Experimental => ("settings/system/closed", "System"),
@@ -167,7 +167,7 @@ impl SettingsSection {
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
             Self::Notifications => "Notifications",
-            Self::BetterPaseo => "Timeline & tasks",
+            Self::TimelineTasks => "Timeline & tasks",
             Self::Sidebar => "Sidebar",
             Self::Keybindings => "Keyboard shortcuts",
             Self::Agents => "Agents",
@@ -195,7 +195,7 @@ impl SettingsSection {
             Self::Typography => Icon::Type,
             Self::Chat => Icon::MessageSquare,
             Self::Notifications => Icon::Bell,
-            Self::BetterPaseo => Icon::SquareKanban,
+            Self::TimelineTasks => Icon::SquareKanban,
             Self::Sidebar => Icon::PanelLeft,
             Self::Keybindings => Icon::Keyboard,
             Self::Agents => Icon::Bot,
@@ -230,7 +230,7 @@ impl SettingsSection {
             "typography" | "fonts" | "text" => Self::Typography,
             "composer" => Self::Chat,
             "alerts" => Self::Notifications,
-            "better_paseo" | "timeline" | "tasks" => Self::BetterPaseo,
+            "timeline_tasks" | "timeline" | "tasks" => Self::TimelineTasks,
             "keybindings" | "shortcuts" | "keyboard" => Self::Keybindings,
             "providers" | "agent_profiles" | "profiles" => Self::Agents,
             "dictation" => Self::Voice,
@@ -1081,7 +1081,7 @@ fn show_section_body(
             show_chat_section(ui, config, p, action);
         }
         SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
-        SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
+        SettingsSection::TimelineTasks => show_timeline_tasks_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, plugins_view, action),
         SettingsSection::Keybindings => {
             action.config_changed |= keybindings::show(ui, &mut config.keybindings, p, keybinding_recorder);
@@ -2552,7 +2552,7 @@ fn show_chat_section(
             ui,
             p,
             "Tool calls",
-            config.chat_display.hint(config.use_better_paseo_agent_steps()),
+            config.chat_display.hint(config.timeline_tasks.use_agent_steps()),
             |ui| {
                 let choices = ChatDisplay::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.chat_display) {
@@ -2881,20 +2881,19 @@ fn show_notifications_section(
     action.config_changed |= changed;
 }
 
-fn show_better_paseo_section(
+fn show_timeline_tasks_section(
     ui: &mut Ui,
     config: &mut AppConfig,
     p: &Palette,
     action: &mut SettingsAction,
 ) {
     let mut changed = false;
-    let builtin_on = config.builtin_plugin_uis.use_better_paseo();
     group_heading(
         ui,
         p,
         Icon::SquareKanban,
         "Timeline & tasks",
-        "Better Paseo adds details and actions to conversations, and a board of tasks.",
+        "Customize conversation details, tool actions and the Tasks board.",
     );
     preview::conversation(ui, p, config);
     ui.add_space(12.0);
@@ -2902,36 +2901,25 @@ fn show_better_paseo_section(
         "" => "The command palette opens the page.".to_owned(),
         keys => format!("{keys} opens the page."),
     };
-    let bp = &mut config.better_paseo;
-    if !builtin_on {
-        crate::ui::widgets::notice(
-            ui,
-            p,
-            Icon::Info,
-            Tone::Info,
-            "Enable Better Paseo in Settings → Plugins to change these options.",
-        );
-        ui.add_space(12.0);
-    }
-    ui.add_enabled_ui(builtin_on, |ui| {
+    let options = &mut config.timeline_tasks;
     card(ui, p, |ui| {
         setting_row(
             ui,
             p,
-            "Use Better Paseo",
+            "Enhanced timeline & tasks",
             "Turn off to use the basic timeline and Tasks list.",
-            |ui| changed |= toggle_switch(ui, p, &mut bp.enabled, "Use Better Paseo"),
+            |ui| changed |= toggle_switch(ui, p, &mut options.enabled, "Enhanced timeline & tasks"),
         );
     });
 
-    ui.add_enabled_ui(bp.enabled, |ui| {
+    ui.add_enabled_ui(options.enabled, |ui| {
         section_gap(ui);
         section_heading(ui, p, "Timeline", "Choose which details and actions appear in each turn.");
         card(ui, p, |ui| {
-            setting_row(ui, p, "Agent steps", bp.agent_steps.description(), |ui| {
+            setting_row(ui, p, "Agent steps", options.agent_steps.description(), |ui| {
                 let choices = AgentStepsLevel::ALL.map(|c| (c, c.label()));
-                if let Some(next) = segmented_control(ui, p, &choices, bp.agent_steps) {
-                    bp.agent_steps = next;
+                if let Some(next) = segmented_control(ui, p, &choices, options.agent_steps) {
+                    options.agent_steps = next;
                     changed = true;
                 }
             });
@@ -2941,7 +2929,7 @@ fn show_better_paseo_section(
                 p,
                 "Program icons",
                 "Shell and MCP calls show the icon of what they run.",
-                |ui| changed |= toggle_switch(ui, p, &mut bp.tool_icons, "Program icons"),
+                |ui| changed |= toggle_switch(ui, p, &mut options.tool_icons, "Program icons"),
             );
             row_rule(ui, p);
             setting_row(
@@ -2951,7 +2939,7 @@ fn show_better_paseo_section(
                 "Failed tool calls show their error without a click.",
                 |ui| {
                     changed |=
-                        toggle_switch(ui, p, &mut bp.open_failed_calls, "Open failed calls");
+                        toggle_switch(ui, p, &mut options.open_failed_calls, "Open failed calls");
                 },
             );
             row_rule(ui, p);
@@ -2962,7 +2950,7 @@ fn show_better_paseo_section(
                 "Tool calls and edited files open beside the conversation.",
                 |ui| {
                     changed |=
-                        toggle_switch(ui, p, &mut bp.block_details_panel, "Details panel");
+                        toggle_switch(ui, p, &mut options.block_details_panel, "Details panel");
                 },
             );
             row_rule(ui, p);
@@ -2971,7 +2959,7 @@ fn show_better_paseo_section(
                 p,
                 "Reply details",
                 "The last reply shows its model, thinking level, tokens and cost.",
-                |ui| changed |= toggle_switch(ui, p, &mut bp.rich_turn_footer, "Reply details"),
+                |ui| changed |= toggle_switch(ui, p, &mut options.rich_turn_footer, "Reply details"),
             );
             row_rule(ui, p);
             setting_row(
@@ -2979,7 +2967,7 @@ fn show_better_paseo_section(
                 p,
                 "Quote buttons",
                 "Replies and tool calls can be quoted in the message box.",
-                |ui| changed |= toggle_switch(ui, p, &mut bp.quote_actions, "Quote buttons"),
+                |ui| changed |= toggle_switch(ui, p, &mut options.quote_actions, "Quote buttons"),
             );
         });
 
@@ -2998,11 +2986,11 @@ fn show_better_paseo_section(
                 "Show agents in lanes. Turn off to group workspaces in a list.",
                 |ui| {
                     changed |=
-                        toggle_switch(ui, p, &mut bp.kanban_tasks_board, "Board");
+                        toggle_switch(ui, p, &mut options.kanban_tasks_board, "Board");
                 },
             );
             row_rule(ui, p);
-            ui.add_enabled_ui(bp.kanban_tasks_board, |ui| {
+            ui.add_enabled_ui(options.kanban_tasks_board, |ui| {
                 setting_row(
                     ui,
                     p,
@@ -3012,14 +3000,13 @@ fn show_better_paseo_section(
                         changed |= toggle_switch(
                             ui,
                             p,
-                            &mut bp.auto_collapse_empty_lanes,
+                            &mut options.auto_collapse_empty_lanes,
                             "Fold empty lanes",
                         );
                     },
                 );
             });
         });
-    });
     });
 
     action.config_changed |= changed;
@@ -4272,7 +4259,7 @@ mod tests {
     fn every_page_has_its_level_and_category() {
         use SettingsLevel::{Expert, Simple, Standard};
         use SettingsSection::{
-            Agents, Animations, Appearance, BetterPaseo, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
+            Agents, Animations, Appearance, TimelineTasks, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
             LocalDaemon, Manager, Mcp, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
         };
         let config: AppConfig = serde_json::from_str("{}").unwrap();
@@ -4281,7 +4268,7 @@ mod tests {
             (Simple, "Display", &[Appearance, Typography][..]),
             (Standard, "Display", &[Animations, Sidebar, Keybindings]),
             (Simple, "Conversations", &[Chat, Notifications]),
-            (Standard, "Conversations", &[BetterPaseo, Voice]),
+            (Standard, "Conversations", &[TimelineTasks, Voice]),
             (Standard, "Agent workflow", &[Agents, Manager, Skills, Plugins, Mcp, Budgets]),
             (Expert, "Agent workflow", &[Git]),
             (Standard, "Hosts", &[Connection, LocalDaemon]),
@@ -4319,7 +4306,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<SettingsSection>(&saved).unwrap(), section);
         }
         for (name, section) in [
-            ("better_paseo", SettingsSection::BetterPaseo), ("Better Paseo", SettingsSection::BetterPaseo),
+            ("timeline_tasks", SettingsSection::TimelineTasks), ("Timeline Tasks", SettingsSection::TimelineTasks),
             ("typography", SettingsSection::Typography), ("fonts", SettingsSection::Typography),
             ("animations", SettingsSection::Animations), ("motion", SettingsSection::Animations),
             ("keybindings", SettingsSection::Keybindings), ("shortcuts", SettingsSection::Keybindings),
@@ -4329,7 +4316,7 @@ mod tests {
         ] {
             assert_eq!(SettingsSection::named(name), Some(section), "{name}");
         }
-        for saved in ["BetterPaseo", "Typography", "Keybindings", "LocalDaemon", "BugReports"] {
+        for saved in ["TimelineTasks", "Typography", "Keybindings", "LocalDaemon", "BugReports"] {
             assert!(serde_json::from_str::<SettingsSection>(&format!("\"{saved}\"")).is_ok(), "{saved}");
         }
         assert_eq!(SettingsSection::named("nowhere"), None);

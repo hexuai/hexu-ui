@@ -177,7 +177,7 @@ pub(super) fn scene(name: &str) -> App {
             })), super::STAMP, Some(1));
             state.timelines.insert("ag-0".into(), timeline);
         }
-        "LargeBoard" => state.open_view(ActiveView::BetterPaseoTasks),
+        "LargeBoard" => state.open_view(ActiveView::Tasks),
         "ToolOutput" => {
             state.timelines.insert("ag-0".into(), super::tool_history(4 << 20));
             state.find.open();
@@ -350,7 +350,7 @@ pub fn run() {
         "Spydr.Busy",
         "Schedules",
         "Vibe",
-        "BetterPaseoTasks",
+        "Tasks",
         "NewWorkspace",
         "Skills",
         "VistaAero",

@@ -8,7 +8,7 @@ use crate::protocol::{AgentMetric, ProviderSnapshotEntry};
 use crate::state::{AppState, GoalCardKind, GoalTimelineCard, UserImage};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
-use crate::ui::better_paseo::{format_cost, format_tokens};
+use crate::ui::timeline_tasks::{format_cost, format_tokens};
 use crate::ui::find;
 use crate::ui::notifications::{note_galley, plain_markdown_text};
 use crate::ui::widgets::{

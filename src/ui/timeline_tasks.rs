@@ -1,4 +1,4 @@
-//! Ported Better Paseo enhancements: semantic program/MCP tool icons, Block Details side panel,
+//! Timeline and task enhancements: semantic program/MCP tool icons, Block Details side panel,
 //! and Kanban Tasks board with details sidebar and keyboard navigation.
 
 use crate::client::UiCommand;
@@ -52,7 +52,7 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 
 /// Resolves a semantic icon for a tool call by inspecting shell commands and MCP server names,
-/// matching Better Paseo's tool icon rules.
+/// matching the timeline’s tool icon rules.
 pub fn resolve_tool_icon(label: &str, detail: Option<&ToolCallDetail>) -> Option<Icon> {
     let kind = detail.map_or("", |d| d.kind.as_str());
     if kind == "shell"
@@ -353,15 +353,15 @@ struct DetailsHeader<'a> {
     step: Option<(usize, usize, Option<BlockDetailsTarget>, Option<BlockDetailsTarget>)>,
 }
 
-const DETAILS_WRAP_KEY: &str = "bp/details/wrap";
-const DETAILS_RAW_KEY: &str = "bp/details/raw";
+const DETAILS_WRAP_KEY: &str = "timeline_tasks/details/wrap";
+const DETAILS_RAW_KEY: &str = "timeline_tasks/details/raw";
 
 /// The panel beside the conversation with everything about one call, card, or edited file.
 pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
     let shown_agent = state.selected_agent_id.as_deref();
     let target = state
         .block_details
-        .take_if(|t| shown_agent != Some(t.agent_id()) || !state.config.use_better_paseo_block_details());
+        .take_if(|t| shown_agent != Some(t.agent_id()) || !state.config.timeline_tasks.use_block_details());
     drop(target);
     let Some(target) = state.block_details.clone() else {
         return;
@@ -389,7 +389,7 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
 
     let avail = ui.available_width();
     let usual = (avail * 0.4).clamp(340.0, 520.0);
-    let id = "better_paseo_block_details";
+    let id = "timeline_tasks_block_details";
     let panel = egui::Panel::right(id)
         .default_size(usual)
         .frame(egui::Frame::new().fill(p.surface1).inner_margin(Margin {
@@ -416,7 +416,7 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
             event = event.take().or(shown);
         });
 
-    let zoom = &mut state.config.better_paseo.details_zoom_percent;
+    let zoom = &mut state.config.timeline_tasks.details_zoom_percent;
     let new_zoom = match event {
         Some(DetailsEvent::Zoom(by)) => zoom.saturating_add_signed(by).clamp(60, 190),
         Some(DetailsEvent::ResetZoom) => 100,
@@ -440,7 +440,7 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn details_zoom(state: &AppState) -> f32 {
-    f32::from(state.config.better_paseo.details_zoom_percent) / 100.0
+    f32::from(state.config.timeline_tasks.details_zoom_percent) / 100.0
 }
 
 fn show_row_details(
@@ -456,8 +456,8 @@ fn show_row_details(
     let zoom = details_zoom(state);
     let code_size = (state.config.code_font_size * zoom).round();
     let prose_size = (state.config.content_font_size * zoom).round();
-    let by_program = state.config.better_paseo.use_tool_icons();
-    let quotes = state.config.better_paseo.use_quote_actions();
+    let by_program = state.config.timeline_tasks.use_tool_icons();
+    let quotes = state.config.timeline_tasks.use_quote_actions();
     let cwd = state.agents.get(agent_id).map(|a| a.snapshot.cwd.clone());
     let anim_time = state.anim_time();
     let provider_subagents = state
@@ -543,7 +543,7 @@ fn show_row_details(
     let mut open_subagent = None;
     let requests = Default::default();
     let images = Some(crate::media::DaemonImages { cache: &state.remote_images, requests: &requests });
-    details_body(ui, ("bp_details_row", row_id, raw), wrap, |ui| match &mut row.kind {
+    details_body(ui, ("timeline_tasks_details_row", row_id, raw), wrap, |ui| match &mut row.kind {
         TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
             let cwd = cwd.as_deref();
             let style = DetailStyle { images, p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw };
@@ -633,7 +633,7 @@ fn show_card_details(
 ) -> Option<DetailsEvent> {
     let agent_id = target.agent_id();
     let cwd = state.agents.get(agent_id).map(|a| a.snapshot.cwd.as_str());
-    let by_program = state.config.better_paseo.use_tool_icons();
+    let by_program = state.config.timeline_tasks.use_tool_icons();
     let code_size = state.config.code_font_size;
     let rows = &state.timelines.get(agent_id)?.rows;
     let calls: Vec<&TimelineRow> = rows.iter().filter(|row| row_ids.contains(&row.id)).collect();
@@ -668,7 +668,7 @@ fn show_card_details(
         hairline(ui, p);
     }
 
-    let id = ("bp_details_card", row_ids.first().copied().unwrap_or(0));
+    let id = ("timeline_tasks_details_card", row_ids.first().copied().unwrap_or(0));
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         for row in calls.iter().filter(|row| filter.matches(row)) {
@@ -805,7 +805,7 @@ fn show_file_details(
         let full_path = Path::new(cwd.unwrap_or_default()).join(path);
         match read_file(ui, &full_path) {
             Ok(content) => {
-                let id = egui::Id::unique("bp_details_file");
+                let id = egui::Id::unique("timeline_tasks_details_file");
                 show_source(ui, p, id, &full_path.to_string_lossy(), &content, code_size);
             }
             Err(message) => {
@@ -818,7 +818,7 @@ fn show_file_details(
     }
     let rows = &state.timelines.get(agent_id)?.rows;
     let edits = rows.iter().filter(|row| row_ids.contains(&row.id));
-    details_body(ui, ("bp_details_edits", path), wrap, |ui| {
+    details_body(ui, ("timeline_tasks_details_edits", path), wrap, |ui| {
         let style = DetailStyle { images: None, p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw: false };
         for (i, row) in edits.enumerate() {
             if i > 0 {
@@ -995,7 +995,7 @@ pub fn tool_copy_text<'a>(detail: Option<&'a ToolCallDetail>, error: Option<&'a 
 fn read_file(ui: &Ui, path: &Path) -> Result<Arc<str>, String> {
     type Read = (std::path::PathBuf, Option<std::time::SystemTime>, Result<Arc<str>, String>);
     let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let id = egui::Id::unique("bp_details_file_text");
+    let id = egui::Id::unique("timeline_tasks_details_file_text");
     let kept = ui.data(|d| d.get_temp::<Read>(id));
     if let Some((_, _, text)) = kept.filter(|(at, when, _)| at == path && *when == changed) {
         return text;
@@ -1046,7 +1046,7 @@ pub fn insert_quote_into_composer(state: &mut AppState, text: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Better Paseo Kanban Tasks Board (with details sidebar + keyboard nav)
+// 3. Kanban Tasks Board (with details sidebar + keyboard nav)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1079,7 +1079,7 @@ impl KanbanLane {
     }
 
     fn fold_key(self) -> String {
-        format!("bp/lane/fold/{}", self.key())
+        format!("timeline_tasks/lane/fold/{}", self.key())
     }
 
     const fn title(self) -> &'static str {
@@ -1334,10 +1334,10 @@ fn cached_task_counts(state: &AppState, show_subagents: bool) -> TaskCounts {
 pub(crate) fn open_board_lane(state: &mut AppState, lane: KanbanLane) {
     remember(&lane.fold_key(), false);
     if lane == KanbanLane::Archived {
-        remember_flag("bp/board/archived", true);
+        remember_flag("timeline_tasks/board/archived", true);
     }
     PENDING_JUMP_LANE.with(|cell| cell.set(Some(lane)));
-    state.open_view(crate::state::ActiveView::BetterPaseoTasks);
+    state.open_view(crate::state::ActiveView::Tasks);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1375,7 +1375,7 @@ fn kanban_fingerprint(
     h
 }
 
-const SELECTED_KEY: &str = "bp/board/selected";
+const SELECTED_KEY: &str = "timeline_tasks/board/selected";
 
 /// Clears the selection of the board. Returns whether there was one.
 pub fn deselect_task() -> bool {
@@ -1386,15 +1386,15 @@ pub fn deselect_task() -> bool {
     selected
 }
 
-/// Multi-lane Kanban Tasks board ported from Better Paseo.
+/// Multi-lane Kanban Tasks board.
 pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let orig_filter = recall::<String>("bp/board/filter").unwrap_or_default();
-    let orig_provider = recall::<String>("bp/board/provider").unwrap_or_default();
-    let orig_subagents = recall::<bool>("bp/board/subagents").unwrap_or(false);
-    let orig_archived = recall::<bool>("bp/board/archived").unwrap_or(false);
-    let orig_sort = recall::<BoardSort>("bp/board/sort").unwrap_or_default();
-    let orig_show_details = recall::<bool>("bp/board/show_details").unwrap_or(true);
+    let orig_filter = recall::<String>("timeline_tasks/board/filter").unwrap_or_default();
+    let orig_provider = recall::<String>("timeline_tasks/board/provider").unwrap_or_default();
+    let orig_subagents = recall::<bool>("timeline_tasks/board/subagents").unwrap_or(false);
+    let orig_archived = recall::<bool>("timeline_tasks/board/archived").unwrap_or(false);
+    let orig_sort = recall::<BoardSort>("timeline_tasks/board/sort").unwrap_or_default();
+    let orig_show_details = recall::<bool>("timeline_tasks/board/show_details").unwrap_or(true);
     let orig_selected = recall::<Option<String>>(SELECTED_KEY).unwrap_or(None);
     let mut filter = orig_filter.clone();
     let mut provider_filter = orig_provider.clone();
@@ -1579,7 +1579,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
 
     let has_room = ui.available_width() >= 760.0;
     if let Some(id) = selected_id.clone().filter(|_| show_details && has_room) {
-        let panel_id = "bp_board_details_panel";
+        let panel_id = "timeline_tasks_board_details_panel";
         let panel = egui::Panel::right(panel_id)
             .default_size(320.0)
             .frame(egui::Frame::new().fill(p.surface1))
@@ -1639,7 +1639,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 if row(ui, "Show details", show_details) {
                     show_details = !show_details;
                 }
-                let fold = &mut state.config.better_paseo.auto_collapse_empty_lanes;
+                let fold = &mut state.config.timeline_tasks.auto_collapse_empty_lanes;
                 if row(ui, "Fold empty lanes", *fold) {
                     *fold = !*fold;
                     state.config.save();
@@ -1684,7 +1684,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             }
         }
 
-        let fold_empty = state.config.better_paseo.auto_collapse_empty_lanes;
+        let fold_empty = state.config.timeline_tasks.auto_collapse_empty_lanes;
         let folded = KanbanLane::ALL.map(|lane| {
             let chosen = recall::<bool>(&lane.fold_key());
             chosen.unwrap_or(fold_empty && lanes[lane as usize].is_empty())
@@ -1700,7 +1700,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         let lane_w = share.clamp(LANE_WIDTH.0, LANE_WIDTH.1);
         let total = taken + lane_w * open as f32;
         egui::ScrollArea::horizontal()
-            .id_salt("bp_kanban_lanes_h")
+            .id_salt("timeline_tasks_kanban_lanes_h")
             .max_height(lanes_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1759,22 +1759,22 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     });
 
     if filter != orig_filter {
-        remember("bp/board/filter", filter);
+        remember("timeline_tasks/board/filter", filter);
     }
     if provider_filter != orig_provider {
-        remember("bp/board/provider", provider_filter);
+        remember("timeline_tasks/board/provider", provider_filter);
     }
     if show_subagents != orig_subagents {
-        remember_flag("bp/board/subagents", show_subagents);
+        remember_flag("timeline_tasks/board/subagents", show_subagents);
     }
     if show_archived != orig_archived {
-        remember_flag("bp/board/archived", show_archived);
+        remember_flag("timeline_tasks/board/archived", show_archived);
     }
     if sort != orig_sort {
-        remember("bp/board/sort", sort);
+        remember("timeline_tasks/board/sort", sort);
     }
     if show_details != orig_show_details {
-        remember("bp/board/show_details", show_details);
+        remember("timeline_tasks/board/show_details", show_details);
     }
     if selected_id != orig_selected {
         remember(SELECTED_KEY, selected_id);
@@ -1863,7 +1863,7 @@ fn lane_header(ui: &Ui, p: &Palette, lane: KanbanLane, rect: Rect, count: usize,
     } else {
         rect.with_max_y(rect.top() + ui_row(LANE_HEADER))
     };
-    let resp = ui.interact(header, ui.scope_id().with(("bp_lane", lane.key())), Sense::click());
+    let resp = ui.interact(header, ui.scope_id().with(("timeline_tasks_lane", lane.key())), Sense::click());
     crate::render_cache::record_widget(&resp);
     let hot = resp.hovered() || resp.has_focus();
     let tint = if hot { p.foreground } else { p.foreground_muted };
@@ -1921,7 +1921,7 @@ fn show_lane_cards(
     );
     let mut event = None;
     let builder = egui::UiBuilder::new()
-        .id_salt(("bp_lane", lane.key()))
+        .id_salt(("timeline_tasks_lane", lane.key()))
         .max_rect(list)
         .ui_stack_info(painted_fill(p.surface1));
     ui.scope_builder(builder, |ui| {
@@ -2189,7 +2189,7 @@ fn task_card(
     if !ui.is_rect_visible(rect) {
         return (rect, None);
     }
-    let card_id = ui.scope_id().with(("bp_card", id));
+    let card_id = ui.scope_id().with(("timeline_tasks_card", id));
     let resp = ui.interact(rect, card_id, Sense::click());
     crate::render_cache::record_widget(&resp);
     let hovered = resp.has_focus() || pointer_in(ui, rect);
@@ -2396,7 +2396,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
     };
     let mut event = None;
     egui::ScrollArea::vertical()
-        .id_salt(("bp_task_details", id))
+        .id_salt(("timeline_tasks_task_details", id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -2498,7 +2498,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                     })
                 });
                 let excerpt = reply.map(|md| {
-                    let key = egui::Id::unique("bp_reply_excerpt");
+                    let key = egui::Id::unique("timeline_tasks_reply_excerpt");
                     let known = (id.to_owned(), md.source.len());
                     let cached = ui.data(|d| d.get_temp::<((String, usize), Arc<str>)>(key));
                     cached.filter(|(of, _)| *of == known).map_or_else(
@@ -2861,7 +2861,7 @@ pub fn thinking_name(providers: &[ProviderSnapshotEntry], agent: &AgentSnapshot)
 }
 
 // ---------------------------------------------------------------------------
-// 4. Better Paseo Sidebar Tasks Summary Card
+// 4. Sidebar Tasks Summary Card
 // ---------------------------------------------------------------------------
 
 enum CardMenuAction {
@@ -2914,7 +2914,7 @@ fn capital_middle(top: f32, galley: &egui::Galley, size: f32) -> f32 {
 /// Compact Tasks summary card shown at the top of the left sidebar.
 pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     state.ensure_archived_agents_listed(ui.ctx());
-    let show_subagents = recall::<bool>("bp/board/subagents").unwrap_or(false);
+    let show_subagents = recall::<bool>("timeline_tasks/board/subagents").unwrap_or(false);
     let counts = cached_task_counts(state, show_subagents);
     let compact = state.config.density == crate::config::DensityPreset::Compact;
 
@@ -2931,7 +2931,7 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
         ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
     crate::render_cache::record_widget(&card_resp);
 
-    let on_tasks = state.active_view == crate::state::ActiveView::BetterPaseoTasks;
+    let on_tasks = state.active_view == crate::state::ActiveView::Tasks;
     let fill = if p.dark { p.surface1 } else { p.surface0 };
     let border = if on_tasks { p.border_accent } else { p.border };
     ui.painter().rect(
@@ -2949,7 +2949,7 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     attach_card_menu(&card_resp, p, show_subagents, &mut menu_action);
 
     let inner = card_rect.shrink2(Vec2::new(pad_x, pad_y));
-    let id = ui.scope_id().with("bp_sidebar_tasks_card");
+    let id = ui.scope_id().with("timeline_tasks_sidebar_tasks_card");
 
     // 1. Header row: "<N> tasks" on left, subagent-hierarchy toggle on right.
     let header_cy = inner.top() + header_h * 0.5;
@@ -3169,7 +3169,7 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
         Some(CardMenuAction::OpenBoard) => open_board = true,
         Some(CardMenuAction::ToggleSubagents) => toggle_subagents = true,
         Some(CardMenuAction::HideCard) => {
-            state.config.better_paseo.sidebar_tasks_card = false;
+            state.config.timeline_tasks.sidebar_tasks_card = false;
             state.config.save();
             state.changes.pane(crate::pane::Pane::Sidebar);
             ui.ctx().request_repaint();
@@ -3179,11 +3179,11 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     }
 
     if toggle_subagents {
-        remember_flag("bp/board/subagents", !show_subagents);
+        remember_flag("timeline_tasks/board/subagents", !show_subagents);
     } else if let Some(lane) = open_lane {
         open_board_lane(state, lane);
     } else if open_board || card_resp.clicked() {
-        state.open_view(crate::state::ActiveView::BetterPaseoTasks);
+        state.open_view(crate::state::ActiveView::Tasks);
     }
 }
 
@@ -3360,9 +3360,9 @@ mod tests {
         assert_eq!(frame(&mut state), (64.0, 258));
         state.agents.get_mut("agent-0").unwrap().snapshot.last_usage = usage(4.0);
         assert_eq!(frame(&mut state), (68.0, 516));
-        remember("bp/board/provider", "codex");
+        remember("timeline_tasks/board/provider", "codex");
         assert_eq!(frame(&mut state), (64.0, 773));
-        remember("bp/board/archived", true);
+        remember("timeline_tasks/board/archived", true);
         assert_eq!(frame(&mut state).0, 65.0);
         state.graph.archived.get_mut("old").unwrap().snapshot.last_usage = usage(2.0);
         assert_eq!(frame(&mut state).0, 66.0);
@@ -3676,9 +3676,8 @@ mod tests {
         fastframe_icons::install::<Icon>(&ctx);
         state.selected_agent_id = Some("agent-0".into());
         state.config.builtin_plugin_uis.enabled = true;
-        state.config.builtin_plugin_uis.better_paseo = true;
-        state.config.better_paseo.enabled = true;
-        state.config.better_paseo.block_details_panel = true;
+        state.config.timeline_tasks.enabled = true;
+        state.config.timeline_tasks.block_details_panel = true;
         let row = TimelineRow {
             id: 42,
             time: "12:00".into(),

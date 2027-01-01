@@ -90,7 +90,7 @@ pub(in crate::ui) fn catalog<'a>(
                 category,
                 label: page.label(),
                 icon: page.icon(),
-                enabled: config.builtin_plugin_uis.uses_builtin_for(key),
+                enabled: page == Page::Tasks || config.builtin_plugin_uis.uses_builtin_for(key),
                 page: Some(page),
                 screen: None,
             });
@@ -111,7 +111,7 @@ pub(in crate::ui) fn catalog<'a>(
             }
             let target = Screen { plugin_id, screen_id: &screen.id, output, primary };
             // A replacement UI inherits the original page's category, visibility and pin.
-            if primary && let Some(tool) = tools.iter_mut().find(|tool| tool.key == canonical) {
+            if primary && let Some(tool) = tools.iter_mut().find(|tool| tool.page != Some(Page::Tasks) && tool.key == canonical) {
                 tool.enabled = true;
                 tool.screen = Some(target);
                 continue;

@@ -515,7 +515,7 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
             detail.push_str(&format!(" · {problem}"));
         }
         if let Some(spent) = account.spent {
-            let cost = crate::ui::better_paseo::format_cost(spent);
+            let cost = crate::ui::timeline_tasks::format_cost(spent);
             detail.push_str(&format!(" · {cost} est. this billing cycle"));
         }
         return detail;

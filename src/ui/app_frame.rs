@@ -360,7 +360,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if !defer_bg && state.theme == theme::ThemeKind::Auto {
         state.sync_theme(&ctx);
     }
-    if state.show_left_sidebar && state.config.use_better_paseo_sidebar_tasks_card() {
+    if state.show_left_sidebar && state.config.timeline_tasks.use_sidebar_tasks_card() {
         state.ensure_archived_agents_listed(&ctx);
     }
 

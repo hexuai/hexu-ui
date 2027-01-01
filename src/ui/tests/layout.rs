@@ -135,7 +135,7 @@ fn a_page_without_a_connection_does_not_claim_to_be_empty() {
     state.agents.clear();
     state.rebuild_sorted_agents();
     let pages = [
-        (ActiveView::BetterPaseoTasks, "No tasks yet"),
+        (ActiveView::Tasks, "No tasks yet"),
         (ActiveView::Map, "No workspaces yet"),
         (ActiveView::Sweep, "Nothing to sweep"),
         (ActiveView::Subscriptions, "No accounts"),
@@ -168,7 +168,7 @@ fn the_empty_states_of_pages_are_at_the_same_height() {
     state.agents.clear();
     state.rebuild_sorted_agents();
     let pages = [
-        (ActiveView::BetterPaseoTasks, "No tasks yet"),
+        (ActiveView::Tasks, "No tasks yet"),
         (ActiveView::Subscriptions, "No accounts"),
     ];
     let tops = pages.map(|(view, title)| {

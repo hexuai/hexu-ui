@@ -176,7 +176,7 @@ try {
     showCpuUse: true,
     downloadUpdates: false,
     restartOnUpdate: false,
-    betterPaseo: { enabled: true },
+    timelineTasks: { enabled: true },
   });
   store("state/hexu-ui/session.json", {
     window: { size: [width, height], maximized: false, fullscreen: false, focused: true, zoom: 1 },

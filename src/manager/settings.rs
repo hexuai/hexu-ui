@@ -33,7 +33,7 @@ const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
         ("Chat", Some(Standard), "sendBehavior chatDisplay showOverview autoExpandReasoning"),
         ("Notifications", Some(Simple), "alertMode desktopAlerts alerts.hidePreviews alerts.sound"),
         ("Notifications", Some(Standard), "alerts.permission alerts.error alerts.finished alerts.plugins"),
-        ("Timeline & tasks", Some(Standard), "betterPaseo.*"),
+        ("Timeline & tasks", Some(Standard), "timelineTasks.*"),
         (
             "Voice",
             Some(Standard),
@@ -158,7 +158,7 @@ fn choices(key: &str, plugin_themes: &[AotPluginTheme]) -> Value {
             config::GraphMode::Spydr,
             config::GraphMode::Unix3d,
         ]),
-        "betterPaseo.agentSteps" => encode(config::AgentStepsLevel::ALL),
+        "timelineTasks.agentSteps" => encode(config::AgentStepsLevel::ALL),
         "explorerFilesView" => encode([FilesViewMode::Tree, FilesViewMode::Folder]),
         "newWorkspaceIsolation" => encode([
             WorkspaceIsolation::ProjectFolder,
@@ -198,7 +198,7 @@ fn range(key: &str) -> Value {
             config::CLIPBOARD_SYNC_MAX_KIB_RANGE.start(),
             config::CLIPBOARD_SYNC_MAX_KIB_RANGE.end()
         ]),
-        "betterPaseo.detailsZoomPercent" => json!([60, 190]),
+        "timelineTasks.detailsZoomPercent" => json!([60, 190]),
         "bugReports.daily" => json!([1, 20]),
         "bugReports.minutes" => json!([10, 600]),
         "microvm.limits.cpus" => json!([1, 16]),

@@ -697,7 +697,7 @@ pub const fn active_view_key(view: ActiveView) -> &'static str {
     match view {
         ActiveView::Conversation => "conversation",
         ActiveView::NewWorkspace => "new_workspace",
-        ActiveView::BetterPaseoTasks => "tasks",
+        ActiveView::Tasks => "tasks",
         ActiveView::Schedules => "schedules",
         ActiveView::Processes => "processes",
         ActiveView::Skills => "skills",
@@ -726,7 +726,7 @@ fn parse_active_view(name: &str) -> Option<ActiveView> {
     match name.trim().to_ascii_lowercase().as_str() {
         "conversation" | "chat" => Some(ActiveView::Conversation),
         "new_workspace" | "new-workspace" => Some(ActiveView::NewWorkspace),
-        "tasks" | "better_paseo_tasks" | "better-paseo" => Some(ActiveView::BetterPaseoTasks),
+        "tasks" => Some(ActiveView::Tasks),
         "schedules" | "schedule" | "cron" => Some(ActiveView::Schedules),
         "processes" | "resources" => Some(ActiveView::Processes),
         "skills" => Some(ActiveView::Skills),

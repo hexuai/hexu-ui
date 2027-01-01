@@ -28,11 +28,11 @@ fn escape_clears_settings_search_and_keeps_it_ready_for_typing() {
 #[test]
 fn escape_on_the_board_closes_the_details_first() {
     let (ctx, mut state) = test_ctx_and_state();
-    state.active_view = ActiveView::BetterPaseoTasks;
+    state.active_view = ActiveView::Tasks;
     run_pass(&ctx, &mut state, Vec::new());
     run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
     run_pass(&ctx, &mut state, key_press(Key::Escape));
-    assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    assert_eq!(state.active_view, ActiveView::Tasks);
     run_pass(&ctx, &mut state, key_press(Key::Escape));
     assert_eq!(state.active_view, ActiveView::Conversation);
 }
@@ -79,7 +79,7 @@ fn escape_answers_the_question_of_a_page_and_keeps_the_page() {
 #[test]
 fn escape_closes_a_linked_document_and_nothing_behind_it() {
     let (ctx, mut state) = test_ctx_and_state();
-    state.active_view = ActiveView::BetterPaseoTasks;
+    state.active_view = ActiveView::Tasks;
     let missing = std::env::temp_dir().join("hexu-ui-no-such-document.md");
     crate::markdown::request_file_preview(&ctx, missing);
     run_pass(&ctx, &mut state, Vec::new());
@@ -87,7 +87,7 @@ fn escape_closes_a_linked_document_and_nothing_behind_it() {
 
     run_pass(&ctx, &mut state, key_press(Key::Escape));
     assert!(!crate::markdown::is_file_preview_open(&ctx));
-    assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    assert_eq!(state.active_view, ActiveView::Tasks);
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn slash_opens_the_palette_only_outside_text_fields() {
     assert_eq!(state.command_center.query, "/");
 
     let (ctx, mut state) = test_ctx_and_state();
-    state.active_view = ActiveView::BetterPaseoTasks;
+    state.active_view = ActiveView::Tasks;
     state.focus_composer = false;
     run_pass(&ctx, &mut state, Vec::new());
     run_pass(&ctx, &mut state, slash());
@@ -153,7 +153,7 @@ fn slash_opens_the_palette_only_outside_text_fields() {
 fn the_board_shows_its_slash_key_only_while_the_filter_waits() {
     let (ctx, mut state) = test_ctx_and_state();
     assert_eq!(palette_keys(&state), "Ctrl+K or /");
-    state.active_view = ActiveView::BetterPaseoTasks;
+    state.active_view = ActiveView::Tasks;
     state.focus_composer = false;
     assert_eq!(palette_keys(&state), "Ctrl+K", "`/` goes to the filter here");
     run_pass(&ctx, &mut state, Vec::new());

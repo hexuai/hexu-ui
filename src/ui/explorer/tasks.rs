@@ -348,7 +348,7 @@ enum FlatTaskRow<'a> {
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let can_open_board =
-        state.use_builtin_better_paseo() && state.config.better_paseo.use_kanban_board();
+        state.config.timeline_tasks.use_kanban_board();
 
     if state.selected_agent_id.is_none() && state.explorer_workspace_id().is_none() {
         let board_btn = can_open_board
@@ -361,7 +361,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             "Select an agent or workspace to view live tasks and progress.",
             board_btn,
         ) {
-            state.open_view(ActiveView::BetterPaseoTasks);
+            state.open_view(ActiveView::Tasks);
         }
         return;
     }
@@ -687,7 +687,7 @@ fn apply_action(state: &mut AppState, action: Option<TasksAction>, ctx: &egui::C
             state.changes.pane(Pane::Explorer);
         }
         Some(TasksAction::OpenTasksBoard) => {
-            state.open_view(ActiveView::BetterPaseoTasks);
+            state.open_view(ActiveView::Tasks);
         }
         Some(TasksAction::ToggleInspect(key)) => {
             with_explorer_state(view_id(), |view| {

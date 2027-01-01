@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 const KINDS: [ThemeKind; 2] = [ThemeKind::HighContrastDark, ThemeKind::HighContrastLight];
 const SECTIONS: [&str; 22] = [
-    "appearance", "typography", "animations", "sidebar", "keybindings", "chat", "notifications", "better_paseo", "voice",
+    "appearance", "typography", "animations", "sidebar", "keybindings", "chat", "notifications", "timeline_tasks", "voice",
     "agents", "manager", "skills", "plugins", "budgets", "git", "connection", "local_daemon", "updates", "bug_reports",
     "performance", "doctor", "experimental",
 ];

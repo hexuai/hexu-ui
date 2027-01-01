@@ -160,7 +160,7 @@ pub enum ActiveView {
     #[default]
     Conversation,
     NewWorkspace,
-    BetterPaseoTasks,
+    Tasks,
     Schedules,
     Processes,
     Skills,
@@ -190,7 +190,7 @@ impl ActiveView {
     pub const ALL: [Self; 24] = [
         Self::Conversation,
         Self::NewWorkspace,
-        Self::BetterPaseoTasks,
+        Self::Tasks,
         Self::Schedules,
         Self::Processes,
         Self::Skills,
@@ -625,8 +625,8 @@ pub struct AppState {
     pub plugin_rpc_cache: BTreeMap<String, serde_json::Value>,
     /// Raw daemon plugin settings cached by settings ID -> `(revision, values)` for AOT plugins.
     pub plugin_settings_cache: BTreeMap<String, (String, serde_json::Value)>,
-    /// Open Block Details side panel target (Better Paseo).
-    pub block_details: Option<crate::ui::better_paseo::BlockDetailsTarget>,
+    /// Open Block Details side panel target.
+    pub block_details: Option<crate::ui::timeline_tasks::BlockDetailsTarget>,
 
     pub graph: crate::agent_graph::AgentGraph,
     pub processes: ProcessMonitor,

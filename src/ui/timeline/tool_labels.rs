@@ -2,7 +2,7 @@ use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::protocol::ToolCallDetail;
 use crate::theme::Palette;
-use crate::ui::better_paseo::resolve_tool_icon;
+use crate::ui::timeline_tasks::resolve_tool_icon;
 use crate::ui::widgets::{paint_icon, paint_spinner};
 use egui::{Pos2, Ui};
 use std::borrow::Cow;

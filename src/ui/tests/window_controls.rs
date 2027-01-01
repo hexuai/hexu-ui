@@ -444,7 +444,7 @@ fn click_without_prior_move_lands_after_idle_passes() {
     );
     assert_eq!(
         state.active_view,
-        ActiveView::BetterPaseoTasks,
+        ActiveView::Tasks,
         "click without prior move must land after idle passes"
     );
 }
@@ -466,7 +466,7 @@ fn a_slow_frame_between_press_and_release_keeps_the_click() {
         let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
         out.textures_delta.clear();
     }
-    assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    assert_eq!(state.active_view, ActiveView::Tasks);
 }
 
 fn run_titlebar_frame(

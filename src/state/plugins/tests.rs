@@ -665,7 +665,6 @@ fn disabling_plugin_ui_components_uses_builtin_when_available_and_keeps_daemon_p
         "paseo-alias",
         "paseo-cleanup",
         "paseo-yolo",
-        "better-paseo",
         "paseo-daybreak",
         "nested-workspaces",
     ] {
@@ -780,8 +779,8 @@ fn picking_one_built_in_ui_leaves_the_others_off() {
     config.builtin_plugin_uis.enabled = false;
     config.set_plugin_ui_mode("paseo-alias", PluginUiMode::BuiltIn);
     assert_eq!(config.plugin_ui_mode("paseo-alias"), PluginUiMode::BuiltIn);
-    assert_eq!(config.plugin_ui_mode("better-paseo"), PluginUiMode::Plugin);
-    config.set_plugin_ui_mode("better-paseo", PluginUiMode::BuiltIn);
+    assert_eq!(config.plugin_ui_mode("daybreak"), PluginUiMode::Plugin);
+    config.set_plugin_ui_mode("daybreak", PluginUiMode::BuiltIn);
     assert_eq!(config.plugin_ui_mode("paseo-alias"), PluginUiMode::BuiltIn);
 }
 

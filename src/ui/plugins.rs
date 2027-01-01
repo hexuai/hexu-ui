@@ -208,12 +208,12 @@ fn row_columns(rect: Rect, depth: u8) -> (f32, f32) {
 const ROW_CHEVRON_W: f32 = 24.0;
 
 /// Every workspace in one list, grouped by what it needs, with expandable groups and rows.
-pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
+pub fn show_tasks_list(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut filter = recall::<String>("tasks/filter").unwrap_or_default();
     let mut action = None;
 
-    page(ui, "better_paseo_tasks_board", PAGE_WIDTH, |ui| {
+    page(ui, "tasks_list", PAGE_WIDTH, |ui| {
         let subtitle = "Every workspace, grouped by what it needs from you.";
         page_header(ui, &p, "Tasks", subtitle, |ui| {
             let width = ui.available_width().min(220.0);
@@ -1734,15 +1734,6 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
             .find(|s| s.id == screen_id)
             .or_else(|| out.screens.first())
     });
-    // The compiled board never gets the live data that it waits for.
-    if plugin_id == "better-paseo" && screen.is_none_or(|s| s.id == "tasks") {
-        if state.config.better_paseo.use_kanban_board() {
-            super::better_paseo::show_kanban_tasks_board(ui, state);
-        } else {
-            show_better_paseo_tasks_board(ui, state);
-        }
-        return;
-    }
 
     let mut switch_screen: Option<String> = None;
     let mut picked_screen: Option<String> = None;

@@ -701,7 +701,7 @@ pub fn cached_diff_galley(
 }
 
 // ---------------------------------------------------------------------------
-// Cached Inline Tool-Call Detail Diff (`ui/timeline.rs`, `ui/better_paseo.rs`)
+// Cached Inline Tool-Call Detail Diff (`ui/timeline.rs`, `ui/timeline_tasks.rs`)
 // ---------------------------------------------------------------------------
 
 /// One rendered row of an inline tool-call diff.

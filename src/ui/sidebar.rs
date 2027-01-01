@@ -153,8 +153,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         (state.config.sidebar_sort as u8).hash(&mut h);
         (state.config.sidebar_trailing as u8).hash(&mut h);
         state.config.sidebar_show_agents.hash(&mut h);
-        state.config.better_paseo.sidebar_tasks_card.hash(&mut h);
-        state.config.use_better_paseo_sidebar_tasks_card().hash(&mut h);
+        state.config.timeline_tasks.sidebar_tasks_card.hash(&mut h);
+        state.config.timeline_tasks.use_sidebar_tasks_card().hash(&mut h);
         (state.config.density as u8).hash(&mut h);
         state.config.ui_font_size.to_bits().hash(&mut h);
         state.open_tabs.len().hash(&mut h);
@@ -420,10 +420,10 @@ fn show_card(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, sectio
         }
         ui.add_space(section_gap);
     }
-    if section == SidebarSection::Tasks && state.config.use_better_paseo_sidebar_tasks_card() {
+    if section == SidebarSection::Tasks && state.config.timeline_tasks.use_sidebar_tasks_card() {
         pane::row(ui, part("tasks_card"), |ui| {
             inset(ui, |ui| {
-                super::better_paseo::show_sidebar_tasks_card(ui, state, p);
+                super::timeline_tasks::show_sidebar_tasks_card(ui, state, p);
             });
             0.0
         });
@@ -573,12 +573,12 @@ fn show_tab_filter(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 }
 
 fn tasks_card_menu_state(state: &AppState) -> Option<bool> {
-    (state.use_builtin_better_paseo() && state.config.better_paseo.enabled)
-        .then_some(state.config.better_paseo.sidebar_tasks_card)
+    state.config.timeline_tasks.enabled
+        .then_some(state.config.timeline_tasks.sidebar_tasks_card)
 }
 
 fn toggle_sidebar_tasks_card(ctx: &egui::Context, state: &mut AppState) {
-    state.config.better_paseo.sidebar_tasks_card ^= true;
+    state.config.timeline_tasks.sidebar_tasks_card ^= true;
     state.config.save();
     state.changes.pane(Pane::Sidebar);
     ctx.request_repaint();
@@ -1632,7 +1632,7 @@ enum ToolMenuAction {
 
 const fn page_plugin_id(page: Page) -> &'static str {
     match page {
-        Page::Tasks => "better-paseo",
+        Page::Tasks => "tasks",
         Page::Schedules => "hexu-ui-schedules",
         Page::AgentGraph => "hexu-ui-agent-graph",
         Page::Arena => "hexu-ui-agent-arena",
@@ -5342,7 +5342,7 @@ mod tests {
         );
         state.agents.insert("agent-1".into(), running);
         state.rebuild_sorted_agents();
-        state.config.better_paseo.sidebar_tasks_card = false;
+        state.config.timeline_tasks.sidebar_tasks_card = false;
 
         let mut time = 0.0;
         let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
@@ -5396,7 +5396,7 @@ mod tests {
         for event in click(show_pos, egui::PointerButton::Primary) {
             frame(&mut state, vec![event]);
         }
-        assert!(state.config.better_paseo.sidebar_tasks_card);
+        assert!(state.config.timeline_tasks.sidebar_tasks_card);
         let texts = frame(&mut state, Vec::new());
         assert!(texts.iter().any(|(text, _)| text == "2 tasks"), "card renders after showing");
 
@@ -5418,10 +5418,10 @@ mod tests {
         for event in click(hide_pos, egui::PointerButton::Primary) {
             frame(&mut state, vec![event]);
         }
-        assert!(!state.config.better_paseo.sidebar_tasks_card);
+        assert!(!state.config.timeline_tasks.sidebar_tasks_card);
 
-        // When Better Paseo is disabled, right-clicking Finished opens no menu.
-        state.config.better_paseo.enabled = false;
+        // When enhancements are disabled, right-clicking Finished opens no menu.
+        state.config.timeline_tasks.enabled = false;
         let texts = frame(&mut state, Vec::new());
         let finished_pos = texts
             .iter()

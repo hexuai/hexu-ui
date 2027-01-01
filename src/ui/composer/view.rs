@@ -458,7 +458,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
 
     match pill_action {
         Some(PillAction::Steps(level)) => {
-            state.config.better_paseo.agent_steps = level;
+            state.config.timeline_tasks.agent_steps = level;
             state.config.save();
         }
         Some(PillAction::Resources) => state.open_view(crate::state::ActiveView::Processes),

@@ -5,7 +5,7 @@ use super::{
 use crate::flow;
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::better_paseo::BlockDetailsTarget;
+use crate::ui::timeline_tasks::BlockDetailsTarget;
 use crate::ui::widgets::{
     IconButton, MenuRow, Tone, cached_no_wrap_galley, context_menu, hairline, has_open_menu, menu_row,
     paint_cached_text, paint_hover, paint_icon, paint_pulsing_text, paint_truncated_text, painted_fill,
@@ -125,7 +125,7 @@ pub(super) fn expandable_with_hover(
     let mut copied = false;
     if has_button && pointer_in(ui, resp.rect) {
         let at = Pos2::new(resp.rect.right() - 14.0, resp.rect.center().y);
-        let id = ui.scope_id().with(("bp_row_details_btn", row_id));
+        let id = ui.scope_id().with(("timeline_tasks_row_details_btn", row_id));
         let button = IconButton::new(Icon::PanelRight, "Open in the details panel").small();
         if button.show_at(ui, p, at, id).clicked() {
             opened_panel = true;

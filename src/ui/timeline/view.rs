@@ -12,7 +12,7 @@ use crate::session::{forget, remember};
 use crate::state::{AppState, ApprovalKey, ConnectionState, Reading, reading_key};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
-use crate::ui::better_paseo::{insert_quote_into_composer, thinking_name};
+use crate::ui::timeline_tasks::{insert_quote_into_composer, thinking_name};
 use crate::ui::composer::conversation_column;
 use crate::ui::find;
 use crate::ui::transcript_search::{Jump, resolve_jump};

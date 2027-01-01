@@ -124,10 +124,15 @@ fn disabling_builtin_plugin_uis_leaves_disabled_views_and_blocks_alias_completio
     run_pass(&ctx, &mut state, Vec::new());
     assert_eq!(state.active_view, ActiveView::Conversation);
 
-    state.active_view = ActiveView::BetterPaseoTasks;
-    state.config.builtin_plugin_uis.better_paseo = false;
+    state.active_view = ActiveView::Tasks;
+    state.config.builtin_plugin_uis.enabled = false;
     run_pass(&ctx, &mut state, Vec::new());
-    assert_eq!(state.active_view, ActiveView::Conversation);
+    assert_eq!(state.active_view, ActiveView::Tasks);
+    assert!(state.config.timeline_tasks.use_kanban_board());
+    assert!(state.config.timeline_tasks.use_block_details());
+    assert!(state.config.timeline_tasks.use_agent_steps().is_some());
+    assert!(state.config.timeline_tasks.use_sidebar_tasks_card());
+    state.config.builtin_plugin_uis.enabled = true;
 
     // Disabling built-in Aliases leaves the Aliases view and disables slash autocomplete.
     state.active_view = ActiveView::Aliases;
@@ -153,7 +158,6 @@ fn builtin_plugin_uis_master_switch_gates_all_plugins() {
     assert!(cfg.use_subscriptions());
     assert!(cfg.use_aliases());
     assert!(cfg.use_cleanup());
-    assert!(cfg.use_better_paseo());
     assert!(cfg.use_daybreak());
     assert!(cfg.use_nested_workspaces());
 
@@ -161,7 +165,6 @@ fn builtin_plugin_uis_master_switch_gates_all_plugins() {
     assert!(!cfg.use_subscriptions());
     assert!(!cfg.use_aliases());
     assert!(!cfg.use_cleanup());
-    assert!(!cfg.use_better_paseo());
     assert!(!cfg.use_daybreak());
     assert!(!cfg.use_nested_workspaces());
 }

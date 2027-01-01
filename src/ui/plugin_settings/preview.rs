@@ -10,7 +10,6 @@ pub(super) fn icon(id: &str) -> Icon {
         "cleanup" => Icon::BrushCleaning,
         "daybreak" => Icon::Sunrise,
         "yolo" => Icon::Zap,
-        "better-paseo" => Icon::SquareKanban,
         "nested-workspaces" => Icon::FolderGit2,
         "hexu-ui-skills" => Icon::Blocks,
         "hexu-ui-schedules" => Icon::CalendarDays,
@@ -410,7 +409,6 @@ fn miniature(ui: &Ui, p: &Palette, rect: Rect, entry: &Entry<'_>) {
                     ("    Server", "1 agent"),
                 ],
                 "quick-terminal" => [("$ git status", "main"), ("$ cargo test", "Passed"), ("$ _", "Shell")],
-                "better-paseo" => [("Tasks", "Backlog"), ("Implement", "In progress"), ("Review", "Done")],
                 "hexu-ui-map" => [
                     ("Workspaces", "Activity"),
                     ("Client", "2 active"),

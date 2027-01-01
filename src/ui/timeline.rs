@@ -39,7 +39,7 @@ use crate::markdown::MdStyle;
 use crate::protocol::{AgentMetric, AgentUsage, ProviderSnapshotEntry, ProviderSubagentDescriptor};
 use crate::state::{AgentEntry, RemoteImageState};
 use crate::theme::Palette;
-use crate::ui::better_paseo::BlockDetailsTarget;
+use crate::ui::timeline_tasks::BlockDetailsTarget;
 use scroll::Anchor;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -123,7 +123,7 @@ pub(super) struct RowContext<'a> {
     /// The first row in view and its top.
     first: &'a Cell<Option<(u64, f32)>>,
     anchor: &'a Anchor,
-    /// Side-effect emitted by a Better Paseo control (open details, quote, copy toast).
+    /// Side-effect emitted by a timeline control (open details, quote, copy toast).
     action: &'a RefCell<Option<TimelineAction>>,
     turn_navigation: bool,
     fork_turn: bool,

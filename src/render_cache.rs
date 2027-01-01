@@ -1032,7 +1032,7 @@ pub fn compute_frame_key(
     let view_tag: u64 = match state.active_view {
         ActiveView::Conversation => 1,
         ActiveView::NewWorkspace => 2,
-        ActiveView::BetterPaseoTasks => 3,
+        ActiveView::Tasks => 3,
         ActiveView::Schedules => 4,
         ActiveView::Processes => 5,
         ActiveView::Subscriptions => 6,
@@ -1109,7 +1109,6 @@ pub fn compute_frame_key(
         | (u64::from(state.config.list_subagents) << 20)
         | (u64::from(state.config.experimental_aot_plugins) << 21)
         | (u64::from(state.config.builtin_plugin_uis.enabled) << 22)
-        | (u64::from(state.config.builtin_plugin_uis.better_paseo) << 23)
         | (u64::from(state.config.builtin_plugin_uis.subscriptions) << 24)
         | (u64::from(state.config.builtin_plugin_uis.aliases) << 25)
         | (u64::from(state.config.builtin_plugin_uis.cleanup) << 26)
@@ -1158,7 +1157,7 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.resources) << 10)
         | (u64::from(state.config.builtin_plugin_uis.map) << 11)
         | (u64::from(state.config.builtin_plugin_uis.sweep) << 12)
-        | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13)
+        | (u64::from(state.config.timeline_tasks.use_sidebar_tasks_card()) << 13)
         | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14)
         | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15)
         | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16);
