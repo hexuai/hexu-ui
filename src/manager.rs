@@ -4672,7 +4672,7 @@ mod tests {
         let mut state = AppState::new(
             crate::config::DEFAULT_DAEMON_URL.into(),
             None,
-            ThemeKind::PaseoDark,
+            ThemeKind::HexuDark,
             fastframe_text::detect(),
             None,
             Default::default(),
@@ -4686,7 +4686,7 @@ mod tests {
         state.connection = ConnectionState::Connected(Default::default());
         state.plugins.push(PluginListItem {
             id: PLUGIN.into(),
-            name: Some("Paseo Manager".into()),
+            name: Some("hexu Manager".into()),
             enabled: true,
             status: "running".into(),
             ..Default::default()
@@ -5699,7 +5699,7 @@ mod tests {
                 payload: json!({ "url": "javascript:alert(1)" }),
             }
         ));
-        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+        assert_eq!(crate::browser::take_pending_open_in_hexu_browser(&ctx), None);
 
         assert!(state.apply_manager_action(
             &ctx,
@@ -5711,7 +5711,7 @@ mod tests {
         ));
         assert_eq!(state.active_view, ActiveView::Browser);
         assert_eq!(
-            crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(),
+            crate::browser::take_pending_open_in_hexu_browser(&ctx).as_deref(),
             Some("https://example.com")
         );
 
@@ -6569,7 +6569,7 @@ mod tests {
             threads: 1, open_fds: 0,
         };
         state.processes.snapshot.processes = vec![
-            process(11, 1, Owner::Paseo), process(12, 11, owner("a")),
+            process(11, 1, Owner::Hexu), process(12, 11, owner("a")),
             process(13, 12, owner("mgr")), process(14, 11, owner("a")),
         ];
         for (pid, started) in [(11, "99"), (12, "99"), (13, "99"), (14, "98"), (15, "99")] {
@@ -6625,7 +6625,7 @@ mod tests {
         let previous = crate::browser::link_open_target(&ctx);
         surface::open_web(&ctx, &url).unwrap();
         assert_eq!(
-            crate::browser::take_pending_open_in_paseo_browser(&ctx),
+            crate::browser::take_pending_open_in_hexu_browser(&ctx),
             Some(url)
         );
         assert_eq!(crate::browser::link_open_target(&ctx), previous);
