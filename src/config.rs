@@ -1453,6 +1453,8 @@ pub struct AppConfig {
     pub split_pane_gap: u8,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
+    #[serde(default = "default_true")]
+    pub spellcheck: bool,
     #[serde(default = "default_content_font_size")]
     pub content_font_size: f32,
     #[serde(default = "default_code_font_size")]
@@ -1703,6 +1705,7 @@ impl Default for AppConfig {
             terminal_theme: TerminalTheme::Dark,
             split_pane_gap: DEFAULT_SPLIT_PANE_GAP,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
+            spellcheck: true,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
@@ -3503,6 +3506,15 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spellcheck_defaults_on_and_roundtrips() {
+        let mut cfg: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(cfg.spellcheck && AppConfig::default().spellcheck);
+        cfg.spellcheck = false;
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!serde_json::from_str::<AppConfig>(&json).unwrap().spellcheck);
     }
 
     #[test]

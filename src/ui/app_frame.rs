@@ -38,6 +38,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     crate::browser::set_link_open_target(&ctx, state.config.link_open_target);
     crate::browser::set_remote_host(&ctx, state.is_remote_host());
     let phone = cfg!(target_os = "ios");
+    if super::spelling::configure(&ctx, state.config.spellcheck) {
+        state.show_toast(Toast::failed("Could not save the personal dictionary"));
+    }
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
     let winxp = state.palette.winxp;

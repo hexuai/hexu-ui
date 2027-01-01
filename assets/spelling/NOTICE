@@ -1,0 +1,12 @@
+English spelling data in en.gz
+
+Modified from Wolf Garbe's SymSpell frequency_dictionary_en_82_765.txt
+https://github.com/wolfgarbe/SymSpell/blob/91fe939e9c1259813ee817e95239629c5badf8ec/SymSpell/frequency_dictionary_en_82_765.txt
+
+SymSpell combines SCOWL (https://wordlist.aspell.net/) vocabulary with
+Google Books Ngram frequencies (https://books.google.com/ngrams/),
+licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).
+See the accompanying SymSpell and SCOWL licenses.
+
+We kept lowercase English words and contractions in descending frequency
+order, removed counts and duplicates, and compressed the result.

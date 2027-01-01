@@ -48,7 +48,7 @@ def main() -> None:
         if not files:
             print("The package has no license file.\n")
     assets = ROOT / "assets"
-    folders = [folder for name in ("fonts", "icons/*", "prices") for folder in assets.glob(name)]
+    folders = [folder for name in ("fonts", "icons/*", "prices", "spelling") for folder in assets.glob(name)]
     for path in sorted(path for folder in folders if folder.is_dir() for path in texts(folder)):
         owner = path.parent.relative_to(assets)
         print(f"{'=' * 80}\n{owner}\n")
