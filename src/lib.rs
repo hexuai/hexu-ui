@@ -348,7 +348,7 @@ struct PaseoApp {
 impl PaseoApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        daemon_url: String,
+        mut daemon_url: String,
         password: Option<String>,
         theme_kind: ThemeKind,
         mut config: AppConfig,
@@ -369,7 +369,13 @@ impl PaseoApp {
         // so that frame 0 has the final hinting and gamma.
         let (text_rendering, build_time) = match preload.meta_rx.recv() {
             Ok(meta) => {
-                config.merge_hosts(meta.discovered_hosts);
+                let saved_url = config.daemon_url.clone();
+                if config.merge_hosts(meta.discovered_hosts) {
+                    if daemon_url == saved_url {
+                        daemon_url.clone_from(&config.daemon_url);
+                    }
+                    config.save();
+                }
                 (meta.text_rendering, meta.build_time)
             }
             Err(_) => (fastframe_text::detect(), update::build_time()),
