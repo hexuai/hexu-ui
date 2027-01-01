@@ -226,7 +226,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
 
     let mut offline = std::mem::take(&mut link.waiting);
     let mut reconnect_errors = std::mem::take(&mut link.owed);
-    loop {
+    'retry: loop {
         for cmd in &offline {
             if let UiCommand::Reconnect {
                 url: new_url,
@@ -1813,7 +1813,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 }
                 if reconnect_requested {
                     reconnect_errors.extend(deferred_rx.try_iter());
-                    continue;
+                    continue 'retry;
                 }
             }
             Err(error) => {
