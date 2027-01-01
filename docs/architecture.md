@@ -4,9 +4,22 @@
 
 ## Client and backend boundary
 
-- UI views never touch sockets, wire encodings, or backend-specific schemas directly.
-- All backend communication flows through typed `UiCommand` requests and `DaemonEvent` updates in `src/client/`.
-- Paseo (`hexu-server` or standard `paseo`) is implemented as the first backend adapter using JSON WebSocket and the version-negotiated TurboPaseo binary wire format (`src/turbopaseo.rs`).
+UI views send typed `UiCommand` requests and receive `DaemonEvent` updates through [`src/client/`](../src/client/). Client adapters own sockets, wire encodings, and protocol negotiation.
+
+On the default Hexu 1.0 TCP path, the UI connects to `hexu-server` on `127.0.0.1:6767`. The Tokio gateway transparently forwards traffic to its active `Backend`. `PaseoBackend` supervises the sibling `hexu-paseo-daemon`, and the gateway forwards traffic to the worker's private loopback endpoint.
+
+```mermaid
+flowchart LR
+    UI["hexu-ui"] <-->|"UiCommand and DaemonEvent"| Client["Client adapter"]
+    Client <-->|"Client protocol"| Gateway["hexu-server Tokio gateway"]
+    Gateway <-->|"Private local endpoint"| Backend["Active Backend"]
+    Backend --> Paseo["PaseoBackend: sibling hexu-paseo"]
+    Backend -.-> Future["Future backends"]
+```
+
+The Paseo backend continues to handle wire protocol, authentication, and pairing in 1.0. The UI's Paseo adapter uses JSON over WebSocket and supports negotiated binary framing on native clients. It can also connect directly to upstream Paseo for interoperability.
+
+Future backends can use the same UI and gateway endpoint by implementing the server's `Backend` trait and honoring the client protocol. See the [server architecture](https://github.com/maci0/hexu-server/blob/main/docs/architecture.md) for the gateway and backend contract and the [Hexu roadmap](https://github.com/maci0/hexu/blob/main/docs/roadmap.md) for planned changes.
 
 ## Rendering and hot paths
 
@@ -18,9 +31,11 @@
 
 | Target | Entrypoint | Notes |
 | --- | --- | --- |
-| Linux / Windows / macOS | `src/main.rs` | Native wgpu/glow desktop app; optional `libghostty-vt` C bridge in `deps/ghostty/` |
-| WebAssembly | `web/bridge.rs` (`hexu_ui_web`) | Full desktop UI compiled to `wasm32-unknown-unknown` (WebGL2/WebGPU) |
-| Mobile core | `mobile/` (`hexu-ui-mobile`) | Reuses `src/protocol.rs` and `src/turbopaseo.rs` for iOS/Android FFI |
+| Linux / Windows / macOS | `src/main.rs` | Native wgpu/glow desktop app with optional `libghostty-vt` C bridge in `deps/ghostty/` |
+| WebAssembly | `web/bridge.rs` (`hexu_ui_web`) | [Browser build](../web/README.md) targeting `wasm32-unknown-unknown` (WebGL2/WebGPU) |
+| Mobile core | `mobile/` (`hexu-ui-mobile`) | [iOS and Android](../mobile/README.md) reuse the shared protocol and transport code through FFI |
+
+[`skills/`](../skills/) contains the self-contained UI skills. Desktop packages publish under `hexu-ui-v*` on the [UI release track](https://github.com/maci0/hexu-ui/releases), independently of the CLI and the server's `hexu-server-v1.0.0` release.
 
 ## Compile-time assets (`build.rs`)
 
