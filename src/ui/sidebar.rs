@@ -6346,47 +6346,23 @@ mod tests {
         let mut time = 0.0;
         let height = 1600.0;
 
+        // Keep the whole inventory in view while removing rows. The scroll test above
+        // covers the default height. Here a moving row can open its neighbor's menu.
+        state.sidebar_navigation_height = Some(880.0);
         let click_menu_item = |state: &mut AppState, time: &mut f64, row_label: &str, item_label: &str| {
-            let mut texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
-            let mut row_pos = texts
+            let texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
+            let row_pos = texts
                 .iter()
                 .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
                 .unwrap_or_else(|| panic!("row {row_label:?} missing"));
-            // Scroll the agent_navigation ScrollArea (capped at 480px) so the row isn't covered by Filter workspaces.
-            for _ in 0..8 {
-                let delta_y = if row_pos.y > 640.0 {
-                    -120.0
-                } else if row_pos.y < 230.0 {
-                    120.0
-                } else {
-                    break;
-                };
-                sidebar_menu_frame(
-                    &ctx,
-                    state,
-                    time,
-                    height,
-                    vec![
-                        egui::Event::PointerMoved(Pos2::new(120.0, 400.0)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: Vec2::new(0.0, delta_y),
-                            phase: egui::TouchPhase::Move,
-                            source: egui::MouseWheelSource::Wheel,
-                            modifiers: Default::default(),
-                        },
-                    ],
-                );
-                texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
-                row_pos = texts
-                    .iter()
-                    .find_map(|(text, rect)| (text == row_label && rect.left() < 220.0).then(|| rect.center()))
-                    .unwrap_or_else(|| panic!("row {row_label:?} missing after scroll"));
-            }
             for event in pointer_click(row_pos, egui::PointerButton::Secondary) {
                 sidebar_menu_frame(&ctx, state, time, height, vec![event]);
             }
             let menu_texts = sidebar_menu_frame(&ctx, state, time, height, Vec::new());
+            let open = format!("Open {row_label}");
+            let focus = format!("Focus {row_label}");
+            assert!(menu_texts.iter().any(|(text, _)| text == &open || text == &focus),
+                "wrong menu for {row_label:?} at {row_pos:?}: {menu_texts:?}");
             let item_pos = menu_texts
                 .iter()
                 .find_map(|(text, rect)| (text == item_label).then(|| rect.center()))
@@ -6442,7 +6418,7 @@ mod tests {
 
         click_menu_item(&mut state, &mut time, "Sortie", "Hide from sidebar");
         assert!(state.config.uses_compiled_plugin_ui("sortie"));
-        assert!(state.config.sidebar.hidden_tools.contains("screen:6:sortie:sessions"));
+        assert!(state.config.sidebar.hidden_tools.contains("screen:6:sortie:sessions"), "{:?}", state.config.sidebar.hidden_tools);
 
         state.config.settings_level = crate::config::SettingsLevel::Simple;
         click_menu_item(&mut state, &mut time, "Schedules", "Configure sidebar…");
