@@ -1,0 +1,42 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const inputs = ["hexu-ui.profdata", "start.txt"];
+const manifest = "SHA256SUMS";
+
+function checksums(dir: string): string {
+  return inputs.map((name) => {
+    const bytes = readFileSync(join(dir, name));
+    if (bytes.length === 0) throw new Error(`Empty training input: ${name}`);
+    return `${createHash("sha256").update(bytes).digest("hex")}  ${name}\n`;
+  }).join("");
+}
+
+export function restoreTrainingProfile(cache: string, work: string): boolean {
+  try {
+    const expected = readFileSync(join(cache, manifest), "utf8");
+    for (const name of inputs) copyFileSync(join(cache, name), join(work, name));
+    return checksums(work) === expected;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(`Could not restore Linux PGO training profile: ${error}`);
+    }
+    return false;
+  }
+}
+
+export function saveTrainingProfile(cache: string, work: string): void {
+  let staging: string | undefined;
+  try {
+    mkdirSync(cache, { recursive: true });
+    staging = mkdtempSync(join(cache, ".profile-"));
+    for (const name of inputs) copyFileSync(join(work, name), join(staging, name));
+    writeFileSync(join(staging, manifest), checksums(staging));
+    for (const name of [...inputs, manifest]) renameSync(join(staging, name), join(cache, name));
+  } catch (error) {
+    console.warn(`Could not save Linux PGO training profile: ${error}`);
+  } finally {
+    if (staging) rmSync(staging, { force: true, recursive: true });
+  }
+}
