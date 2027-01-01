@@ -135,6 +135,7 @@ pub enum UiCommand {
     FetchProviderSubagentTimeline {
         parent_agent_id: String,
         subagent_id: String,
+        before: Option<TimelineCursor>,
         limit: u32,
     },
     SendMessage {
@@ -860,11 +861,13 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::FetchProviderSubagentTimeline {
             parent_agent_id,
             subagent_id,
+            before,
             limit,
         } => Some(build_fetch_provider_subagent_timeline(
             &next_req_id("pstl"),
             &parent_agent_id,
             &subagent_id,
+            before.as_ref(),
             limit,
         )),
         UiCommand::DictationStreamStart {

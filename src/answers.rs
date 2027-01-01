@@ -292,8 +292,8 @@ impl AppState {
                 Ok(answer) => self.find.take_places(&agent_id, &query, &answer),
                 Err(reason) => log::warn!("the history could not be searched: {reason}"),
             },
-            Ask::SearchConversation { agent_id, query, generation } => {
-                self.command_center.conversation_search.answer(agent_id, query, generation, output);
+            Ask::SearchTranscripts { generation, .. } => {
+                self.command_center.conversation_search.answer(generation, output);
             }
             Ask::InspectArchive { removal, workspace_ids } => self.take_inspection(&removal, &workspace_ids, output),
             Ask::ArchiveWorkspace { workspace_id, .. } => match output {

@@ -15,6 +15,7 @@ use crate::toast::Toast;
 use crate::ui::better_paseo::{insert_quote_into_composer, thinking_name};
 use crate::ui::composer::conversation_column;
 use crate::ui::find;
+use crate::ui::transcript_search::{Jump, resolve_jump};
 use crate::ui::widgets::{
     ButtonKind, IconButton, ScrollKey, TextButton, empty_state, hairline, paint_spinner,
     paint_status_indicator, paint_truncated_text, scroll_with_key,
@@ -120,6 +121,22 @@ pub fn show_timeline_for(
                 state.pending_timeline_jump = None;
                 crate::browser::request_toast(ui.ctx(), Toast::warning("This message is no longer there"));
             }
+        }
+    }
+
+    if is_active_pane {
+        match resolve_jump(&mut state.command_center.conversation_search, tl, &agent_id, None) {
+            Some(Jump::Row(row)) => {
+                tl.to_end = false;
+                tl.stick_to_bottom = false;
+                tl.restoring = None;
+                pending_jump = Some(row);
+            }
+            Some(Jump::Backfill) => seek_older = true,
+            Some(Jump::Unavailable) => crate::browser::request_toast(
+                ui.ctx(), Toast::warning("This search result is no longer available"),
+            ),
+            None => {}
         }
     }
 
@@ -674,7 +691,13 @@ fn show_provider_subagent_timeline(
         ui.ctx().request_repaint();
         return;
     };
+    let jump = resolve_jump(&mut state.command_center.conversation_search, tl, parent_id, Some(subagent_id));
+    let seek_older = matches!(jump, Some(Jump::Backfill));
     if tl.rows.is_empty() && !running {
+        if seek_older {
+            state.fetch_older_provider_subagent(parent_id, subagent_id);
+            return;
+        }
         empty_state(ui, &p, Icon::Bot, "No messages", "This subagent has not written anything.", None);
         return;
     }
@@ -686,6 +709,20 @@ fn show_provider_subagent_timeline(
     let selected_execution_row = ui.data(|data| data.get_temp(profile_id));
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
+    match jump {
+        Some(Jump::Row(row)) => {
+            tl.to_end = false;
+            tl.stick_to_bottom = false;
+            execution_selection.set(Some(row));
+            execution_jump.set(Some(row));
+            toggled.set(true);
+            super::unfold_turn_of(&tl.rows, row);
+        }
+        Some(Jump::Unavailable) => crate::browser::request_toast(
+            ui.ctx(), Toast::warning("This search result is no longer available"),
+        ),
+        _ => {}
+    }
     let timeline_action = RefCell::new(None);
     let remote_image_requests = RefCell::new(Vec::new());
     let provider_subagents = state
@@ -785,6 +822,10 @@ fn show_provider_subagent_timeline(
     if scroll_to_bottom_button(ui, &p, list, view, below, range, &tl.rows, activity) {
         tl.go_to_end();
         ui.ctx().request_repaint();
+    }
+
+    if seek_older {
+        state.fetch_older_provider_subagent(parent_id, subagent_id);
     }
 
     for path in remote_image_requests.into_inner() {

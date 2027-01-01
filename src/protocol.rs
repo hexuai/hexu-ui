@@ -43,6 +43,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub agent_history_search: bool,
     #[serde(default)]
+    pub search: SearchFeatures,
+    #[serde(default)]
     pub agent_fork_context: bool,
     #[serde(default)]
     pub agent_detach: bool,
@@ -112,6 +114,12 @@ pub struct ServerFeatures {
     pub clipboard_sync: bool,
     #[serde(default, deserialize_with = "read_turbopaseo_version")]
     pub turbopaseo: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct SearchFeatures {
+    #[serde(default)]
+    pub transcripts: bool,
 }
 
 fn read_turbopaseo_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
@@ -3901,16 +3909,21 @@ pub fn build_fetch_provider_subagent_timeline(
     request_id: &str,
     parent_agent_id: &str,
     subagent_id: &str,
+    before: Option<&TimelineCursor>,
     limit: u32,
 ) -> String {
-    wrap_session(json!({
+    let mut message = json!({
         "type": "agent.provider_subagents.timeline.get.request",
         "requestId": request_id,
         "parentAgentId": parent_agent_id,
         "subagentId": subagent_id,
-        "direction": "tail",
+        "direction": if before.is_some() { "before" } else { "tail" },
         "limit": limit
-    }))
+    });
+    if let Some(cursor) = before {
+        message["cursor"] = json!(cursor);
+    }
+    wrap_session(message)
 }
 
 pub fn build_archive_provider_subagents(

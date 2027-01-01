@@ -942,6 +942,29 @@ impl AgentTimeline {
         true
     }
 
+    pub(crate) fn transcript_anchor_row(
+        &self, epoch: &str, seq: u64, turn_id: Option<&str>, call_id: Option<&str>,
+    ) -> Option<u64> {
+        if self.end.as_ref().is_some_and(|end| end.epoch != epoch) {
+            return None;
+        }
+        let sequenced = fnv_bytes(self.seed ^ FNV_OFFSET, &seq.to_le_bytes());
+        let tool = call_id.map(|id| fnv_bytes(fnv_bytes(self.seed ^ FNV_OFFSET, b"call"), id.as_bytes()));
+        self.rows.iter().find(|row| row.id == sequenced || Some(row.id) == tool)
+            .or_else(|| {
+                if self.older_than().is_some_and(|before| seq < before) {
+                    return None;
+                }
+                let turn = turn_id?;
+                self.rows.iter().find(|row| row.turn_id.as_deref() == Some(turn))
+            })
+            .map(|row| row.id)
+    }
+
+    pub(crate) fn transcript_anchor_before(&self, epoch: &str, seq: u64) -> Option<u64> {
+        self.older.as_ref().filter(|older| older.epoch == epoch && seq < older.seq).map(|older| older.seq)
+    }
+
     /// An id that is the same each time the history loads, so that what is kept for a row still
     /// finds it. A tool call has an id of its own, and other rows have the number of their first
     /// entry. A message the daemon has not numbered yet is told apart by the row before.
