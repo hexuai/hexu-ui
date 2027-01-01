@@ -604,6 +604,13 @@ pub struct MigrateOutcome {
     pub detail: Option<String>,
 }
 
+impl MigrateOutcome {
+    /// Why `hexu migrate --fix` could not apply this one. It lists it as skipped and exits 0.
+    pub fn failure(&self) -> Option<&str> {
+        self.detail.as_deref()?.strip_prefix("failed: ")
+    }
+}
+
 /// Output of `hexu migrate --dry-run --json` and `hexu migrate --fix --yes --json`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct MigrateReport {
@@ -1824,9 +1831,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
 /// Whether `hexu migrate` could change the service, from its report.
 fn service_change(text: &str) -> Result<(), String> {
     let report: MigrateReport = parse_json(text, "hexu migrate").map_err(|error| error.display_message().to_owned())?;
-    let failed = report.skipped.iter().find_map(|outcome| {
-        outcome.detail.as_deref().filter(|_| outcome.id.starts_with("service."))?.strip_prefix("failed: ")
-    });
+    let failed = report.skipped.iter().filter(|outcome| outcome.id.starts_with("service.")).find_map(MigrateOutcome::failure);
     failed.map_or(Ok(()), |reason| Err(reason.to_owned()))
 }
 
