@@ -517,6 +517,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             | "settings.terminal_style"
             | "settings.window_titlebar"
             | "settings.titlebar"
+            | "settings.spellcheck"
             | "settings.zen_mode"
             | "settings.vsync"
             | "settings.max_fps" => SettingsSection::Appearance,
@@ -1273,6 +1274,7 @@ fn show_appearance_section(
             config.titlebar_style as u8,
             config.density as u8,
             config.terminal_theme as u8,
+            config.spellcheck,
             config.zen_mode,
             config.animate_interface,
         )
@@ -1353,6 +1355,20 @@ fn show_appearance_section(
         ui.spacing_mut().item_spacing = Vec2::ZERO;
     });
     section_gap(ui);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        section_heading(ui, p, "Editor", "Writing messages.");
+        card(ui, p, |ui| {
+            let title = "Spellcheck";
+            let detail = "Underline misspelled English words. Right-click a word for suggestions.";
+            ping_row(ui, "settings.spellcheck", |ui| {
+                setting_row(ui, p, title, detail, |ui| {
+                    action.config_changed |= toggle_switch(ui, p, &mut config.spellcheck, title);
+                });
+            });
+        });
+        section_gap(ui);
+    }
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
         let title = "Zen Mode";
@@ -4137,6 +4153,7 @@ mod tests {
             out.shapes.iter().any(|c| find(&c.shape, needle))
         };
         assert!(has_text("Terminal style"));
+        assert!(has_text("Spellcheck"));
         for preset in TerminalTheme::ALL {
             assert!(
                 has_text(preset.label()),

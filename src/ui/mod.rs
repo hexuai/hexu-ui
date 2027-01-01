@@ -80,6 +80,7 @@ pub mod update_toast;
 pub mod vibe;
 pub mod visual_ask;
 pub mod voice_settings;
+mod spelling;
 pub mod widgets;
 pub mod yolo;
 pub mod win2k_window;
