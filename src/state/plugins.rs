@@ -563,7 +563,7 @@ impl AppState {
         let revision = (self.workspaces.revision(), self.workspace_index.revision());
         if feed.workspaces_revision != Some(revision) {
             let previous = feed.workspaces.as_ref().map_or(&[][..], |section| section.data.as_slice());
-            changed = previous.len() != self.workspaces.len();
+            changed = feed.workspaces.is_none() || previous.len() != self.workspaces.len();
             // The map keeps its order for field edits. Reuse the original rows in that common case.
             let rows = self.workspaces.iter().enumerate().map(|(at, (id, ws))| {
                 let status = self.workspace_status_with(id, ws.workspace_status());
