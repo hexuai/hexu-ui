@@ -252,9 +252,13 @@ impl AppState {
             self.next_look = Some((name, palette));
             ctx.request_repaint();
         } else {
+            let font_changed = self.palette.has_classic_font() != palette.has_classic_font();
             crate::theme::apply_palette(ctx, &name, palette, &self.text_rendering);
             self.palette = palette;
             self.changes.everything();
+            if font_changed {
+                ctx.request_repaint();
+            }
         }
         self.applied_theme = Some(source);
     }

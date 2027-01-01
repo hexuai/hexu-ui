@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use emath::{NumExt as _, Vec2, vec2};
 use nohash_hasher::IntMap;
 use skrifa::GlyphId;
@@ -206,6 +208,7 @@ impl RasterGlyphKey {
 /// Knows nothing about families or fallback chains.
 pub(crate) struct GlyphAtlas {
     atlas: TextureAtlas,
+    generation: u32,
 
     /// Glyphs rendered from font outlines.
     outline_glyphs: IntMap<OutlineGlyphKey, GlyphAllocation>,
@@ -218,12 +221,14 @@ pub(crate) struct GlyphAtlas {
 
 impl GlyphAtlas {
     pub fn new(options: TextOptions) -> Self {
+        static NEXT_GENERATION: AtomicU32 = AtomicU32::new(1);
         let texture_width = options.max_texture_side.at_most(16 * 1024);
         // Has room for the glyphs of most windows. When it grows, a frame is laid out twice, and all of
         // it is copied to the GPU again.
         let initial_height = 128;
         Self {
             atlas: TextureAtlas::new([texture_width, initial_height], options),
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             outline_glyphs: Default::default(),
             raster_glyphs: Default::default(),
         }
@@ -237,6 +242,11 @@ impl GlyphAtlas {
     #[inline]
     pub fn atlas(&self) -> &TextureAtlas {
         &self.atlas
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     #[inline]

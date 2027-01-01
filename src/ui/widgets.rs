@@ -176,12 +176,10 @@ impl std::hash::Hasher for FxHasher {
 }
 
 thread_local! {
-    /// Per-frame cached `(pass_id, ppp_bits, atlas_resets, ctx_uid)` to avoid repeated
+    /// Per-frame cached `(ppp_bits, atlas_generation, ctx_uid)` to avoid repeated
     /// `egui::Context` RwLock acquisitions on every icon, label, and markdown block.
-    static FRAME_RENDER_METRICS: std::cell::Cell<(u64, u32, u32, u64)> =
-        const { std::cell::Cell::new((u64::MAX, 0, 0, 0)) };
-    /// How full the glyph atlas of a context was, and how often it was emptied.
-    static ATLAS: std::cell::Cell<(u64, f32, u32)> = const { std::cell::Cell::new((0, 0.0, 0)) };
+    static FRAME_RENDER_METRICS: std::cell::Cell<(u32, u32, u64)> =
+        const { std::cell::Cell::new((0, 0, 0)) };
     /// True while inside `render_app`'s active frame guard, allowing lock-free metric reads.
     static IN_ACTIVE_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -196,32 +194,19 @@ impl Drop for FrameMetricsGuard {
     }
 }
 
-/// Captures `(pixels_per_point, atlas_resets, ctx_uid)` once per frame for all UI and markdown caches.
+/// Captures scale, atlas generation and context ID for UI and markdown caches.
 pub fn begin_frame(ctx: &egui::Context) {
-    let pass_id = ctx.cumulative_pass_nr();
     let ppp_bits = ctx.pixels_per_point().to_bits();
     let ctx_uid = crate::icon_atlas::ctx_uid(ctx);
-    let resets = atlas_resets(ctx, ctx_uid);
-    FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp_bits, resets, ctx_uid)));
+    let atlas_generation = ctx.fonts(|fonts| fonts.font_atlas_generation());
+    FRAME_RENDER_METRICS.with(|c| c.set((ppp_bits, atlas_generation, ctx_uid)));
 }
 
-/// A number that changes with the fonts and when egui empties the glyph atlas, after which laid out
-/// text is void. The atlas only gets fuller otherwise, and glyphs stay where they are.
-fn atlas_resets(ctx: &egui::Context, ctx_uid: u64) -> u32 {
-    let filled = ctx.fonts(|f| f.font_atlas_fill_ratio());
-    let (last_uid, last_filled, mut resets) = ATLAS.get();
-    if ctx_uid != last_uid || filled < last_filled {
-        resets = resets.wrapping_add(1);
-    }
-    ATLAS.set((ctx_uid, filled, resets));
-    resets
-}
-
-/// Voids laid out text because the fonts are about to be replaced. A new atlas that fills up in the
-/// frame it starts in would look like the old one to [`atlas_resets`].
-pub fn expect_new_atlas() {
-    let (ctx_uid, _, resets) = ATLAS.get();
-    ATLAS.set((ctx_uid, f32::INFINITY, resets));
+#[cfg(test)]
+pub fn reset_atlas_next_pass(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_options.font_hinting = !style.visuals.text_options.font_hinting;
+    });
 }
 
 /// Captures per-frame metrics and returns a guard enabling lock-free reads for the duration of the pass.
@@ -231,31 +216,29 @@ pub fn begin_frame_guard(ctx: &egui::Context) -> FrameMetricsGuard {
     FrameMetricsGuard
 }
 
-/// Returns `(ppp_bits, atlas_resets)` from the per-frame cache (or queries `ctx` on miss).
+/// Returns `(ppp_bits, atlas_generation)` from the active frame or queries `ctx`.
 #[inline]
 pub fn frame_render_metrics(ctx: &egui::Context) -> (u32, u32) {
-    let (cached_pass, ppp_bits, resets, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
-    if IN_ACTIVE_FRAME.with(std::cell::Cell::get) || cached_pass == ctx.cumulative_pass_nr() {
-        return (ppp_bits, resets);
+    if !IN_ACTIVE_FRAME.with(std::cell::Cell::get) {
+        begin_frame(ctx);
     }
-    begin_frame(ctx);
-    let (_, ppp_bits, resets, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
-    (ppp_bits, resets)
+    let (ppp_bits, generation, _) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+    (ppp_bits, generation)
 }
 
 #[inline]
 pub fn frame_ctx_uid() -> u64 {
-    FRAME_RENDER_METRICS.with(std::cell::Cell::get).3
+    FRAME_RENDER_METRICS.with(std::cell::Cell::get).2
 }
 
 #[inline]
 fn frame_ppp_and_ctx_uid(ctx: &egui::Context) -> (f32, u64) {
     if IN_ACTIVE_FRAME.with(std::cell::Cell::get) {
-        let (_, ppp_bits, _, ctx_uid) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+        let (ppp_bits, _, ctx_uid) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
         return (f32::from_bits(ppp_bits), ctx_uid);
     }
     let (ppp_bits, _) = frame_render_metrics(ctx);
-    let (_, _, _, ctx_uid) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
+    let (_, _, ctx_uid) = FRAME_RENDER_METRICS.with(std::cell::Cell::get);
     (f32::from_bits(ppp_bits), ctx_uid)
 }
 

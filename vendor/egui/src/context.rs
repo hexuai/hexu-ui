@@ -1416,6 +1416,19 @@ impl Context {
         })
     }
 
+    /// Whether retained text can reuse this atlas without applying pending font changes.
+    pub fn can_reuse_font_atlas(&self, generation: u32) -> bool {
+        self.read(|ctx| {
+            !ctx.reload_fonts
+                && ctx.memory.new_font_definitions.is_none()
+                && ctx.memory.add_fonts.is_empty()
+                && ctx
+                    .fonts
+                    .as_ref()
+                    .is_some_and(|fonts| fonts.font_atlas_generation() == generation)
+        })
+    }
+
     /// Takes the [`Fonts`] out of a context that has not run yet, with every font and glyph that it
     /// has loaded, for [`Self::give_fonts`] of another one.
     pub fn take_fonts(&self) -> Option<Fonts> {
@@ -2670,6 +2683,7 @@ impl Context {
         if update_fonts {
             self.memory_mut(|mem| mem.new_font_definitions = Some(font_definitions));
             self.apply_font_changes_now_if_unused();
+            self.request_repaint();
         }
     }
 
@@ -2702,6 +2716,7 @@ impl Context {
         if update_fonts {
             self.memory_mut(|mem| mem.add_fonts.push(new_font));
             self.apply_font_changes_now_if_unused();
+            self.request_repaint();
         }
     }
 
