@@ -4264,9 +4264,11 @@ mod tests {
         state.config.builtin_plugin_uis.enabled = false;
         for command in Command::ALL {
             let Command::Open(page) = command else { continue };
-            assert!(!command.is_available(&state), "{}", command.label());
+            let native = page == Page::Tasks;
+            assert_eq!(command.is_available(&state), native, "{}", command.label());
             state.open_view(page.view());
-            assert_eq!(state.active_view, ActiveView::Conversation, "{}", command.label());
+            let expected = if native { ActiveView::Tasks } else { ActiveView::Conversation };
+            assert_eq!(state.active_view, expected, "{}", command.label());
         }
     }
 
