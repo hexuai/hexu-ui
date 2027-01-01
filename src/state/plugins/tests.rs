@@ -1242,3 +1242,99 @@ fn compiled_subscriptions_plugin_routes_isolated_login_and_open_profile_to_in_ap
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn manager_sync_waits_for_the_current_daemons_plugin_list() {
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://remote.test:6770/ws".into(),
+        None,
+        ThemeKind::HexuDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let ctx = egui::Context::default();
+    let manager = |status: &str| PluginListItem {
+        id: "manager".into(),
+        enabled: true,
+        status: status.into(),
+        ..Default::default()
+    };
+    let sync = |state: &mut AppState, event| {
+        events.send(event).unwrap();
+        state.drain_daemon_events(&ctx);
+        state.sync_manager(&ctx);
+    };
+    let mut manager_commands = || {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|command| match command {
+                UiCommand::WatchManager(Some(_)) => Some("watch".to_owned()),
+                UiCommand::PluginCall { plugin_id, method, .. }
+                | UiCommand::PluginRpc { plugin_id, method, .. } if plugin_id == "manager" => {
+                    Some(method)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    state.plugins.push(manager("running"));
+    state.plugins_listed = true;
+    sync(&mut state, DaemonEvent::Connected(ServerInfo::default()));
+    assert!(manager_commands().is_empty());
+    sync(&mut state, DaemonEvent::PluginsListed(vec![]));
+    assert!(manager_commands().is_empty());
+    sync(&mut state, DaemonEvent::PluginsListed(vec![manager("loading")]));
+    assert!(manager_commands().is_empty());
+    sync(&mut state, DaemonEvent::PluginsListed(vec![manager("running")]));
+    assert_eq!(manager_commands(), ["watch", "manager.status", "manager.ui_state.update"]);
+    state.sync_manager(&ctx);
+    assert!(manager_commands().is_empty());
+}
+
+#[test]
+fn manager_background_startup_failures_do_not_show_a_toast() {
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://remote.test:6770/ws".into(),
+        None,
+        ThemeKind::HexuDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let ctx = egui::Context::default();
+    let failed = |state: &mut AppState, method: &str, reason: &str| {
+        events.send(DaemonEvent::PluginRpcFailed {
+            plugin_id: "manager".into(),
+            method: method.into(),
+            refresh_usage: false,
+            reason: reason.into(),
+        }).unwrap();
+        state.drain_daemon_events(&ctx);
+    };
+
+    failed(&mut state, "manager.ui_state.update", "Request failed: Plugin is not available: manager");
+    assert!(state.toast_text().is_none());
+
+    state.plugins_listed = true;
+    state.plugins.push(PluginListItem {
+        id: "paseo-manager".into(),
+        enabled: true,
+        status: "failed".into(),
+        error: Some("Plugin is still starting".into()),
+        ..Default::default()
+    });
+    failed(&mut state, "manager.ui.actions.poll", "timed out");
+    assert!(state.toast_text().is_none());
+    failed(&mut state, "manager.ensure_agent", "Plugin is not available: manager");
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Note);
+
+    state.plugins[0].status = "running".into();
+    state.plugins[0].error = None;
+    failed(&mut state, "manager.ui_state.update", "Permission denied");
+    assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Failed);
+}
