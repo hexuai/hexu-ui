@@ -7,6 +7,8 @@ impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
             Self::PairingOffer(_) => return crate::protocol::build_daemon_get_pairing_offer(request_id),
+            Self::SetRelay { enabled, .. } => return crate::protocol::build_daemon_relay_set(request_id, *enabled),
+            Self::CheckRelay(_) => json!({"type": "daemon.get_status.request", "includeProviders": false}),
             Self::ListRemoteDevices(_) => json!({"type": "access.accounts.list.request"}),
             Self::RevokeRemoteDevice { credential_id, .. } => json!({
                 "type": "access.credential.revoke.request",
@@ -314,6 +316,12 @@ mod tests {
     fn paired_device_requests_use_access_rpc() {
         assert_eq!(sent(&Ask::ListRemoteDevices(11)), json!({
             "type": "access.accounts.list.request", "requestId": "r1",
+        }));
+        assert_eq!(sent(&Ask::SetRelay { generation: 1, enabled: true }), json!({
+            "type": "daemon.relay.set.request", "enabled": true, "confirmed": true, "requestId": "r1",
+        }));
+        assert_eq!(sent(&Ask::CheckRelay(1)), json!({
+            "type": "daemon.get_status.request", "includeProviders": false, "requestId": "r1",
         }));
         assert_eq!(sent(&Ask::RevokeRemoteDevice {
             generation: 12, credential_id: "device-a".into(),

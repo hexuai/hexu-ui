@@ -105,6 +105,11 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         _ => None,
     };
     let workspace_folder = state.selected_workspace_id.as_ref().and_then(|id| state.workspaces.get(id)).map(|ws| ws.directory());
+    let computer = match &state.connection {
+        ConnectionState::Connected(info) if state.is_remote_host() && !info.hostname.is_empty() => info.hostname.clone(),
+        _ if state.is_remote_host() => "the other computer".to_owned(),
+        _ => "this computer".to_owned(),
+    };
     let agent_choice = state.new_workspace.agent_choice();
     let mut new_chat = agent_choice.clone();
     let action = settings::show_settings_screen(
@@ -153,6 +158,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot: &state.aot_plugins,
         },
         settings::LanConnectionView {
+            computer,
+            relay_controls: features.relay_controls,
             supported: features.lan_pairing,
             pairing: &mut state.pairing,
             remote_devices: &mut state.remote_devices,

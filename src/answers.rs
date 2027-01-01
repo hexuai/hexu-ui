@@ -98,6 +98,9 @@ impl AppState {
                     self.changes.pane(crate::pane::Pane::Conversation);
                 }
             }
+            Ask::SetRelay { generation, .. } | Ask::CheckRelay(generation) => {
+                self.take_relay_status(generation, output);
+            }
             Ask::ListRemoteDevices(generation) => {
                 if self.remote_devices.receive(generation, None, output) {
                     self.changes.pane(crate::pane::Pane::Conversation);
