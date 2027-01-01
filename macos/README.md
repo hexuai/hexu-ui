@@ -1,10 +1,12 @@
 # hexu-ui for macOS
 
-In `native/hexu-ui` (Xcode, Rust 1.98+), `./macos/build.sh` builds Rust desktop binary+AppKit handlers and ad-hoc signs `target/bench-fast/hexu.app` (shares config/session/daemon settings). Bundle ID `ai.hexu.app` and `Contents/MacOS/hexu-ui` stay fixed to keep permissions and preferences across upgrades.
+From the repository root (Xcode, Rust 1.98+), `./macos/build.sh` builds the Rust desktop binary and AppKit handlers and ad-hoc signs `target/bench-fast/hexu.app`. Bundle ID `ai.hexu.app` and `Contents/MacOS/hexu-ui` stay fixed to keep permissions and preferences across upgrades.
 
-Repo root: `make hexu-ui-dmg` builds universal DMG (macOS 13+, Apple silicon+Intel) in `dist/` (needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin`, Zig 0.17+). Unsigned downloads need **System Settings → Privacy & Security → Open Anyway** once. Self-update needs writable dir (e.g. **Applications**; allow **Privacy & Security → App Management** if blocked); without developer cert, updates re-prompt permissions (e.g. mic).
+`make dmg` builds the universal DMG (macOS 13+, Apple silicon and Intel) in `dist/`. It needs `rustup target add aarch64-apple-darwin x86_64-apple-darwin` and Zig 0.17+. Install the [Hexu server gateway](../docs/architecture.md#client-and-backend-boundary) separately to connect to a local workspace.
 
-UI tests: `cargo test --locked --profile bench-fast --bin hexu-ui ui::`. Isolated menu check (mobile fixture running, `native/hexu-ui`):
+Unsigned downloads need **System Settings → Privacy & Security → Open Anyway** once. The updater needs a writable installation directory. Allow **Privacy & Security → App Management** if macOS blocks the update. Updates without a developer certificate can prompt again for permissions such as microphone access.
+
+Run UI tests with `cargo test --locked --profile bench-fast --bin hexu-ui ui::`. To check the menus with isolated settings, start the mobile fixture and run the following from the repository root.
 ```sh
 profile=$(mktemp -d)
 HEXU_HOME="$profile/hexu" XDG_CACHE_HOME="$profile/cache" \
@@ -14,4 +16,6 @@ Verify **View** toggles both side panels/palette/file finder/composer focus; bot
 
 ## SDK-free Linux builds
 
-Needs Zig 0.17.1, LLVM (`llvm-ar`/`llvm-objcopy`), CMake, Python 3, Rust targets `aarch64-apple-darwin`+`x86_64-apple-darwin`. Repo root: `bash native/hexu-ui/macos/cross-build.sh hexu-ui aarch64-apple-darwin` (`hexu` CLI; `x86_64-apple-darwin` Intel; 3rd arg `check` type-checks hexu-ui tests). Uses Zig Darwin headers and generates linker stubs from locked Cargo deps. Release builds both arches on Sortie into ad-hoc-signed universal `hexu-ui-macos.dmg`; Linux/Windows publish independently. Run [hexu-ui macOS check](../../../.github/workflows/hexu-ui-check-macos.yml) (`sdk_free_product`=`hexu`|`hexu-ui`) to test release builds on both arches.
+Needs Zig 0.17.1, LLVM (`llvm-ar` and `llvm-objcopy`), CMake, Python 3, and the Rust targets `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+From the repository root, run `bash macos/cross-build.sh hexu-ui aarch64-apple-darwin` for Apple silicon or use `x86_64-apple-darwin` for Intel. Pass `check` as a third argument to compile the tests. The build uses Zig Darwin headers and generates linker stubs from locked Cargo dependencies. The [macOS CI workflow](../.github/workflows/ci-macos.yml) checks both architectures.
