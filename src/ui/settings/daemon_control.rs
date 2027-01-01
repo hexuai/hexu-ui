@@ -2169,11 +2169,11 @@ pub(super) mod tests {
         let mut state = DaemonControlState::default();
         let status: StatusReport = serde_json::from_value(serde_json::json!({
             "tag": "hexu-server-v1.0.4",
-            "path": "/home/me/.local/opt/hexu/release-new",
+            "path": "/fixture/home/.local/opt/hexu/release-new",
             "daemon": {
                 "running": true,
                 "server_id": "local",
-                "executable": "/home/me/.local/opt/hexu/release-new/hexu-server"
+                "executable": "/fixture/home/.local/opt/hexu/release-new/hexu-server"
             }
         })).unwrap();
         state.status = Some(Ok(status.clone()));
@@ -2183,7 +2183,7 @@ pub(super) mod tests {
 
         let mut old = status;
         old.daemon.as_mut().unwrap().executable =
-            Some("/home/me/.local/opt/hexu/release-old/hexu-server".into());
+            Some("/fixture/home/.local/opt/hexu/release-old/hexu-server".into());
         state.status = Some(Ok(old));
         assert_eq!(state.running_hexu_daemon("local"), None);
     }

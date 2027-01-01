@@ -2134,7 +2134,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn a_copied_doctor_fix_preserves_the_prefix_for_every_step() {
-        let home = Path::new("/home/me");
+        let home = Path::new("/fixture/home");
         let typed = |folder: &Path, command| doctor_fix_in(folder, home, command);
         assert_eq!(typed(&home.join(".local"), "hexu stop"), "hexu stop");
         assert_eq!(typed(Path::new(""), "hexu stop"), "hexu stop");
