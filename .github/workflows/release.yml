@@ -67,10 +67,15 @@ jobs:
           mkdir -p "$archive_dir"
           archive="$archive_dir/$ZIG_BUILD.tar.xz"
           if ! [[ -f "$archive" ]] || ! printf '%s  %s\n' "$ZIG_SHA256" "$archive" | sha256sum -c - >/dev/null 2>&1; then
-            tmp=$(mktemp "$archive_dir/zig.XXXXXX")
-            curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
-            printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
-            mv -f "$tmp" "$archive"
+            (
+              tmp=$(mktemp "$archive_dir/zig.XXXXXX")
+              trap 'rm -f -- "$tmp"' EXIT
+              curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+                --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+                "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
+              printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
+              mv -f "$tmp" "$archive"
+            )
           fi
           tar -xf "$archive" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
@@ -129,10 +134,15 @@ jobs:
           bun_zip="$tools_dir/bun-v1.5.0-linux-x64.zip"
           bun_sha256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
           if ! [[ -f "$bun_zip" ]] || ! printf '%s  %s\n' "$bun_sha256" "$bun_zip" | sha256sum --check --status; then
-            tmp=$(mktemp "$tools_dir/bun.XXXXXX")
-            curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o "$tmp"
-            printf '%s  %s\n' "$bun_sha256" "$tmp" | sha256sum --check
-            mv -f "$tmp" "$bun_zip"
+            (
+              tmp=$(mktemp "$tools_dir/bun.XXXXXX")
+              trap 'rm -f -- "$tmp"' EXIT
+              curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+                --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+                https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o "$tmp"
+              printf '%s  %s\n' "$bun_sha256" "$tmp" | sha256sum --check
+              mv -f "$tmp" "$bun_zip"
+            )
           fi
           unzip -oq "$bun_zip" -d "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
