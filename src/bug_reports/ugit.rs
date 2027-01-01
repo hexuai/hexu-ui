@@ -55,7 +55,7 @@ impl BugReports {
         }
         let at = now();
         self.ugit_failures.push(Case {
-            id, component: Component::Paseo, title: "ugit command failed".into(),
+            id, component: Component::HexuPaseo, title: "ugit command failed".into(),
             report: format!("Daemon version: {version}\nOperation: {operation}\n{context}\n\n{error}"),
             created: at, updated: at, ..Case::default()
         });

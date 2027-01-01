@@ -234,6 +234,8 @@ fn parse(text: &str, name_frames: impl Fn(&str, &CrashLog, &mut [String])) -> Op
                 let number = value.parse().unwrap_or(0);
                 let known = SIGNALS.iter().find(|(signal, _)| *signal == number);
                 log.message = known.map_or_else(|| format!("Signal {number}"), |(_, name)| (*name).to_owned());
+                log.signal = known.and_then(|(_, name)| name.split(',').next()).map(str::to_owned);
+                log.signal_number = Some(number);
             }
             _ => {}
         }
@@ -243,6 +245,10 @@ fn parse(text: &str, name_frames: impl Fn(&str, &CrashLog, &mut [String])) -> Op
     }
     log.kind = Kind::Signal;
     log.ended = true;
+    // What the handler wrote, with the addresses that names replace in the backtrace.
+    let raw = notes.lines().filter(|line| !line.starts_with("exe ")).chain(frames.lines());
+    log.log_tail = raw.filter(|line| !line.trim().is_empty()).take(super::MOST_LOG_LINES)
+        .map(|line| if exe.is_empty() { line.to_owned() } else { line.replace(exe, "hexu-ui") }).collect();
     let mut frames: Vec<String> =
         frames.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
     // The handler itself, and how the system called it.
@@ -355,6 +361,10 @@ mod tests {
         assert_eq!(log.frames, ["/lib/libvulkan.so(+0x3)[0x3]", "hexu-ui(+0x4)[0x4]"]);
         assert_eq!((log.gpu.as_str(), log.page.as_str(), log.version.as_str()), ("Card", "Settings", "1.0"));
         assert!(log.ended && log.kind == Kind::Signal);
+        assert_eq!((log.signal.as_deref(), log.signal_number), (Some("SIGSEGV"), Some(11)));
+        assert!(log.log_tail.contains(&"address 0x10".to_owned()) && log.log_tail.contains(&"hexu-ui(+0x1)[0x1]".to_owned()), "{:?}", log.log_tail);
+        let report = log.report();
+        assert!(report.contains("Signal: SIGSEGV (11)\n") && report.contains("Log before the crash:\n") && !report.contains("/opt/hexu-ui"), "{report}");
     }
 
     #[test]

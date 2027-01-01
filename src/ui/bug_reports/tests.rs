@@ -400,7 +400,7 @@ fn filed(of_daemon: bool, fixable: bool) -> Case {
     for step in [Step::Cause, Step::Issue] {
         filed.set_progress(step, Progress::Done);
     }
-    (filed.component, filed.note, filed.place) = (if of_daemon { Component::Paseo } else { Component::HexuUi }, "The issue is filed".into(), "/work/bug".into());
+    (filed.component, filed.note, filed.place) = (if of_daemon { Component::HexuPaseo } else { Component::HexuUi }, "The issue is filed".into(), "/work/bug".into());
     filed.triage = Some(prompts::Triage { verdict: Verdict::Bug, confidence: Confidence::High, reproduced: true, fixable, ..Default::default() });
     filed.issue_link = Some(Link { number: 25, url: "https://github.com/o/n/issues/25".into(), ..Link::default() });
     filed.run = Some(Run::of("agent-0"));
@@ -433,8 +433,8 @@ fn track(issue: &str, fix: &str, pull: &str) -> String {
 #[test]
 fn after_the_issue_the_page_offers_a_fix_and_says_what_comes_later() {
     for (of_daemon, fixable, says) in [
-        (true, false, "This crash is in the daemon"),
-        (true, true, "For a change in its paseo folder"),
+        (true, false, "This crash is in the background service"),
+        (true, true, "none for a change in another repository"),
         (false, false, "The diagnosis sees no simple fix"),
         (false, true, ""),
     ] {
@@ -795,8 +795,10 @@ fn completed_report_offers_github_recheck_and_direct_pr_linking() {
 fn crash_rows_and_details_show_each_component() {
     for (component, label, icon) in [
         (Component::HexuUi, "hexu", Icon::Monitor),
-        (Component::Paseo, "hexu-server", Icon::Server),
-        (Component::Hexu, "hexu CLI", Icon::SquareTerminal),
+        (Component::HexuCli, "hexu CLI", Icon::SquareTerminal),
+        (Component::HexuServer, "hexu-server", Icon::Server),
+        (Component::HexuPaseo, "hexu-paseo", Icon::Server),
+        (Component::Plugin, "Plugin", Icon::Puzzle),
     ] {
         assert_eq!(component_icon(component), icon);
         let mut crash = case(Step::Cause, Stage::New);

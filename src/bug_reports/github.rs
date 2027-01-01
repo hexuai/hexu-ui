@@ -437,7 +437,8 @@ impl Repository {
     pub fn look_up(&self, id: &str, revision: &str) -> Result<Found, String> {
         let query = format!("\"{id}\" in:body");
         let common = ["--repo", &self.name, "--state", "all", "--limit", "20", "--search", &query];
-        let issues: Vec<Item> = self.ask(["issue", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body"]))?;
+        let issues: Result<Vec<Item>, String> = self.ask(["issue", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body"]));
+        let issues = issues.or_else(|error| if has_no_issues(&error) { Ok(Vec::new()) } else { Err(error) })?;
         let pulls: Vec<Item> =
             self.ask(["pr", "list"].into_iter().chain(common).chain(["--json", "number,url,state,body,mergeCommit"]))?;
         let pull = pick(&pulls, id);
@@ -493,7 +494,9 @@ impl Repository {
     /// the answer to an earlier attempt was lost.
     pub fn file_issue(&self, id: &str, title: &str, body: &Path) -> Result<Link, String> {
         let list = ["issue", "list", "--repo", &self.name, "--state", "all", "--author", "@me", "--limit", "30"];
-        let own: Vec<Item> = self.ask(list.into_iter().chain(["--json", "number,url,state,body"]))?;
+        let own: Vec<Item> = self.ask(list.into_iter().chain(["--json", "number,url,state,body"])).map_err(|error| {
+            if has_no_issues(&error) { format!("Issues are turned off in {}", self.name) } else { error }
+        })?;
         if let Some(known) = pick(&own, id) {
             return Ok(known.link());
         }
@@ -749,6 +752,11 @@ fn ask<T: serde::de::DeserializeOwned, S: AsRef<std::ffi::OsStr>>(args: impl Int
     serde_json::from_str(&answer).map_err(|_| "gh gave an answer that this app does not understand".to_owned())
 }
 
+/// Whether `gh` failed because the owner of the repository turned issues off.
+fn has_no_issues(error: &str) -> bool {
+    error.contains("has disabled issues")
+}
+
 /// `gh` ends with the link of what it made.
 fn read_link(output: &str) -> Result<Link, String> {
     let url = output.lines().rev().map(str::trim).find(|line| is_link(line)).ok_or("gh did not say what it made")?;
@@ -778,20 +786,6 @@ pub fn account(own_address: bool) -> Result<Account, String> {
     }
     let (name, email) = super::tools::identity().ok_or("git has no name and address yet")?;
     Ok(Account { name, email, ..private })
-}
-
-/// Adds the source of the daemon to a checkout, where it is a repository of its own. It cannot push
-/// either. Returns whether it is there.
-pub fn add_daemon_source(source: &Path) -> bool {
-    let get = run(git().arg("-C").arg(source).args(["submodule", "--quiet", "update", "--init", "--depth", "1", "--", "paseo"]), LONG);
-    if let Err(error) = &get {
-        log::info!("the source of the daemon is missing: {error}");
-        return false;
-    }
-    let daemon = source.join("paseo");
-    // Without a submodule there, git would go up to the checkout around it.
-    daemon.join(".git").exists()
-        && run(git().arg("-C").arg(daemon).args(["config", "remote.origin.pushurl", "disabled://the-app-publishes"]), QUICK).is_ok()
 }
 
 pub fn is_repository_name(name: &str) -> bool {

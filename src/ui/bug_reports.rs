@@ -246,7 +246,7 @@ fn show_overview(
         ("History", cases.iter().copied().filter(|case| case.stage == Stage::Done || (case.stage == Stage::New && case.muted)).collect()),
     ];
     if cases.is_empty() && !reports.form.open {
-        let detail = "Crash logs from the app, the daemon, and the hexu CLI appear here. You can also describe something that is broken.";
+        let detail = "Crash logs from the app, hexu-server, the daemon, plugins, and the hexu CLI appear here. You can also describe something that is broken.";
         let report = TextButton::new(ButtonKind::Secondary, "Report a bug").icon(Icon::Bug);
         let can_report = !reports.is_elsewhere();
         if empty_state(ui, p, Icon::ShieldCheck, "No crashes", detail, can_report.then_some(report)) {
@@ -283,8 +283,9 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
 fn component_icon(component: Component) -> Icon {
     match component {
         Component::HexuUi => Icon::Monitor,
-        Component::Paseo => Icon::Server,
-        Component::Hexu => Icon::SquareTerminal,
+        Component::HexuCli => Icon::SquareTerminal,
+        Component::HexuServer | Component::HexuPaseo => Icon::Server,
+        Component::Plugin => Icon::Puzzle,
     }
 }
 
@@ -300,7 +301,8 @@ fn case_facts(state: &AppState, case: &Case) -> String {
         Some(log) => format!("Crash, {}", seen(log, now)),
         None => "Crash".into(),
     };
-    format!("{} · {crash}", case.component.label())
+    let log = state.bug_reports.crash(&case.id);
+    format!("{} · {crash}", log.map_or_else(|| case.component.label().to_owned(), crate::crash::CrashLog::whose))
 }
 
 /// How often and when, such as "3 times, last 2h ago, on Agent graph".
@@ -752,12 +754,9 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
     let repository = case.repository(&state.config.bug_reports);
     let limit = if case.is_ugit_failure() {
-        format!("hexu opens fix pull requests in {repository}. Changes inside the daemon submodule or ugit need a pull request in their own repository.")
-    } else if case.is_daemon() {
-        format!(
-            "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
-             For a change in its paseo folder, which is a repository of its own, hexu opens no pull request."
-        )
+        format!("hexu opens fix pull requests in {repository}. A change in ugit needs a pull request in its own repository.")
+    } else if case.is_service() {
+        format!("This crash is in the background service. hexu opens the pull request in {repository}, and none for a change in another repository.")
     } else if case.triage.as_ref().is_some_and(|triage| !triage.fixable) {
         "The diagnosis sees no simple fix, so the agent may come back without one.".to_owned()
     } else {
@@ -1395,7 +1394,7 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
             if triage.reproduced {
                 badge(ui, p, Tone::Success, "Reproduced");
             }
-            if triage.verdict == Verdict::Bug && !triage.fixable && !case.is_daemon() {
+            if triage.verdict == Verdict::Bug && !triage.fixable && !case.is_service() {
                 badge(ui, p, Tone::Warning, "No simple fix");
             }
         });
@@ -1476,11 +1475,16 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
         ui.add_space(8.0);
         let after = format_duration_secs(log.uptime.cast_signed());
         ui.label(muted(p, match (log.component(), log.ended) {
-            (Component::Paseo, _) if log.version.is_empty() => "hexu-server ended.".to_owned(),
-            (Component::Paseo, _) => format!("hexu-server ended, in version {}.", log.version),
-            (Component::Hexu, _) if log.version.is_empty() => format!("hexu CLI ended {after} after the start."),
-            (Component::Hexu, _) => format!("hexu CLI ended {after} after the start, in version {}.", log.version),
             (Component::HexuUi, true) => format!("hexu ended, {after} after the start, in version {}.", log.version),
+            // The log of the daemon does not say how long it had run.
+            (Component::HexuPaseo, _) if log.is_of_daemon() && log.version.is_empty() => format!("{} ended.", log.whose()),
+            (Component::HexuPaseo, _) if log.is_of_daemon() => format!("{} ended, in version {}.", log.whose(), log.version),
+            (Component::HexuCli | Component::HexuServer | Component::HexuPaseo | Component::Plugin, _) => {
+                let version = if log.version.is_empty() { String::new() } else { format!(", in version {}", log.version) };
+                let cause = log.signal.clone().or_else(|| log.exit_code.map(|code| format!("exit code {code}")));
+                let cause = cause.map(|cause| format!(" with {cause}")).unwrap_or_default();
+                format!("{} ended{cause}, {after} after the start{version}.", log.whose())
+            }
             (Component::HexuUi, false) => format!("hexu went on, {after} after the start, in version {}.", log.version),
         }));
         ui.add_space(10.0);
@@ -1650,8 +1654,10 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         let ended = log.is_some_and(|log| log.ended);
         let title = match (case.component, ended) {
             _ if case.is_ugit_failure() => "ugit encountered a problem",
-            (Component::Paseo, _) => "hexu-server crashed",
-            (Component::Hexu, _) => "hexu CLI crashed",
+            (Component::HexuCli, _) => "hexu CLI crashed",
+            (Component::HexuServer, _) => "hexu-server crashed",
+            (Component::HexuPaseo, _) => "hexu-paseo crashed",
+            (Component::Plugin, _) => "A plugin crashed",
             (Component::HexuUi, true) => "hexu crashed",
             (Component::HexuUi, false) => "Something in hexu crashed",
         };
@@ -1756,7 +1762,7 @@ pub fn show_settings(
     let mut todo = Vec::new();
     crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how hexu handles crashes, Git failures, and reports you file.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Bug reports", "Show crashes of the app, the daemon, and the hexu CLI, and have an agent look for the cause.", |ui| {
+        setting_row(ui, p, "Bug reports", "Show crashes of the app, hexu-server, the daemon, plugins, and the hexu CLI, and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {
@@ -1963,7 +1969,7 @@ fn show_repository(ui: &mut Ui, p: &Palette, settings: &mut Settings) {
     let key = egui::Id::unique("bug_repository_draft");
     let mut draft: String = ui.data(|data| data.get_temp(key)).unwrap_or_else(|| settings.repository.clone());
     let is_name = crate::bug_reports::github::is_repository_name(draft.trim());
-    let detail = if is_name { "Where issues and pull requests go." } else { "This is not a name such as owner/name." };
+    let detail = if is_name { "Where issues and pull requests go. With hexuai/hexu-ui, crashes of other components go to their own repositories." } else { "This is not a name such as owner/name." };
     field(ui, p, "Repository", detail, |ui, width| {
         let style = FieldStyle { mono: true, ..FieldStyle::default() };
         let resp = text_field(ui, p, "bug_repository", &mut draft, "owner/name", width, style);

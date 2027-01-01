@@ -1,6 +1,7 @@
 //! Keeps a log of each crash of the app. A panic is written down where it happens. A signal such as
 //! a segmentation fault leaves a few raw lines in a file that is open already, and the next start
-//! makes a log of them. Daemon crashes come from its log, and the hexu CLI writes its own records.
+//! makes a log of them. The hexu CLI writes its own records, and hexu-server writes those of itself,
+//! the daemon and plugins to the folder above. Older daemons only have their log.
 //!
 //! The logs are as private as the app's other files. `redact` cleans them before they go anywhere.
 
@@ -26,6 +27,12 @@ const MOST_LOGS: usize = 60;
 /// Times of one crash that are kept, for the chart.
 const MOST_TIMES: usize = 200;
 const MOST_MESSAGE: usize = 4000;
+/// Of a record that another program wrote.
+const MOST_RECORD_BYTES: u64 = 512 * 1024;
+const MOST_LOG_LINES: usize = 60;
+const MOST_LOG_LINE: usize = 1000;
+/// A daemon crash in a record of hexu-server and in the daemon log is the same within this many seconds.
+const SAME_CRASH: u64 = 3;
 
 /// The pages by the number of their [`crate::state::ActiveView`].
 const PAGES: [&str; 25] = [
@@ -79,44 +86,134 @@ pub enum Kind {
     #[default]
     Panic,
     Signal,
-    /// Of the Paseo daemon on this computer.
+    /// Another process ended with an error, as hexu-server saw it.
+    Exit,
+    /// From the log of the daemon on this computer.
     Daemon,
     Cli,
 }
 
+/// The part of hexu that a bug is in. The aliases are names in older files, and programs that hexu-server
+/// tells apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Component {
     #[default]
+    #[serde(rename = "hexu-ui", alias = "hexu_ui")]
     HexuUi,
-    #[serde(rename = "hexud")]
-    Paseo,
-    Hexu,
+    #[serde(rename = "hexu-cli", alias = "hexu")]
+    HexuCli,
+    #[serde(rename = "hexu-server", alias = "hexu-parquet", alias = "hexu-agent-freeze")]
+    HexuServer,
+    #[serde(rename = "hexu-paseo", alias = "paseo", alias = "terminal-worker", alias = "speech-worker")]
+    HexuPaseo,
+    #[serde(rename = "plugin", alias = "plugin-compiler")]
+    Plugin,
 }
 
 impl Component {
+    #[cfg(test)]
+    pub const ALL: [Self; 5] = [Self::HexuUi, Self::HexuCli, Self::HexuServer, Self::HexuPaseo, Self::Plugin];
+
+    /// What the screen shows.
     pub const fn label(self) -> &'static str {
         match self {
             Self::HexuUi => "hexu",
-            Self::Paseo => "hexu-server",
-            Self::Hexu => "hexu CLI",
+            Self::HexuCli => "hexu CLI",
+            Self::HexuServer => "hexu-server",
+            Self::HexuPaseo => "hexu-paseo",
+            Self::Plugin => "Plugin",
         }
+    }
+
+    /// What reports say.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::HexuUi => "hexu-ui",
+            Self::HexuCli => "hexu-cli",
+            Self::HexuServer => "hexu-server",
+            Self::HexuPaseo => "hexu-paseo",
+            Self::Plugin => "plugin",
+        }
+    }
+
+    /// What a sentence calls it.
+    pub const fn in_words(self) -> &'static str {
+        match self {
+            Self::HexuUi => "hexu",
+            Self::HexuCli => "the hexu CLI",
+            Self::HexuServer => "hexu-server",
+            Self::HexuPaseo => "the daemon",
+            Self::Plugin => "the plugin",
+        }
+    }
+
+    /// Where its source is and its issues go. `plugin` is the ID of the plugin, if it is known.
+    pub fn repository(self, plugin: &str) -> &'static str {
+        match (self, plugin) {
+            (Self::HexuUi, _) => "hexuai/hexu-ui",
+            (Self::HexuCli, _) => "hexuai/hexu-cli",
+            (Self::HexuServer, _) => "hexuai/hexu-server",
+            (Self::HexuPaseo, _) => "hexuai/hexu-paseo",
+            // hexuai/hexu has these as submodules.
+            (Self::Plugin, "alias") => "maci0/paseo-alias",
+            (Self::Plugin, "subscriptions") => "maci0/paseo-subscriptions",
+            (Self::Plugin, "cleanup") => "maci0/paseo-cleanup",
+            (Self::Plugin, "daybreak") => "maci0/paseo-daybreak",
+            (Self::Plugin, "yolo") => "maci0/paseo-yolo",
+            (Self::Plugin, _) => "hexuai/hexu",
+        }
+    }
+
+    /// Whether it runs in the background service, which the agents need too.
+    pub const fn is_service(self) -> bool {
+        matches!(self, Self::HexuServer | Self::HexuPaseo | Self::Plugin)
     }
 
     const fn id_prefix(self) -> &'static str {
         match self {
-            Self::HexuUi => "hexu-ui",
-            Self::Paseo => "paseo",
-            Self::Hexu => "hexu-cli",
+            // The prefix of reports that are on GitHub already.
+            Self::HexuPaseo => "paseo",
+            _ => self.name(),
         }
     }
+}
+
+/// Another version can name a component that this one does not know.
+fn known_component<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Component>, D::Error> {
+    let name = Option::<String>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(serde_json::from_value(name.into()).ok())
+}
+
+/// Whether `id` can be a Bug ID. It becomes the name of files and folders.
+pub fn is_id(id: &str) -> bool {
+    let starts = ["hexu-", "paseo-", "plugin-", "terminal-worker-", "speech-worker-"];
+    starts.iter().any(|start| id.starts_with(start)) && id.len() <= 100 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// One crash, or the same one several times. Times are in Unix seconds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CrashLog {
+    #[serde(deserialize_with = "known_component", skip_serializing_if = "Option::is_none")]
+    pub component: Option<Component>,
+    /// The program that crashed, such as `hexu-paseo-worker`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub process: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(rename = "pluginId", skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    /// The command of the CLI, without its arguments.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
     pub kind: Kind,
+    /// Such as `SIGSEGV`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    #[serde(rename = "signalNumber", skip_serializing_if = "Option::is_none")]
+    pub signal_number: Option<i32>,
+    #[serde(rename = "exitCode", skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
     pub message: String,
     /// The file, line and column.
     pub location: String,
@@ -124,6 +221,9 @@ pub struct CrashLog {
     /// The innermost first.
     pub frames: Vec<String>,
     pub version: String,
+    /// The release that it was in.
+    #[serde(alias = "serverTag", skip_serializing_if = "String::is_empty")]
+    pub tag: String,
     /// The commit of the build that crashed, if it is known.
     pub revision: String,
     /// When the build that crashed was made.
@@ -131,8 +231,12 @@ pub struct CrashLog {
     pub system: String,
     pub gpu: String,
     pub page: String,
-    /// How long the app had run, in seconds.
+    /// How long it had run, in seconds.
+    #[serde(alias = "uptimeSeconds")]
     pub uptime: u64,
+    /// The last lines that it or its log had to say.
+    #[serde(rename = "logTail", skip_serializing_if = "Vec::is_empty")]
+    pub log_tail: Vec<String>,
     /// Whether the app ended.
     pub ended: bool,
     pub times: Vec<i64>,
@@ -141,11 +245,28 @@ pub struct CrashLog {
 }
 
 impl CrashLog {
-    pub const fn component(&self) -> Component {
-        match self.kind {
+    pub fn component(&self) -> Component {
+        self.component.unwrap_or(match self.kind {
+            // The CLI kept its crashes with those of the app before it named itself.
+            Kind::Panic if self.page == "hexu CLI" => Component::HexuCli,
             Kind::Panic | Kind::Signal => Component::HexuUi,
-            Kind::Daemon => Component::Paseo,
-            Kind::Cli => Component::Hexu,
+            Kind::Exit => Component::HexuServer,
+            Kind::Daemon => Component::HexuPaseo,
+            Kind::Cli => Component::HexuCli,
+        })
+    }
+
+    pub fn plugin(&self) -> &str {
+        self.plugin_id.as_deref().unwrap_or_default()
+    }
+
+    /// Such as "Plugin alias" or "hexu-paseo (hexu-paseo-worker)".
+    pub fn whose(&self) -> String {
+        let label = self.component().label();
+        match (self.plugin(), self.process.as_str()) {
+            ("", process) if process.is_empty() || process == label || process == "plugin" || process == "hexu" => label.to_owned(),
+            ("", process) => format!("{label} ({process})"),
+            (plugin, _) => format!("{label} {plugin}"),
         }
     }
 
@@ -154,6 +275,7 @@ impl CrashLog {
         let kind: &[u8] = match self.kind {
             Kind::Panic => b"panic",
             Kind::Signal => b"signal",
+            Kind::Exit => b"exit",
             Kind::Daemon => b"daemon",
             Kind::Cli => b"cli",
         };
@@ -201,24 +323,37 @@ impl CrashLog {
 
     /// The log without texts in quotes, which can come from anywhere.
     pub fn without_quotes(&self) -> Self {
-        Self { message: remove_quotes(&self.message, "<text>"), ..self.clone() }
+        let log_tail = self.log_tail.iter().map(|line| remove_quotes(line, "<text>")).collect();
+        Self { message: remove_quotes(&self.message, "<text>"), log_tail, ..self.clone() }
     }
 
     /// The log as the agent and an issue get it, before it is cleaned.
     pub fn report(&self) -> String {
+        let signal = match (&self.signal, self.signal_number) {
+            (Some(name), Some(number)) => format!("{name} ({number})"),
+            (name, _) => name.clone().unwrap_or_default(),
+        };
+        let is_app = self.component() == Component::HexuUi;
         let mut text = lines(&[
             ("Message", &self.message),
             ("Location", &self.location),
             ("Thread", &self.thread),
-            ("Component", self.component().label()),
+            ("Component", self.component().name()),
+            ("Process", &self.process),
+            ("Process ID", &self.pid.map(|pid| pid.to_string()).unwrap_or_default()),
+            ("Plugin", self.plugin()),
+            ("Command", &self.command),
             ("Kind", match self.kind {
                 Kind::Panic => "panic",
                 Kind::Signal => "signal",
+                Kind::Exit => "exit with an error",
                 Kind::Daemon => "end of the daemon",
                 Kind::Cli => "uncaught CLI error",
             }),
-            ("The app", match (self.kind, self.ended) {
-                (Kind::Daemon, _) => "",
+            ("Signal", &signal),
+            ("Exit code", &self.exit_code.map(|code| code.to_string()).unwrap_or_default()),
+            ("The app", match (is_app, self.ended) {
+                (false, _) => "",
                 (_, true) => "ended",
                 (_, false) => "went on",
             }),
@@ -234,6 +369,10 @@ impl CrashLog {
         if self.frames.is_empty() {
             text.push_str("  (none)\n");
         }
+        if !self.log_tail.is_empty() {
+            text.push_str("\nLog before the crash:\n");
+            self.log_tail.iter().for_each(|line| text.push_str(&format!("  {line}\n")));
+        }
         text
     }
 
@@ -242,6 +381,7 @@ impl CrashLog {
         let uptime = if self.is_of_daemon() { String::new() } else { crate::display::format_duration_secs(self.uptime.cast_signed()) };
         lines(&[
             ("Version", &self.version),
+            ("Release", &self.tag),
             ("Commit", &self.revision),
             ("Built", &time_text(self.built)),
             ("System", &self.system),
@@ -326,6 +466,7 @@ fn own_function(frame: &str) -> Option<&str> {
 pub fn install(state: &Path) {
     let dir = state.join(FOLDER);
     let template = CrashLog {
+        component: Some(Component::HexuUi),
         version: crate::releases::version().to_owned(),
         revision: REVISION.to_owned(),
         built: crate::update::built_at().unwrap_or(0),
@@ -446,18 +587,71 @@ fn read(path: &Path) -> Option<CrashLog> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// The folder that hexu-server writes to, next to the state folder of the app.
+fn shared_folder(state: &Path) -> Option<PathBuf> {
+    let home = state.parent().filter(|_| state.file_name().is_some_and(|name| name == "ui"))?;
+    Some(home.join(FOLDER))
+}
+
 /// Removes what is known about a crash.
 pub fn forget(state: &Path, id: &str) {
+    if !is_id(id) {
+        return;
+    }
     let dir = state.join(FOLDER);
-    if id.starts_with("hexu-cli-") {
-        for (path, log) in cli_records(&dir) {
-            if log.id() == id {
-                let _ = std::fs::remove_file(path);
-            }
+    for (path, log) in cli_records(&dir) {
+        if log.id() == id {
+            let _ = std::fs::remove_file(path);
         }
-    } else {
+    }
+    for dir in Some(dir).into_iter().chain(shared_folder(state)) {
         let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
     }
+}
+
+/// The records in `dir` with their IDs, which are the names of the files.
+fn records(dir: &Path) -> impl Iterator<Item = (String, CrashLog, PathBuf)> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let id = name.strip_suffix(".json").filter(|id| is_id(id))?;
+        if !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(entry.path()).ok()?.take(MOST_RECORD_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MOST_RECORD_BYTES {
+            return None;
+        }
+        let mut log: CrashLog = serde_json::from_slice(&bytes).ok()?;
+        log.frames.truncate(MOST_FRAMES);
+        log.log_tail.drain(..log.log_tail.len().saturating_sub(MOST_LOG_LINES));
+        for (text, most) in log.log_tail.iter_mut().map(|line| (line, MOST_LOG_LINE)).chain([(&mut log.message, MOST_MESSAGE)]) {
+            let end = text.char_indices().nth(most).map_or(text.len(), |(end, _)| end);
+            text.truncate(end);
+        }
+        // Files of the CLI were below this folder in another repository.
+        if log.component() == Component::HexuCli
+            && let Some(inside) = log.location.strip_prefix("src/hexu/")
+        {
+            log.location = inside.to_owned();
+        }
+        Some((id.to_owned(), log, entry.path()))
+    })
+}
+
+/// Takes crashes out of what the daemon log says that hexu-server recorded too.
+fn drop_recorded(logs: &mut Vec<(String, CrashLog, Vec<PathBuf>)>) {
+    let is_recorded = |log: &CrashLog| log.component() == Component::HexuPaseo && matches!(log.kind, Kind::Signal | Kind::Exit);
+    let times: Vec<i64> = logs.iter().filter(|(_, log, _)| is_recorded(log)).flat_map(|(_, log, _)| log.times.clone()).collect();
+    logs.retain_mut(|(_, log, _)| {
+        if log.kind != Kind::Daemon {
+            return true;
+        }
+        let before = log.times.len();
+        log.times.retain(|at| !times.iter().any(|time| time.abs_diff(*at) <= SAME_CRASH));
+        log.count = log.count.saturating_sub(u32::try_from(before - log.times.len()).unwrap_or(u32::MAX));
+        !log.times.is_empty() || before == 0
+    });
 }
 
 fn cli_records(dir: &Path) -> impl Iterator<Item = (PathBuf, CrashLog)> {
@@ -482,15 +676,24 @@ pub fn load(state: &Path) -> Vec<(String, CrashLog)> {
     let dir = state.join(FOLDER);
     let own = RECORDER.get().and_then(|recorder| recorder.native.as_deref());
     signals::collect(&dir, own);
-    let files = std::fs::read_dir(&dir).into_iter().flatten().flatten();
-    let mut logs: Vec<(String, CrashLog, Vec<PathBuf>)> = files
-        .filter_map(|file| {
-            let name = file.file_name().into_string().ok()?;
-            let id = name.strip_suffix(".json").filter(|id| id.starts_with("hexu-ui-") || id.starts_with("paseo-"))?;
-            let path = file.path();
-            Some((id.to_owned(), read(&path)?, vec![path]))
-        })
-        .collect();
+    let mut logs: Vec<(String, CrashLog, Vec<PathBuf>)> = Vec::new();
+    for (id, log, path) in Some(dir.clone()).into_iter().chain(shared_folder(state)).flat_map(|dir| records(&dir).collect::<Vec<_>>()) {
+        let Some((_, known, paths)) = logs.iter_mut().find(|(known, _, _)| *known == id) else {
+            logs.push((id, log, vec![path]));
+            continue;
+        };
+        // One crash can be in both folders. The newer record says more about it.
+        let (newer, older) = if log.last() > known.last() { (log, std::mem::take(known)) } else { (std::mem::take(known), log) };
+        *known = CrashLog {
+            times: older.times.iter().chain(&newer.times).copied().collect(),
+            count: older.count.saturating_add(newer.count),
+            ..newer
+        };
+        known.times.sort_unstable();
+        known.times.drain(..known.times.len().saturating_sub(MOST_TIMES));
+        paths.push(path);
+    }
+    drop_recorded(&mut logs);
 
     // Each CLI invocation publishes a separate record, so concurrent crashes cannot overwrite
     // each other. Group them by signature here.

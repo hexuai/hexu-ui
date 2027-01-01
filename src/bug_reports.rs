@@ -341,6 +341,8 @@ pub struct Case {
     pub is_crash: bool,
     #[serde(default, alias = "of_daemon", deserialize_with = "case_component")]
     pub component: Component,
+    /// The plugin that crashed, if it is known.
+    pub plugin: String,
     pub title: String,
     /// What the user wrote.
     pub report: String,
@@ -399,7 +401,7 @@ fn case_component<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<C
     }
     Ok(match Stored::deserialize(deserializer)? {
         Stored::Component(component) => component,
-        Stored::Legacy(true) => Component::Paseo,
+        Stored::Legacy(true) => Component::HexuPaseo,
         Stored::Legacy(false) => Component::HexuUi,
     })
 }
@@ -409,8 +411,9 @@ impl Case {
         self.id.starts_with(ugit::ID_PREFIX)
     }
 
-    pub fn is_daemon(&self) -> bool {
-        self.component == Component::Paseo
+    /// Whether the bug is in the background service. Whether an update has reached it is not known here.
+    pub const fn is_service(&self) -> bool {
+        self.component.is_service()
     }
 
     pub const fn progress(&self, step: Step) -> Progress {
@@ -502,13 +505,20 @@ impl Case {
         let is_hard = self.triage.as_ref().is_some_and(|triage| !triage.fixable);
         fix.map(|doubt| format!("{doubt}, so have a look"))
             .or_else(|| file.map(|file| format!("The change touches {file}, which can run on other computers")))
-            .or_else(|| self.is_daemon().then(|| "The change is for the daemon, so have a look".to_owned()))
+            .or_else(|| self.is_service().then(|| format!("The change is for {}, so have a look", self.component.in_words())))
             .or_else(|| is_hard.then(|| "The diagnosis saw no simple fix, so have a look".to_owned()))
     }
 
     /// The repository that the work is published to.
     pub fn repository<'a>(&'a self, settings: &'a Settings) -> &'a str {
-        if self.repository.is_empty() { &settings.repository } else { &self.repository }
+        if !self.repository.is_empty() {
+            &self.repository
+        } else if settings.repository != HOME_REPOSITORY {
+            // The user chose one place for everything.
+            &settings.repository
+        } else {
+            self.component.repository(&self.plugin)
+        }
     }
 
     /// Merges discovered or explicitly linked pull requests as related work without altering the
@@ -904,7 +914,6 @@ impl Desk {
         }
         std::fs::create_dir_all(place.join(prompts::out_folder(case.attempt))).map_err(text)?;
         repository.check_out(&place.join("source"))?;
-        let has_daemon = case.is_daemon() && github::add_daemon_source(&place.join("source"));
         let sandbox = self.sandbox(case, &place);
         self.go_on()?;
         cleanup_place.0 = None;
@@ -922,7 +931,8 @@ impl Desk {
             attempt: case.attempt,
             confined: sandbox.is_some(),
             component: case.component,
-            has_daemon,
+            process: log.map(|log| log.process.clone()).unwrap_or_default(),
+            plugin: case.plugin.clone(),
             version: log.map(|log| log.version.clone()).unwrap_or_default(),
         };
         Ok(Prepared { found, folder: Some((place, base, prompts::triage_prompt(&facts))), images, sandbox })
@@ -947,8 +957,8 @@ impl Desk {
             Some(log) => {
                 // Nobody would notice if a quoted text told the agent to do something.
                 let log = if case.alone { &log.without_quotes() } else { log };
-                let whose = case.component.label();
-                format!("# Crash of {whose}\n\nBug ID: {}\n\n{}\n", case.id, github::quoted(&clean(&log.report())))
+                format!("# Crash of {}\n\nBug ID: {}\nRepository: {}\n\n{}\n",
+                    case.component.name(), case.id, case.repository(&self.settings), github::quoted(&clean(&log.report())))
             }
             None => {
                 let title = if case.is_ugit_failure() { "ugit failure reported by the daemon" } else { "Bug that the user reported" };
@@ -992,7 +1002,8 @@ impl Desk {
             refused,
             confined,
             component: case.component,
-            daemon_in: case.is_daemon().then(|| case.repository(&self.settings)),
+            plugin: &case.plugin,
+            repository: case.repository(&self.settings),
             is_hard: case.triage.as_ref().is_some_and(|triage| !triage.fixable),
             wish,
         };
@@ -1360,7 +1371,8 @@ impl BugReports {
     /// The report of a crash as the agent gets it.
     pub fn clean_report(&self, id: &str, settings: &Settings) -> String {
         let text = self.crashes.get(id).map(CrashLog::report).unwrap_or_default();
-        format!("Bug ID: {id}\n{}", self.rules_for(settings).clean(&text).text)
+        let repository = self.case(id).map(|case| case.repository(settings)).unwrap_or_default();
+        format!("Bug ID: {id}\nRepository: {repository}\n{}", self.rules_for(settings).clean(&text).text)
     }
 
     /// Changes the text of a draft that waits for the user. It is saved once the user is `done`.
@@ -1500,8 +1512,11 @@ impl BugReports {
         for (id, log) in known {
             let case = self.saved.cases.iter_mut().find(|case| case.id == *id);
             let case = if let Some(case) = case { case } else {
+                if log.component().is_service() && !settings.daemon {
+                    continue;
+                }
                 let case = Case {
-                    id: id.clone(), is_crash: true, component: log.component(), title: log.title(),
+                    id: id.clone(), is_crash: true, component: log.component(), plugin: log.plugin().to_owned(), title: log.title(),
                     created: log.last(), updated: log.last(), ..Case::default()
                 };
                 self.saved.cases.push(case);
@@ -1562,12 +1577,12 @@ impl BugReports {
                 case.note = "A pull request for this failure was merged. Check for newer versions of the daemon and ugit".into();
                 None
             }
-            // Whether the daemon has the change is not known.
-            (Some(pull), _) if pull.state == LinkState::Merged && case.is_daemon() => {
-                case.note = "A pull request for this crash was merged, so an update of the daemon may help".into();
+            // Whether the background service has the change is not known.
+            (Some(pull), _) if pull.state == LinkState::Merged && case.is_service() => {
+                case.note = format!("A pull request for this crash was merged, so an update of {} may help", case.component.in_words());
                 None
             }
-            (Some(pull), _) if pull.state == LinkState::Merged && case.component == Component::Hexu => {
+            (Some(pull), _) if pull.state == LinkState::Merged && case.component == Component::HexuCli => {
                 Some("A pull request for this crash was merged. Check for a newer hexu version")
             }
             (Some(pull), Some(false) | None) if pull.state == LinkState::Merged => {
@@ -1580,7 +1595,7 @@ impl BugReports {
             case.end(note);
             return self.save();
         }
-        if found.has_fix == Some(true) && !case.is_daemon() {
+        if found.has_fix == Some(true) && !case.is_service() {
             case.note = "It was fixed before and is back".into();
         }
         if case.stage == Stage::Done {
@@ -1657,7 +1672,7 @@ impl BugReports {
         case.updated = now();
         case.progress[step as usize] = Progress::Open;
         if case.repository.is_empty() {
-            case.repository.clone_from(&settings.repository);
+            case.repository = case.repository(settings).to_owned();
         }
         match step {
             Step::Cause => {
@@ -1755,8 +1770,8 @@ impl BugReports {
         let is_loose = settings.sandbox && !case.run.as_ref().is_some_and(|run| run.confined);
         let held = if !is_automatic || next != Step::Fix {
             None
-        } else if case.is_daemon() {
-            Some("The crash is in the daemon, so the agent goes on only when you say so")
+        } else if case.is_service() {
+            Some("The crash is in the background service, so the agent goes on only when you say so")
         } else {
             is_loose.then_some("The agent is not in a sandbox, so it goes on only when you say so")
         };
@@ -2627,6 +2642,7 @@ fn restart(case: &mut Case) {
         id: std::mem::take(&mut case.id),
         is_crash: case.is_crash,
         component: case.component,
+        plugin: std::mem::take(&mut case.plugin),
         title: std::mem::take(&mut case.title),
         report: std::mem::take(&mut case.report),
         pictures: case.pictures,
