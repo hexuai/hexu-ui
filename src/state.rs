@@ -602,6 +602,8 @@ pub struct AppState {
     prefetched_files_request: Option<(String, bool)>,
     /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
     sortie_confirmation: Option<(u64, serde_json::Value)>,
+    /// The install request of a `hexu://plugin/install/` link, until it is answered.
+    pub(crate) plugin_link: Option<crate::plugin_link::PluginLink>,
     aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
@@ -988,6 +990,7 @@ impl AppState {
             sortie_running: None,
             prefetched_files_request: None,
             sortie_confirmation: None,
+            plugin_link: None,
             aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
@@ -1267,6 +1270,21 @@ impl AppState {
                     }
                 }
                 self.open_view(ActiveView::Settings);
+            }
+            DeepLink::PluginInstall { id, registry } => {
+                self.pending_deep_link = None;
+                let prev_level = self.config.settings_level;
+                let _ = crate::ui::settings::open_section_by_name("plugins", &mut self.config.settings_level);
+                if self.config.settings_level != prev_level {
+                    self.config.save();
+                }
+                self.open_view(ActiveView::Settings);
+                // Swapping the plugin under an open question could catch a click meant for the first.
+                if self.plugin_link.is_some() {
+                    self.show_toast(Toast::warning("Answer the open install request first"));
+                } else {
+                    self.plugin_link = Some(crate::plugin_link::PluginLink::new(id, registry, ctx));
+                }
             }
         }
     }

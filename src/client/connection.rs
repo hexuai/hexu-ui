@@ -1525,6 +1525,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             | Ask::CheckPluginUpdates
                             | Ask::UpdatePlugin { .. }
                             | Ask::InstallPlugin(_)
+                            | Ask::InstallPinnedPlugin { .. }
                             | Ask::EnablePluginsForRepo(_)
                             | Ask::EnablePluginsForManager(_)
                             | Ask::InstallManager(_)

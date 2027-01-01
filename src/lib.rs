@@ -86,6 +86,7 @@ mod plugin_aot;
 #[cfg(feature = "wasm-plugins")]
 pub mod plugin_wasm;
 mod plugin_facts;
+mod plugin_link;
 mod plugins;
 mod port_forward;
 mod prefetch;

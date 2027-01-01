@@ -201,6 +201,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         show_detach_confirm_modal(&ctx, state);
         show_goal_clear_confirm_modal(&ctx, state);
         state.confirm_manager_resource_action(&ctx);
+        state.show_plugin_link(&ctx);
         if let Some(wheel) = held_preview_wheel {
             restore_preview_wheel(&ctx, wheel);
         }
@@ -614,10 +615,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_drop_workspace_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
     let sortie_modal = state.confirm_sortie(&ctx);
+    let plugin_link_modal = state.show_plugin_link(&ctx);
     let visual_ask_modal = visual_ask::show_modal(&ctx, state);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
     let is_covered = sortie_modal
+        || plugin_link_modal
         || visual_ask_modal
         || state.loss_question.is_some()
         || state.manager.resources.confirming()

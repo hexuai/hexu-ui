@@ -49,6 +49,8 @@ pub enum Ask {
     CheckPluginUpdates,
     UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
+    /// A registry plugin from a link, at the commit the reader confirmed.
+    InstallPinnedPlugin { id: String, source: String, commit: String },
     EnablePluginsForRepo(String),
     EnablePluginsForManager(String),
     InstallManager(String),

@@ -46,6 +46,10 @@ make ghostty
 | `bundled-plugins/manager/` | Bundled Manager plugin snapshot for standalone offline builds |
 | `vendor/` | Vendored `egui` / `eframe` / `wgpu-core` patches |
 
+## Plugin install links
+
+`hexu://plugin/install/<owner>/<slug>` (alias `hexu://plugins/<owner>/<slug>`) opens Settings > Plugins and asks before installing. The dialog shows the [registry](https://github.com/hexuai/hexu-plugins) entry, its pinned commit, permissions and review status, and **Install** pins the connected host to that commit. `?registry=<https-url>` names another registry.
+
 ## Server connection
 
 Hexu 1.0 connects the UI to the standalone `hexu-server` Tokio gateway. See the [client and backend boundary](docs/architecture.md#client-and-backend-boundary) for the connection path and upstream Paseo interoperability.

@@ -176,7 +176,7 @@ impl AppState {
                     }
                 }
             }
-            Ask::InstallPlugin(source) => {
+            Ask::InstallPlugin(source) | Ask::InstallPinnedPlugin { id: source, .. } => {
                 if self.gallery.installing.as_ref() != Some(&source) {
                     return;
                 }
