@@ -17,7 +17,7 @@ use crate::client::{ArchiveTarget, DaemonEvent, TerminalSlot, UiCommand, shown_a
 use crate::compaction;
 use crate::diff_cache::with_explorer_state;
 use crate::display::plural;
-use crate::protocol::{ParsedDiffFile, TimelineItem, reconcile_provider_options};
+use crate::protocol::{HostStatus, ParsedDiffFile, TimelineItem, reconcile_provider_options};
 use crate::tabs_layout::PaneContent;
 use crate::toast::Toast;
 use crate::ui::explorer;
@@ -257,15 +257,22 @@ impl AppState {
                     }
                 }
                 DaemonEvent::HostPresenceUpdated(hosts) => {
-                    self.host_presence.clear();
+                    let before = std::mem::take(&mut self.host_presence);
                     if self.features().connected_hosts {
                         for host in hosts {
                             if let Some(id) = host.server_id
-                                && host.status != crate::protocol::HostStatus::Unknown
+                                && host.status != HostStatus::Unknown
                             {
                                 // Prefer any online registration, then any connection in progress.
                                 let status = self.host_presence.entry(id).or_insert(host.status);
                                 *status = (*status).max(host.status);
+                            }
+                        }
+                        // The daemon keeps retrying a host that is offline. It stays offline here
+                        // until a retry gets through.
+                        for (id, status) in &mut self.host_presence {
+                            if *status == HostStatus::Connecting && before.get(id) == Some(&HostStatus::Offline) {
+                                *status = HostStatus::Offline;
                             }
                         }
                     }

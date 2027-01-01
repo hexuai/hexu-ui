@@ -13,6 +13,7 @@ use crate::ui::widgets::{
 use egui::{Align, Color32, Layout, Pos2, Rect, Response, RichText, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::fmt::Write as _;
+use std::path::Path;
 
 const PANEL_WIDTH: f32 = 268.0;
 /// Room for the value at the right of a trace, so that the bars stay put as it changes.
@@ -67,8 +68,12 @@ fn facts(state: &AppState) -> Vec<Fact> {
             version => format!("TP{version}"),
         };
         facts.push(fact("Network protocol", protocol));
-        if let Some((label, value)) = daemon_fact(state, info) {
-            facts.push(fact(label, value));
+        if info.is_hexu_daemon() {
+            facts.push(fact("hexu server", hexu_server_release(state, info)));
+        }
+        let version = info.version.trim();
+        if !version.is_empty() {
+            facts.push(fact("Server backend", format!("Paseo {version}")));
         }
     }
     facts.push(fact(
@@ -83,32 +88,42 @@ fn facts(state: &AppState) -> Vec<Fact> {
     facts
 }
 
-fn local_hexu_daemon(state: &AppState) -> Option<Option<&str>> {
+/// The release of the hexu server at the other end, or its name while that is unknown.
+fn hexu_server_release(state: &AppState, info: &ServerInfo) -> String {
+    info.hexu_tag()
+        .map(str::to_owned)
+        .or_else(|| local_hexu_release(state, info.version.trim()))
+        .unwrap_or_else(|| "hexu-server".to_owned())
+}
+
+/// The release that the hexu server of this computer runs, with `version` as its backend.
+fn local_hexu_release(state: &AppState, version: &str) -> Option<String> {
     if !crate::local_diff::is_local_daemon(&state.daemon_url) {
         return None;
     }
     if let Some(tag) = state.hexu_updates.running_hexu_daemon() {
-        return Some(tag);
+        return tag.map(str::to_owned);
     }
-    let tag = state.daemon_control.running_hexu_daemon()?;
-    Some(tag.filter(|_| !state.hexu_updates.daemon_needs_restart()))
+    if let Some(tag) = state.daemon_control.running_hexu_daemon() {
+        return tag.filter(|_| !state.hexu_updates.daemon_needs_restart()).map(str::to_owned);
+    }
+    // Tests must not depend on what their computer has installed.
+    if cfg!(test) { None } else { installed_release(&crate::hexu_cli::releases_folder(), version) }
 }
 
-fn daemon_fact(state: &AppState, info: &ServerInfo) -> Option<(&'static str, String)> {
-    let version = info.version.trim();
-
-    if info.is_hexu_daemon() {
-        let tag = info.hexu_tag().or_else(|| local_hexu_daemon(state).flatten());
-        let value = match (tag, version.is_empty()) {
-            (Some(tag), false) if !tag.contains(version) => format!("{version} · {tag}"),
-            (Some(tag), _) => tag.to_owned(),
-            (None, false) => format!("{version} · hexu"),
-            (None, true) => "hexu".to_owned(),
-        };
-        return Some(("hexu daemon", value));
+/// The release that `opt/hexu` records, unless its backend is not the `version` that runs.
+fn installed_release(opt: &Path, version: &str) -> Option<String> {
+    let current = opt.join("current");
+    // Windows has a file with the name of the folder in place of a link.
+    let current = std::fs::read_link(&current)
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .or_else(|_| std::fs::read_to_string(&current))
+        .ok()?;
+    if !current.contains(version) {
+        return None;
     }
-
-    (!version.is_empty()).then(|| ("Paseo daemon", version.to_owned()))
+    let tag = std::fs::read_to_string(opt.join("release")).ok()?;
+    Some(tag.trim().to_owned()).filter(|tag| !tag.is_empty())
 }
 
 fn format_ui_version(release_tag: Option<&str>, pkg_version: &str, revision: &str) -> String {
@@ -390,7 +405,7 @@ mod tests {
         let (_, mut state) = test_ctx_and_state();
         connect(&mut state, r#"{"hostname":"private.lan","version":"0.22.4"}"#);
         let text = diagnostics(&state);
-        assert!(text.contains("Paseo daemon: 0.22.4\n"));
+        assert!(text.contains("Server backend: Paseo 0.22.4\n"));
         assert!(text.contains("Network protocol: Paseo\n"));
         assert!(text.contains("hexu UI: "));
         assert!(!text.contains("private.lan"), "{text}");
@@ -399,50 +414,44 @@ mod tests {
     }
 
     #[test]
-    fn distinguishes_hexu_and_stock_paseo_daemons() {
+    fn names_the_hexu_server_and_its_backend() {
         let (ctx, mut state) = test_ctx_and_state();
         state.daemon_url = "ws://speedy3.lan:6767/ws".into();
+        for (info, server) in [
+            (r#"{"hostname":"speedy3.lan","version":"0.23.0"}"#, None),
+            (r#"{"hostname":"speedy3.lan","version":"0.23.0","features":{"turbopaseo":3}}"#, Some("hexu-server")),
+            (
+                r#"{"hostname":"speedy3.lan","version":"0.23.0","hexuTag":"hexu-server-v1.0.0","features":{"turbopaseo":3}}"#,
+                Some("hexu-server-v1.0.0"),
+            ),
+            (r#"{"hostname":"speedy3.lan","version":"0.23.0","buildTag":"nightly"}"#, Some("nightly")),
+        ] {
+            connect(&mut state, info);
+            let texts = texts(&ctx, &state);
+            let value = |label: &str| texts.iter().position(|text| text == label).map(|at| texts[at + 1].as_str());
+            assert_eq!(value("hexu server"), server, "{texts:?}");
+            assert_eq!(value("Server backend"), Some("Paseo 0.23.0"), "{texts:?}");
 
-        // Stock upstream Paseo daemon keeps the "Paseo daemon" label.
-        connect(&mut state, r#"{"hostname":"stock.lan","version":"0.23.0"}"#);
-        let stock_texts = texts(&ctx, &state);
-        let stock_at = stock_texts.iter().position(|t| t == "Paseo daemon");
-        assert_eq!(stock_at.map(|i| stock_texts[i + 1].as_str()), Some("0.23.0"), "{stock_texts:?}");
-        assert!(!stock_texts.iter().any(|t| t == "hexu daemon"), "{stock_texts:?}");
+            let copied = diagnostics(&state);
+            assert!(copied.contains("Server backend: Paseo 0.23.0\n"), "{copied}");
+            match server {
+                Some(server) => assert!(copied.contains(&format!("hexu server: {server}\n")), "{copied}"),
+                None => assert!(!copied.contains("hexu server"), "{copied}"),
+            }
+            assert!(!copied.contains("speedy3.lan"), "{copied}");
+        }
+    }
 
-        // Remote hexu daemon (negotiated TP3, no explicit tag) shows hexu identity.
-        connect(
-            &mut state,
-            r#"{"hostname":"speedy3.lan","version":"0.23.0","features":{"turbopaseo":3}}"#,
-        );
-        let hexu_texts = texts(&ctx, &state);
-        let hexu_at = hexu_texts.iter().position(|t| t == "hexu daemon");
-        assert_eq!(
-            hexu_at.map(|i| hexu_texts[i + 1].as_str()),
-            Some("0.23.0 · hexu"),
-            "{hexu_texts:?}"
-        );
-        assert!(!hexu_texts.iter().any(|t| t == "Paseo daemon"), "{hexu_texts:?}");
-        let diag = diagnostics(&state);
-        assert!(diag.contains("hexu daemon: 0.23.0 · hexu\n"), "{diag}");
-        assert!(diag.contains("Network protocol: TP3\n"), "{diag}");
-        assert!(!diag.contains("speedy3.lan"), "{diag}");
-
-        // hexu daemon advertising an explicit release tag shows that tag directly.
-        connect(
-            &mut state,
-            r#"{"hostname":"speedy3.lan","version":"0.23.0","hexuTag":"v0.23.0-hexu-12","features":{"turbopaseo":3}}"#,
-        );
-        let tag_diag = diagnostics(&state);
-        assert!(tag_diag.contains("hexu daemon: v0.23.0-hexu-12\n"), "{tag_diag}");
-
-        // Custom build tag without the Paseo version string includes both.
-        connect(
-            &mut state,
-            r#"{"hostname":"speedy3.lan","version":"0.23.0","buildTag":"nightly","features":{"turbopaseo":3}}"#,
-        );
-        let custom_diag = diagnostics(&state);
-        assert!(custom_diag.contains("hexu daemon: 0.23.0 · nightly\n"), "{custom_diag}");
+    #[test]
+    fn an_installed_release_counts_only_for_the_backend_that_runs() {
+        let opt = std::env::temp_dir().join(format!("hexu-ui-installed-release-{}", std::process::id()));
+        std::fs::create_dir_all(&opt).unwrap();
+        assert_eq!(installed_release(&opt, "0.23.2"), None);
+        std::fs::write(opt.join("current"), "paseo-0.23.2-porffor-linux-x64\n").unwrap();
+        std::fs::write(opt.join("release"), "hexu-server-v1.0.0\n").unwrap();
+        assert_eq!(installed_release(&opt, "0.23.2").as_deref(), Some("hexu-server-v1.0.0"));
+        assert_eq!(installed_release(&opt, "0.23.1"), None);
+        std::fs::remove_dir_all(&opt).unwrap();
     }
 
     #[test]
@@ -481,7 +490,7 @@ mod tests {
         // Local daemon picks up the cached hexu release tag.
         state.daemon_url = "ws://127.0.0.1:6767/ws".into();
         assert!(
-            diagnostics(&state).contains("hexu daemon: v0.23.0-hexu-12\n"),
+            diagnostics(&state).contains("hexu server: v0.23.0-hexu-12\n"),
             "{}",
             diagnostics(&state)
         );
@@ -489,7 +498,7 @@ mod tests {
         // Remote daemon must never inherit the local machine's hexu tag.
         state.daemon_url = "ws://speedy3.lan:6767/ws".into();
         assert!(
-            diagnostics(&state).contains("hexu daemon: 0.23.0 · hexu\n"),
+            diagnostics(&state).contains("hexu server: hexu-server\n"),
             "{}",
             diagnostics(&state)
         );
@@ -498,15 +507,15 @@ mod tests {
         state.daemon_url = "ws://127.0.0.1:6767/ws".into();
         state.hexu_updates.snapshot = Some(Ok(make_snap(true)));
         assert!(
-            diagnostics(&state).contains("hexu daemon: 0.23.0 · hexu\n"),
+            diagnostics(&state).contains("hexu server: hexu-server\n"),
             "{}",
             diagnostics(&state)
         );
 
         // A cached local release must not relabel a newly connected Standard daemon.
         connect(&mut state, r#"{"hostname":"localbox","version":"0.23.0"}"#);
-        assert!(diagnostics(&state).contains("Paseo daemon: 0.23.0\n"));
-        assert!(!diagnostics(&state).contains("hexu daemon:"));
+        assert!(diagnostics(&state).contains("Server backend: Paseo 0.23.0\n"));
+        assert!(!diagnostics(&state).contains("hexu server:"));
     }
 
     #[test]

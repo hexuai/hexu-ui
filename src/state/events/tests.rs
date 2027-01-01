@@ -505,3 +505,40 @@ fn failed_host_settings_roll_back_and_report_the_error() {
     assert_eq!(state.daemon_config, Some(saved));
     assert_eq!(state.toast_text().unwrap(), "Settings not saved: Read only");
 }
+
+#[test]
+fn an_offline_host_stays_offline_while_the_daemon_retries() {
+    use crate::protocol::{HostPresence, HostStatus::{self, Connecting, Offline, Online}};
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    let mut info = ServerInfo::default();
+    info.features.connected_hosts = true;
+    state.connection = crate::state::ConnectionState::Connected(info);
+    let mut report = |statuses: &[HostStatus]| {
+        let host = |status: &HostStatus| HostPresence { server_id: Some("laptop".into()), status: *status };
+        events.send(DaemonEvent::HostPresenceUpdated(statuses.iter().map(host).collect())).unwrap();
+        state.drain_daemon_events(&ctx);
+        state.host_presence.get("laptop").copied()
+    };
+    for (reported, shown) in [
+        (Connecting, Connecting),
+        (Offline, Offline),
+        (Connecting, Offline),
+        (Connecting, Offline),
+        (Offline, Offline),
+        (Connecting, Offline),
+        (Online, Online),
+        (Connecting, Connecting),
+        (Offline, Offline),
+    ] {
+        assert_eq!(report(&[reported]), Some(shown), "{reported:?}");
+    }
+    assert_eq!(report(&[Offline, Connecting]), Some(Offline), "one of two registrations retries");
+    assert_eq!(report(&[Offline, Online]), Some(Online));
+    assert_eq!(report(&[]), None);
+}
