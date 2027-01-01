@@ -541,10 +541,10 @@ fn install_error(err: &hexu_cli::Trouble) -> String {
     match err {
         hexu_cli::Trouble::Missing => err.display_message().to_owned(),
         hexu_cli::Trouble::Failed(raw) => {
-            let trimmed = raw.trim();
-            let detail = trimmed
+            let (message, hint) = hexu_cli::split_hint(raw.trim());
+            let detail = message
                 .strip_prefix("hexu update failed: ")
-                .unwrap_or(trimmed)
+                .unwrap_or(message)
                 .trim_end_matches('.');
             if detail.is_empty() {
                 return OFFLINE.to_owned();
@@ -555,9 +555,9 @@ fn install_error(err: &hexu_cli::Trouble) -> String {
                 || lower.contains("no answer")
                 || lower.contains("connection broke")
             {
-                format!("{OFFLINE} ({detail})")
+                format!("{OFFLINE} ({detail}){hint}")
             } else {
-                format!("We couldn’t install hexu: {detail}.")
+                format!("We couldn’t install hexu: {detail}.{hint}")
             }
         }
     }
@@ -577,14 +577,16 @@ fn cli_install_error(detail: &str) -> String {
     )
 }
 
+/// Why the service did not start, with the hint of `hexu` on a line of its own.
 fn start_error(detail: &str) -> String {
-    let text = detail.to_lowercase();
+    let (message, hint) = hexu_cli::split_hint(detail);
+    let text = message.to_lowercase();
     if ["in use", "eaddrinuse", "already used"].iter().any(|busy| text.contains(busy)) {
-        return BUSY.to_owned();
+        return format!("{BUSY}{hint}");
     }
-    match reason(detail) {
-        why if why.is_empty() => START_FAILED.to_owned(),
-        why => format!("{START_FAILED} ({why})"),
+    match reason(message.strip_prefix("hexu start failed: ").unwrap_or(message)) {
+        why if why.is_empty() => format!("{START_FAILED}{hint}"),
+        why => format!("{START_FAILED} ({why}){hint}"),
     }
 }
 
@@ -616,7 +618,7 @@ fn start(
             Runtime::StandardPaseo => hexu_cli::go_back(local.earlier.as_deref().ok_or_else(|| START_FAILED.to_owned())?),
             _ => return Err(START_FAILED.to_owned()),
         }
-        .map_err(|_| START_FAILED.to_owned())?;
+        .map_err(|detail| start_error(&detail))?;
     } else if starting_local {
         if choice == Runtime::Hexu && survey.needs_install() {
             send(Event::Status("Downloading and verifying hexu"));
@@ -684,6 +686,32 @@ mod tests {
         assert_eq!(start_error(""), START_FAILED);
         let text = start_error("sandbox none needs Linux.\nmore");
         assert_eq!(text, format!("{START_FAILED} (sandbox none needs Linux)"));
+    }
+
+    #[test]
+    fn the_hint_of_hexu_stays_with_a_shortened_error() {
+        let long = "x".repeat(300);
+        let text = start_error(&format!("hexu start failed: {long}\nHint: run hexu doctor"));
+        assert_eq!(text, format!("{START_FAILED} ({})\nHint: run hexu doctor", "x".repeat(200)));
+        let taken = "hexu start failed: 127.0.0.1:6767 is already used by another program\nHint: stop paseo.service";
+        assert_eq!(start_error(taken), format!("{BUSY}\nHint: stop paseo.service"));
+
+        let untrusted = hexu_cli::Trouble::Failed(
+            "hexu update failed: the certificate of github.com is not trusted\nHint: set SSL_CERT_FILE".into(),
+        );
+        assert_eq!(
+            install_error(&untrusted),
+            "We couldn’t install hexu: the certificate of github.com is not trusted.\nHint: set SSL_CERT_FILE"
+        );
+
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let mut daemon = Daemon::default();
+        daemon.poll(&ctx, &mut state);
+        let (tx, rx) = mpsc::channel();
+        daemon.worker = Some(rx);
+        assert!(tx.send(Event::Failed(text.clone())).is_ok());
+        daemon.poll(&ctx, &mut state);
+        assert_eq!(daemon.error.as_deref(), Some(text.as_str()));
     }
 
     #[test]
