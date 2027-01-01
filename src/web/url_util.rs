@@ -1,7 +1,5 @@
 //! Browser URL, query parameter, renderer preference, and initial theme helpers.
 
-#[cfg(target_arch = "wasm32")]
-use crate::connection::Connection;
 use crate::theme::ThemeKind;
 use url::Url;
 
@@ -69,13 +67,6 @@ pub fn resolve_initial_ws_url(protocol: &str, host: &str, search: &str) -> Strin
 
 pub(crate) fn is_pairing_input(input: &str) -> bool {
     input.starts_with("relay://") || input.contains("#offer=") || input.contains("#connect=")
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn connection_label(target: &Connection) -> String {
-    let mut url = target.url.clone();
-    url.set_query(None);
-    url.to_string()
 }
 
 /// Tells whether `?demo` or `?demo=1` asks for the simulated server. `?demo=0` does not.

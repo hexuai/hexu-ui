@@ -114,9 +114,13 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
     assert.ok(address, "The bundle server did not report a ready URL");
     browser = await chromium.launch({
       channel: "chromium",
+      // SwiftShader's Vulkan compositor needs a display to present WebGPU
+      // frames in Linux Chromium. CI supplies an off-screen X server.
+      headless: false,
       args: [
         "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader",
-        "--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader",
+        "--use-gl=angle", "--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader",
+        "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface",
       ],
     });
     const relay = `relay://127.0.0.1:${daemon.port}/srv_smoke?key=${encodeURIComponent(exportPublicKey(keyPair.publicKey))}`;
@@ -125,7 +129,8 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       { name: "WebGL2", query: "?renderer=webgl2&demo", backend: "WebGL2" },
       { name: "WebGPU", query: "?renderer=webgpu&theme=liquid-glass&demo", backend: "WebGPU" },
       { name: "auto fallback", query: "?demo", backend: "WebGPU", noWebGl: true },
-      { name: "WebGPU fallback", query: "?renderer=webgpu&demo", backend: "WebGL2", noWebGpu: true },
+      { name: "WebGPU unavailable", query: "?renderer=webgpu&demo", backend: "WebGL2", noWebGpu: true },
+      { name: "WebGPU adapter fallback", query: "?renderer=webgpu&demo", backend: "WebGL2", noAdapter: true },
       { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true },
       { name: "protected relay", query: "?url=" + encodeURIComponent(relay), backend: "WebGL2", live: true, relay: true },
     ];
@@ -156,6 +161,11 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       });
       if (test.noWebGpu) {
         await page.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));
+      }
+      if (test.noAdapter) {
+        await page.addInitScript(() => {
+          GPU.prototype.requestAdapter = async () => null;
+        });
       }
       if (test.noWebGl) {
         await page.addInitScript(() => {

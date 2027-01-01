@@ -198,32 +198,39 @@ impl Channel {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn receive(&mut self, frame: Message) -> Result<Option<Message>, &'static str> {
-        let frame = match frame {
-            Message::Text(text) => WireFrame::Text(text.to_string()),
-            Message::Binary(wire) => WireFrame::Binary(wire.to_vec()),
+        let decoded = match frame {
+            Message::Text(text) => self.decode_text(&text),
+            Message::Binary(wire) => self.decode_record(&wire),
             other => return Ok(Some(other)),
         };
-        self.decode(frame).map(|frame| frame.map(to_message))
+        decoded.map(|frame| frame.map(to_message))
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn decode(&mut self, frame: WireFrame) -> Result<Option<WireFrame>, &'static str> {
-        let wire = match frame {
-            WireFrame::Text(text) => {
-                if text.trim_start().starts_with('{') {
-                    let envelope: Value =
-                        serde_json::from_str(&text).map_err(|_| INVALID_RECORD)?;
-                    if envelope["type"] == "e2ee_ready" {
-                        return Ok(None);
-                    }
-                    return Err(INVALID_RECORD);
-                }
-                STANDARD
-                    .decode(text.as_bytes())
-                    .map_err(|_| INVALID_RECORD)?
-            }
-            WireFrame::Binary(wire) => wire,
-        };
-        let mut remaining = wire.as_slice();
+        match frame {
+            WireFrame::Text(text) => self.decode_text(&text),
+            WireFrame::Binary(wire) => self.decode_record(&wire),
+        }
+    }
+
+    fn decode_text(&mut self, text: &str) -> Result<Option<WireFrame>, &'static str> {
+        if text.len() > MAX_MESSAGE {
+            return Err(INVALID_RECORD);
+        }
+        if text.trim_start().starts_with('{') {
+            let envelope: Value = serde_json::from_str(text).map_err(|_| INVALID_RECORD)?;
+            return if envelope["type"] == "e2ee_ready" { Ok(None) } else { Err(INVALID_RECORD) };
+        }
+        let wire = STANDARD.decode(text.as_bytes()).map_err(|_| INVALID_RECORD)?;
+        self.decode_record(&wire)
+    }
+
+    fn decode_record(&mut self, wire: &[u8]) -> Result<Option<WireFrame>, &'static str> {
+        if wire.len() > MAX_MESSAGE {
+            return Err(INVALID_RECORD);
+        }
+        let mut remaining = wire;
         let need_plain = wire.len().min(MAX_CHUNK + CHUNK_HEADER_LEN);
         if self.rx_plain.len() < need_plain {
             self.rx_plain.resize(need_plain, 0);

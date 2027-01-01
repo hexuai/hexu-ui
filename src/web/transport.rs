@@ -281,12 +281,10 @@ impl LiveWsBackend {
         #[cfg(target_arch = "wasm32")]
         {
             self.socket.disconnect();
+            let url = crate::client::shown_address(&self.url);
+            let _ = tx.send(DaemonEvent::Connecting { url });
             let result = crate::connection::Connection::parse(&self.url).map_err(str::to_owned)
-                .and_then(|target| {
-                    let url = super::url_util::connection_label(&target);
-                    let _ = tx.send(DaemonEvent::Connecting { url });
-                    self.socket.connect(&target, ctx)
-                });
+                .and_then(|target| self.socket.connect(&target, ctx));
             if let Err(reason) = result {
                 let _ = tx.send(DaemonEvent::Disconnected { reason });
             }
@@ -583,7 +581,9 @@ impl LiveWsBackend {
             "type": "hello",
             "clientId": format!("hexu-ui-web-{}-{}", js_sys::Date::now(), js_sys::Math::random()),
             "clientType": "browser",
+            "clientInfo": { "name": "hexu-ui", "platform": "web" },
             "protocolVersion": 1,
+            "capabilities": { "hello_rejection": true },
             "appVersion": env!("CARGO_PKG_VERSION"),
         });
         let target = crate::connection::Connection::parse(&self.url).ok();

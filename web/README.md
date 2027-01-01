@@ -62,6 +62,16 @@ Or directly:
 cargo test --locked web::
 ```
 
+Run the real-browser smoke test on Linux with Chromium dependencies, a virtual
+display, and Mesa Vulkan installed.
+
+```sh
+npm install --no-save --no-package-lock playwright@1.60.0 @getpaseo/relay@0.23.3
+npx playwright install --with-deps --no-shell chromium
+PLAYWRIGHT_MODULE="$PWD/node_modules/playwright/index.mjs" \
+HEXU_RELAY_MODULE="$PWD/node_modules/@getpaseo/relay/dist/e2ee.js" xvfb-run -a bun web/smoke.ts
+```
+
 ## Current limitations
 
 - The browser uses the Paseo adapter's JSON WebSocket protocol through the gateway. Protected relay connections carry the same JSON protocol inside encrypted WebSocket frames.

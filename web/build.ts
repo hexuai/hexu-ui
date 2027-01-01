@@ -347,8 +347,7 @@ function serveBundle(opts: CliOptions): void {
     },
   });
 
-  console.log(`[hexu-ui-web] Serving http://${opts.host}:${server.port}/`);
-
+  console.log(`[hexu-ui-web] Serving ${server.url}`);
 }
 
 export function runWeb(project: WebProject = UI_PROJECT): void {
