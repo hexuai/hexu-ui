@@ -157,7 +157,8 @@ fn diagnostics(state: &AppState) -> String {
 
 pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) -> Response {
     let id = ui.scope_id().with("help");
-    let popup_id = id.with("popup");
+    // `id.with("popup")` is the context menu of the button.
+    let popup_id = id.with("panel");
     let button = IconButton::new(Icon::CircleQuestionMark, "")
         .small()
         .active(egui::Popup::is_id_open(ui.ctx(), popup_id))

@@ -6582,7 +6582,8 @@ mod tests {
 
         state.sidebar_filter = "run".into();
         let (filtered, list, named) = layout(&mut state, &mut time);
-        assert_eq!(filtered, field, "the field stays in place while it is typed in");
+        // Its text area narrows for the clear button.
+        assert_eq!(filtered.left_top(), field.left_top(), "the field stays in place while it is typed in");
         let tabs = named
             .iter()
             .find_map(|(label, rect)| label.starts_with("Matching tabs only").then_some(*rect))
@@ -6623,8 +6624,9 @@ mod tests {
             for row in rows {
                 find(row);
             }
+            let diagnostics = texts.iter().any(|(text, _)| text == "Copy diagnostics");
+            assert!(!diagnostics, "{button:?} menu opened the Help panel too");
             let row = find(pick);
-            eprintln!("{button:?} at {at:?}: {pick:?} at {row:?}");
             for event in pointer_click(row, egui::PointerButton::Primary) {
                 footer_frame(&ctx, state, &mut time, vec![event]);
             }
@@ -6638,7 +6640,7 @@ mod tests {
             &["Keyboard shortcuts", "Feature tour", "Report a bug", "Copy version info"],
             "Keyboard shortcuts",
         );
-        assert_eq!(state.active_view, ActiveView::Settings, "help menu");
+        assert_eq!(state.active_view, ActiveView::Settings);
 
         choose(
             &mut state,
