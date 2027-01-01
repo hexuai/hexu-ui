@@ -3843,7 +3843,7 @@ fn show_worktree_settings(
             .unwrap_or_else(|| saved.to_owned());
         field_label(ui, p, "Worktree directory");
         text_field(
-            ui, p, "worktrees_root", &mut draft, "Paseo home / worktrees",
+            ui, p, "worktrees_root", &mut draft, "Daemon home / worktrees",
             ui.available_width(), FieldStyle { mono: true, ..Default::default() },
         );
         ui.add_space(6.0);

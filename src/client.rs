@@ -174,7 +174,7 @@ pub fn spawn_daemon_client(
     let (event_tx, event_rx) = unbounded();
 
     std::thread::Builder::new()
-        .name("paseo-ws-client".into())
+        .name("hexu-ws-client".into())
         .spawn(move || {
             perf::boost_io_thread_priority();
             let rt = tokio::runtime::Builder::new_multi_thread()
@@ -192,7 +192,7 @@ pub fn spawn_daemon_client(
                 browser_host,
             ));
         })
-        .expect("spawn paseo-ws-client");
+        .expect("spawn hexu-ws-client");
 
     DaemonClientHandle { cmd_tx, event_rx }
 }

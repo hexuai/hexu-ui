@@ -201,7 +201,7 @@ fn engine() -> &'static MermaidEngine {
             let rx = rx.clone();
             let cache = Arc::clone(&cache);
             let _ = std::thread::Builder::new()
-                .name(format!("paseo-mermaid-{i}"))
+                .name(format!("hexu-mermaid-{i}"))
                 .spawn(move || {
                     crate::perf::lower_worker_thread_priority();
                     worker_loop(rx, cache);

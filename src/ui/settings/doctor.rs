@@ -173,7 +173,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
     card(ui, p, |ui| {
         fact(ui, p, "Release", release);
         fact(ui, p, "Installation prefix", &report.prefix);
-        fact(ui, p, "Paseo home", &report.home);
+        fact(ui, p, "Daemon home", &report.home);
     });
 }
 

@@ -3,7 +3,7 @@ name: hexu-ui
 description: Work with hexu-ui desktop features including Manager actions, Visual Ask widgets, Computer Use (CUA Desktop), split panes and tab groups, embedded Chromium browser, Agent Arena, Hive, Kanban Tasks board, themes, shortcuts, and hexu-tidy, while keeping Paseo compatibility.
 ---
 
-`hexu-ui` is the native Rust desktop client (`fastframe`, `egui`, `wgpu`) for `hexud` and Standard Paseo daemons. It connects over TP3 Unix socket + SHM (local Linux/macOS) or WebSocket (`--url ws://<host>:<port>/ws`), opens `hexu://` and `paseo://` deep links, and supports `paseo` / `paseo-*` skills.
+`hexu-ui` is the native Rust desktop client (`fastframe`, `egui`, `wgpu`) for `hexu-server` and Standard Paseo daemons. It connects over TP3 Unix socket + SHM (local Linux/macOS) or WebSocket (`--url ws://<host>:<port>/ws`), opens `hexu://` and `paseo://` deep links, and supports `paseo` / `paseo-*` skills.
 
 ## Manager
 

@@ -287,7 +287,7 @@ impl Memory {
                 }
             }
         };
-        let spawned = std::thread::Builder::new().name("paseo-agent-graph".into()).spawn(run);
+        let spawned = std::thread::Builder::new().name("hexu-agent-graph".into()).spawn(run);
         if let Err(error) = &spawned {
             log::warn!("the agent graph cannot keep what it learns: {error}");
         }

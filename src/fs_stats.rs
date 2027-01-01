@@ -952,7 +952,7 @@ impl FsMonitor {
             let untaken = rx.clone();
             let (signal, ctx) = (Arc::clone(&self.signal), ctx.clone());
             let spawned = std::thread::Builder::new()
-                .name("paseo-fs".into())
+                .name("hexu-fs".into())
                 .spawn(move || run_fs_sampler(&signal, &tx, &untaken, &ctx));
             match spawned {
                 Ok(_) => self.samples = Some(rx),
@@ -993,7 +993,7 @@ impl FsMonitor {
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("paseo-wt-prune".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-wt-prune".into()).spawn(move || {
             let result = prune_repos(&repos);
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -1031,7 +1031,7 @@ impl FsMonitor {
         let ctx = ctx.clone();
         let name_copy = repo_name.clone();
         let path_copy = repo_path.clone();
-        let spawned = std::thread::Builder::new().name("paseo-git-gc".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-git-gc".into()).spawn(move || {
             let res = match crate::host::command("git", &[])
                 .args(["-C", &path_copy, "gc", "--auto"])
                 .output()
@@ -1204,7 +1204,7 @@ fn prune_repos(repos: &[(String, String, usize)]) -> PruneResult {
 
 fn scan_worktrees(wt_ctx: WorktreeContext) -> Option<Receiver<WorktreeSummary>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    let spawned = std::thread::Builder::new().name("paseo-worktrees".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("hexu-worktrees".into()).spawn(move || {
         crate::perf::lower_worker_thread_priority();
         let home = std::env::home_dir().unwrap_or_default();
         let _ = tx.send(collect_worktrees(&home, &wt_ctx));

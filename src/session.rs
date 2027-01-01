@@ -850,7 +850,7 @@ impl AsyncSessionWriter {
         ));
         let worker_slot = std::sync::Arc::clone(&slot);
         let worker = std::thread::Builder::new()
-            .name("paseo-session-save".into())
+            .name("hexu-session-save".into())
             .spawn(move || {
                 crate::perf::make_thread_idle();
                 let mut written = String::new();

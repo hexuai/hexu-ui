@@ -1,4 +1,4 @@
-use crate::{AppConfig, PaseoApp, StartupPreload, connection::Connection, state::AppState};
+use crate::{AppConfig, HexuApp, StartupPreload, connection::Connection, state::AppState};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -67,7 +67,7 @@ pub fn run() -> eframe::Result {
         Box::new(move |cc| {
             let _ = CONTEXT.set(cc.egui_ctx.clone());
             let mut app =
-                PaseoApp::new(cc, String::new(), None, theme, config, None, preload, false);
+                HexuApp::new(cc, String::new(), None, theme, config, None, preload, false);
             app.state.show_left_sidebar = true;
             app.state.show_right_explorer = false;
             if let Ok(handle) = cc.window_handle()

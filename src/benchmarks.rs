@@ -956,7 +956,7 @@ impl BenchmarksState {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let ctx = ctx.clone();
                 if std::thread::Builder::new()
-                    .name("paseo-benchmark-cache".into())
+                    .name("hexu-benchmark-cache".into())
                     .spawn(move || {
                         let _ = tx.send(Benchmarks::load());
                         ctx.request_repaint();
@@ -1000,7 +1000,7 @@ impl BenchmarksState {
             let ctx = ctx.clone();
             let date = today.to_string();
             if std::thread::Builder::new()
-                .name("paseo-benchmarks".into())
+                .name("hexu-benchmarks".into())
                 .spawn(move || {
                     let _ = tx.send(Benchmarks::download(date, &old));
                     ctx.request_repaint();

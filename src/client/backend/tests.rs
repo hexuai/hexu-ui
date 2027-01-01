@@ -182,7 +182,7 @@ fn paseo_addresses_are_checked_and_shown() {
     assert_eq!(check_address(&relay), Ok(Address::Secret));
     assert!(check_address(ADDRESS).is_err(), "no backend of this build takes it");
     assert!(!crate::local_diff::is_local_daemon("scripted://127.0.0.1:1"), "no Paseo files are read for it");
-    assert_eq!(shown_address(&relay), "Paseo relay");
+    assert_eq!(shown_address(&relay), "Relay");
     assert_eq!(shown_address("ws://host:1/ws"), "ws://host:1/ws");
 }
 

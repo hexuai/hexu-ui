@@ -1,4 +1,4 @@
-//! The notice about updates of hexu-ui, `hexu` and `hexud` in the bottom left corner. A click updates
+//! The notice about updates of hexu-ui, `hexu` and hexu-server in the bottom left corner. A click updates
 //! and restarts, and [`poll`] decides what there is to tell.
 
 use crate::hexu_cli::UpdateCheck;
@@ -70,7 +70,7 @@ pub struct UpdateToast {
 
 /// `hexu-ui-v1.4.0` and `hexu-v1.4.0` as `1.4.0`.
 pub(super) fn number(tag: &str) -> &str {
-    let tag = tag.strip_prefix("hexu-v").unwrap_or(tag);
+    let tag = tag.strip_prefix("hexu-v").or_else(|| tag.strip_prefix("hexu-server-v")).unwrap_or(tag);
     crate::releases::version_from_tag(tag).unwrap_or(tag)
 }
 

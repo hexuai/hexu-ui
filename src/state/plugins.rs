@@ -550,7 +550,7 @@ impl AppState {
             self.aot_calls.insert((plugin_id.to_owned(), call));
             self.send_cmd(request);
         } else {
-            self.answer_plugin(plugin_id.to_owned(), call, Err("Paseo is not connected".to_owned()));
+            self.answer_plugin(plugin_id.to_owned(), call, Err("The daemon is not connected".to_owned()));
         }
     }
 
@@ -784,7 +784,7 @@ impl AppState {
                 }
                 crate::plugin_aot::PluginEffect::SendMessage { agent_id, text, call } => {
                     let sent = if !matches!(self.connection, ConnectionState::Connected(_)) {
-                        Err("Paseo is not connected".to_owned())
+                        Err("The daemon is not connected".to_owned())
                     } else if !self.agents.contains_key(&agent_id) {
                         Err("The agent is not open".to_owned())
                     } else {

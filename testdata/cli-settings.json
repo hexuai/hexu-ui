@@ -58,7 +58,7 @@
   {
     "name": "worktrees-root",
     "default": "auto",
-    "description": "directory for Paseo-managed worktrees, or auto for worktrees under the Paseo home",
+    "description": "directory for managed worktrees, or auto for worktrees under the daemon home",
     "path": "worktrees.root"
   },
   {

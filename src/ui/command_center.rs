@@ -629,7 +629,7 @@ impl Command {
             Self::LocalDaemonLogs => "Local daemon: View logs",
             Self::LocalDaemonDoctor => "Local daemon: Doctor",
             Self::ToggleHud => "Toggle frame timing",
-            Self::Stroll => "Go for a paseo",
+            Self::Stroll => "Go for a stroll",
             Self::ToggleVibeMode => "Vibe Mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
             Self::Restart => "Restart hexu",

@@ -271,7 +271,7 @@ fn dragging_a_sidebar_session_appends_its_reference_to_the_composer() {
     assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"));
     assert_eq!(
         state.composer_text,
-        "Compare with this Paseo session \"Source session\" (agent ID: sidebar-source) "
+        "Compare with this hexu session \"Source session\" (agent ID: sidebar-source) "
     );
     assert!(ctx.memory(|m| m.has_focus(composer::composer_id())));
 

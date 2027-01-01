@@ -355,7 +355,7 @@ pub fn prepare(lang: &str, code: &str, waiting: Option<&egui::Context>) -> bool 
         .map_or(code.len(), |(at, _)| at + 1);
     let (lang, sample) = (lang.to_owned(), code[..sample_end].to_owned());
     let spawned = std::thread::Builder::new()
-        .name("paseo-grammar".into())
+        .name("hexu-grammar".into())
         .spawn(move || {
             crate::perf::lower_worker_thread_priority();
             if let Some(mut highlighter) = LineHighlighter::new(&lang) {

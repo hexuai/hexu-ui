@@ -476,7 +476,7 @@ impl View {
                 Some(Err(_)) => return None,
                 None if self.drawing.is_some() => None,
                 None => {
-                    let thread = std::thread::Builder::new().name("paseo-graph".into());
+                    let thread = std::thread::Builder::new().name("hexu-graph".into());
                     let limit = ctx.input(|input| input.max_texture_side) as u32;
                     let render = crate::pane::render_state();
                     let owner = Arc::downgrade(&self.owner);
