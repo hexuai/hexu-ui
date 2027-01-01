@@ -1,8 +1,9 @@
 //! Right-click context menu for clickable links in Markdown and UI controls.
 
 use crate::browser::{
-    self, linked_file_if, open_external_file, open_external_url, open_file_in_built_in_browser,
-    open_link_in_built_in_browser, safe_web_url,
+    self, is_browser_file_path, is_image_file_path, linked_file_if, open_external_file,
+    open_external_url, open_file_in_built_in_browser_async, open_link_in_built_in_browser,
+    parse_line_anchor, safe_web_url,
 };
 use crate::clipboard::write_clipboard_text;
 use crate::config::LinkOpenTarget;
@@ -158,6 +159,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             }
         }
         LinkMenuKind::File { path, raw, is_html } => {
+            let anchor = parse_line_anchor(&raw);
             if is_html {
                 submenu_row(ui, p, Icon::ExternalLink, "Open in", |ui| {
                     let built_in = MenuRow {
@@ -165,11 +167,8 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                         label: "Built-in browser",
                         ..Default::default()
                     };
-                    if menu_row(ui, p, built_in).clicked()
-                        && let Err(err) = open_file_in_built_in_browser(ui.ctx(), &path)
-                    {
-                        log::warn!("failed to open file in built-in browser {}: {err}", path.display());
-                        browser::request_toast(ui.ctx(), Toast::failed("Could not open the file").detail(err));
+                    if menu_row(ui, p, built_in).clicked() {
+                        open_file_in_built_in_browser_async(ui.ctx(), path.clone());
                     }
                     let external = MenuRow {
                         icon: Some(Icon::ExternalLink),
@@ -188,7 +187,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                         ..Default::default()
                     };
                     if menu_row(ui, p, preview).clicked() {
-                        crate::markdown::request_file_preview(ui.ctx(), path.clone());
+                        crate::markdown::request_file_preview_at(ui.ctx(), path.clone(), anchor);
                     }
                     if let Some(parent) = path.parent() {
                         menu_separator(ui, p);
@@ -206,13 +205,25 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                     }
                 });
             } else {
+                let is_img = is_image_file_path(&path);
+                let is_browser = is_browser_file_path(&path);
                 let preview = MenuRow {
-                    icon: Some(Icon::Eye),
-                    label: "Open preview",
+                    icon: Some(if is_img {
+                        Icon::Image
+                    } else if is_browser {
+                        Icon::Globe
+                    } else {
+                        Icon::Eye
+                    }),
+                    label: if is_img || is_browser {
+                        "Open in app"
+                    } else {
+                        "Open preview"
+                    },
                     ..Default::default()
                 };
                 if menu_row(ui, p, preview).clicked() {
-                    crate::markdown::request_file_preview(ui.ctx(), path.clone());
+                    browser::open_local_file_in_app(ui.ctx(), path.clone(), anchor);
                 }
                 let external = MenuRow {
                     icon: Some(Icon::ExternalLink),
@@ -881,5 +892,206 @@ mod tests {
         let copy_pos = find_painted_text(&out, "Copy link").expect("Copy link row");
         let out = primary_click_output(&ctx, &mut time, copy_pos, render);
         assert_eq!(copied_texts(&out), vec!["https://example.com/bench".to_owned()]);
+    }
+
+    fn pointer_click_with_modifiers(
+        ctx: &egui::Context,
+        time: &mut f64,
+        pos: Pos2,
+        modifiers: Modifiers,
+        mut body: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        run_frame(
+            ctx,
+            time,
+            vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos)],
+            &mut body,
+        );
+        run_frame(
+            ctx,
+            time,
+            vec![
+                Event::ModifiersChanged(modifiers),
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+            ],
+            &mut body,
+        );
+        run_frame(
+            ctx,
+            time,
+            vec![
+                Event::ModifiersChanged(modifiers),
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                },
+            ],
+            &mut body,
+        )
+    }
+
+    #[test]
+    fn markdown_file_url_clicks_open_in_app_by_default_and_externally_on_ctrl_or_cmd() {
+        let root = std::env::temp_dir().join(format!(
+            "hexu-ui-md-file-click-{}",
+            browser::new_uuid_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let png_path = root.join("02-autologin-desktop.png");
+        image::RgbaImage::from_pixel(24, 16, image::Rgba([80, 180, 240, 255]))
+            .save(&png_path)
+            .unwrap();
+        let notes_path = root.join("notes.md");
+        let notes_body: String = (1..=25).map(|n| format!("Line number {n} content\n")).collect();
+        std::fs::write(&notes_path, &notes_body).unwrap();
+        let script_path = root.join("reset.sh");
+        std::fs::write(&script_path, "#!/usr/bin/env bash\necho reset\n").unwrap();
+
+        let png_url = browser::path_to_file_url(&png_path);
+        let notes_url = format!("{}#L10-L20", browser::path_to_file_url(&notes_path));
+        let script_url = browser::path_to_file_url(&script_path);
+        let p = Palette::for_theme(ThemeKind::Light);
+        let style = MdStyle {
+            font_size: 14.0,
+            code_font_size: 12.0,
+            muted: false,
+        };
+
+        // 1. Normal left-click on file:// PNG opens in-app lightbox, NOT external browser.
+        {
+            let ctx = egui::Context::default();
+            let _ = browser::take_test_opened_external();
+            let mut md = CachedMarkdown::from_text(format!("Screenshot: [Desktop]({png_url})"));
+            let mut time = 0.0;
+            let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, None));
+            let pos = find_text_containing(&out, "Desktop").expect("link painted");
+
+            // Hover past egui's tooltip delay (without re-emitting PointerMoved, which resets the
+            // hover stillness timer) and verify the clean path + open hint render.
+            run_frame(&ctx, &mut time, vec![Event::PointerMoved(pos)], |ui| {
+                md.render(ui, &p, style, None);
+            });
+            time += 0.6;
+            let hover_out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, None));
+            let hover_out = if find_text_containing(&hover_out, "02-autologin-desktop.png").is_some()
+            {
+                hover_out
+            } else {
+                run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, None))
+            };
+            assert!(
+                find_text_containing(&hover_out, "02-autologin-desktop.png").is_some(),
+                "hover tooltip should display the decoded file path",
+            );
+            assert!(
+                find_text_containing(&hover_out, crate::ui::link_card::file_link_hover_hint()).is_some(),
+                "hover tooltip should display the file:// open hint",
+            );
+
+            pointer_click_with_modifiers(&ctx, &mut time, pos, Modifiers::NONE, |ui| {
+                md.render(ui, &p, style, None);
+            });
+            crate::media::wait_for_tab_image_worker();
+            assert!(crate::media::is_lightbox_open(&ctx));
+            assert!(browser::take_test_opened_external().is_empty());
+        }
+
+        // 2. Ctrl+Click and Cmd+Click on file:// PNG open externally, NOT lightbox.
+        for mods in [Modifiers::CTRL, Modifiers::COMMAND] {
+            let ctx = egui::Context::default();
+            let _ = browser::take_test_opened_external();
+            let mut md = CachedMarkdown::from_text(format!("Screenshot: [Desktop]({png_url})"));
+            let mut time = 0.0;
+            let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, None));
+            let pos = find_text_containing(&out, "Desktop").expect("link painted");
+            pointer_click_with_modifiers(&ctx, &mut time, pos, mods, |ui| {
+                md.render(ui, &p, style, None);
+            });
+            crate::media::wait_for_tab_image_worker();
+            assert!(!crate::media::is_lightbox_open(&ctx));
+            assert_eq!(browser::take_test_opened_external(), vec![png_url.clone()]);
+        }
+
+        // 3. Normal click on file:///.../notes.md#L10-L20 opens in-app file preview at line 10..=20.
+        {
+            let ctx = egui::Context::default();
+            let _ = browser::take_test_opened_external();
+            let mut md = CachedMarkdown::from_text(format!("Read [Notes]({notes_url})"));
+            let mut time = 0.0;
+            let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, None));
+            let pos = find_text_containing(&out, "Notes").expect("notes link painted");
+            pointer_click_with_modifiers(&ctx, &mut time, pos, Modifiers::NONE, |ui| {
+                md.render(ui, &p, style, None);
+            });
+            crate::markdown::wait_for_file_preview_worker();
+            let (opened_path, anchor) =
+                crate::markdown::file_preview_state_for_test(&ctx).expect("file preview open");
+            assert_eq!(opened_path.canonicalize().unwrap(), notes_path.canonicalize().unwrap());
+            assert_eq!(
+                anchor,
+                Some(browser::LineAnchor {
+                    start: 10,
+                    end: Some(20),
+                }),
+            );
+            let out = run_frame(&ctx, &mut time, vec![], |ui| {
+                crate::markdown::show_file_preview(ui.ctx(), &p, style);
+            });
+            assert!(
+                find_text_containing(&out, "Line number 10 content").is_some(),
+                "file preview should display line 10 in source view",
+            );
+            assert!(browser::take_test_opened_external().is_empty());
+        }
+
+        // 4. Normal click on shell script outside workspace opens in-app preview.
+        {
+            let ctx = egui::Context::default();
+            let _ = browser::take_test_opened_external();
+            let mut md = CachedMarkdown::from_text(format!("Run [reset.sh]({script_url})"));
+            let mut time = 0.0;
+            let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, Some("/other/workspace")));
+            let pos = find_text_containing(&out, "reset.sh").expect("script link painted");
+            pointer_click_with_modifiers(&ctx, &mut time, pos, Modifiers::NONE, |ui| {
+                md.render(ui, &p, style, Some("/other/workspace"));
+            });
+            crate::markdown::wait_for_file_preview_worker();
+            assert!(crate::markdown::is_file_preview_open(&ctx));
+            assert!(browser::take_test_opened_external().is_empty());
+        }
+
+        // 5. Right-click context menu on file:// PNG offers Open in app / Open externally / Copy path.
+        {
+            let ctx = egui::Context::default();
+            let _ = browser::take_test_opened_external();
+            let mut md = CachedMarkdown::from_text(format!("Screenshot: [Desktop]({png_url})"));
+            let mut time = 0.0;
+            let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, None));
+            let pos = find_text_containing(&out, "Desktop").expect("link painted");
+            let out = pointer_click(&ctx, &mut time, pos, PointerButton::Secondary, |ui| {
+                md.render(ui, &p, style, None);
+            });
+            let open_in_app_pos =
+                find_painted_text(&out, "Open in app").expect("Open in app row for image");
+            assert!(find_painted_text(&out, "Open externally").is_some());
+            assert!(find_painted_text(&out, "Copy path").is_some());
+            pointer_click(&ctx, &mut time, open_in_app_pos, PointerButton::Primary, |ui| {
+                md.render(ui, &p, style, None);
+            });
+            crate::media::wait_for_tab_image_worker();
+            assert!(crate::media::is_lightbox_open(&ctx));
+            assert!(browser::take_test_opened_external().is_empty());
+        }
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

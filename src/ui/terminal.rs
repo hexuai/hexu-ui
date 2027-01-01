@@ -693,9 +693,22 @@ fn show_session_in_slot(
         let had_selection = grid.copy().is_some_and(|text| !text.is_empty());
         grid.clear_selection();
         if !had_selection && let Some(link) = hovered_link.clone() {
-            let (side, external) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            let (side, shift, mod_external) = ui.input(|i| {
+                (
+                    i.modifiers.command,
+                    i.modifiers.shift,
+                    i.modifiers.command || i.modifiers.ctrl,
+                )
+            });
             pending_link_action = Some(match link.kind {
-                TerminalLinkKind::Url(url) => LinkAction::OpenUrl { url, external },
+                TerminalLinkKind::Url(url) => {
+                    let external = if crate::browser::is_file_url(&url) {
+                        mod_external || shift
+                    } else {
+                        shift
+                    };
+                    LinkAction::OpenUrl { url, external }
+                }
                 TerminalLinkKind::LocalFile { path, line, .. } => {
                     if side {
                         LinkAction::OpenFileSide { path, line }
@@ -1885,7 +1898,8 @@ fn execute_link_action(
         }
         LinkAction::OpenFileSide { path, line } => {
             if !state.open_workspace_file_in_explorer(&path, line) {
-                crate::markdown::request_file_preview(ctx, path);
+                let anchor = line.map(|start| crate::browser::LineAnchor { start, end: None });
+                crate::browser::open_local_file_in_app(ctx, path, anchor);
             }
         }
         LinkAction::OpenFileMain { path, line } => {
@@ -1893,7 +1907,8 @@ fn execute_link_action(
                 return;
             }
             if !state.open_workspace_file_in_explorer(&path, line) {
-                crate::markdown::request_file_preview(ctx, path);
+                let anchor = line.map(|start| crate::browser::LineAnchor { start, end: None });
+                crate::browser::open_local_file_in_app(ctx, path, anchor);
             }
         }
     }

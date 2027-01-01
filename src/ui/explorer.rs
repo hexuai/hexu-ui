@@ -863,7 +863,7 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
 
 /// Highlighted line-numbered text preview cached under `id`.
 pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, font_size: f32) {
-    show_source_at(ui, p, id, path, content, font_size, None, None);
+    show_source_range(ui, p, id, path, content, font_size, None, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -876,6 +876,31 @@ fn show_source_at(
     font_size: f32,
     scroll_to_line: Option<u32>,
     highlight_line: Option<u32>,
+) {
+    show_source_range(
+        ui,
+        p,
+        id,
+        path,
+        content,
+        font_size,
+        scroll_to_line,
+        highlight_line.map(|l| (l, l)),
+    );
+}
+
+/// Highlighted line-numbered text preview cached under `id`, optionally scrolling to a 1-based
+/// line and highlighting an inclusive 1-based line range `(start, end)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_source_range(
+    ui: &mut Ui,
+    p: &Palette,
+    id: Id,
+    path: &str,
+    content: &str,
+    font_size: f32,
+    scroll_to_line: Option<u32>,
+    highlight_range: Option<(u32, u32)>,
 ) {
     with_explorer_state(id, |view| {
         let cache = &mut view.preview_cache;
@@ -897,7 +922,7 @@ fn show_source_at(
             cache.lines(),
             cache.max_columns(),
             scroll_to_line,
-            highlight_line,
+            highlight_range,
         );
     });
 }
@@ -1057,7 +1082,7 @@ fn show_code(
     lines: &[PreviewLine],
     max_columns: usize,
     scroll_to_line: Option<u32>,
-    highlight_line: Option<u32>,
+    highlight_range: Option<(u32, u32)>,
 ) {
     let metrics = CodeMetrics::new(ui, font_size, 1.5);
     let gutter = metrics.gutter(lines.len());
@@ -1084,8 +1109,14 @@ fn show_code(
                 }
                 let top = origin.y + top;
                 let row = Rect::from_x_y_ranges(view.x_range(), top..=top + metrics.row_height);
-                if highlight_line == Some((index + 1) as u32) {
+                let line_no = (index + 1) as u32;
+                if let Some((start, end)) = highlight_range
+                    && line_no >= start
+                    && line_no <= end
+                {
                     ui.painter().rect_filled(row, 0.0, p.surface_selected);
+                    let edge = row.with_max_x(row.left() + 2.0);
+                    ui.painter().rect_filled(edge, 0.0, p.accent_text());
                 }
                 let number_right = view.left() + gutter - 4.0;
                 metrics.paint_number(ui.painter(), number_right, row.center().y, index + 1, p);
