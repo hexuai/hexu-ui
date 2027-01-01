@@ -2,6 +2,8 @@
 
 #[path = "line_diff.rs"]
 pub(crate) mod line_diff;
+#[path = "plugin_storage_wire.rs"]
+pub(crate) mod plugin_storage;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +26,8 @@ pub struct ServerFeatures {
     pub mcp_lifecycle: bool,
     #[serde(default)]
     pub plugin_registry: bool,
+    #[serde(default)]
+    pub plugin_storage: bool,
     #[serde(default)]
     pub workspace_board: bool,
     #[serde(default)]

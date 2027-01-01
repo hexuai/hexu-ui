@@ -441,7 +441,7 @@ mod tests {
             plugins: &plugins,
             catalog: &[],
             logs: &logs,
-            aot: &Default::default(),
+            aot: &Default::default(), storage: None,
         };
         let build = |filter, query| Index::build(view, filter, query);
         let all = build(Filter::All, "");

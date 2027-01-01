@@ -3,6 +3,7 @@
 mod index;
 mod preview;
 mod repo;
+pub(super) mod storage;
 
 use crate::config::{AppConfig, PluginUiMode};
 use crate::display::{home_relative, plural, single_line_summary};
@@ -277,6 +278,7 @@ struct Open {
     /// The plugin whose removal waits for a second click.
     removing: Option<String>,
     preview: preview::Slide,
+    storage: storage::ViewState,
 }
 
 /// A daemon plugin or a built-in UI that needs no plugin.
@@ -1122,6 +1124,14 @@ fn show_drawer(
         ui.label(muted(p, "Compiled UI loaded"));
     }
     show_details(ui, config, p, entry, &shown, error.is_some(), open, action);
+    if let Some(storage) = view.storage {
+        ui.add_space(12.0);
+        ui.push_id(("storage", entry.id), |ui| {
+            if let Some(picked) = storage::show(ui, p, entry.id, storage, &mut open.storage) {
+                action.plugin_storage = Some((entry.id.to_owned(), picked));
+            }
+        });
+    }
     if open.logs.as_deref() == Some(entry.id) {
         ui.add_space(16.0);
         show_log(
@@ -1780,7 +1790,7 @@ mod tests {
     #[test]
     fn a_part_is_lit_only_while_the_plugin_adds_to_it() {
         let logs = HashMap::new();
-        let none = PluginsView { connected: true, manager_install: None, repo_host: None, workspace_folder: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
+        let none = PluginsView { connected: true, manager_install: None, repo_host: None, workspace_folder: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default(), storage: None };
         let mut config = AppConfig::default();
         let mut plugin = alias();
         let lit = |config: &AppConfig, plugin: &PluginListItem| {
@@ -2080,7 +2090,7 @@ mod tests {
                 plugins: &self.plugins,
                 catalog: &[],
                 logs: &logs,
-                aot: &self.aot,
+                aot: &self.aot, storage: None,
             };
             let mut action = SettingsAction::default();
             let mut output = self.ctx.run_ui(input, |ui| {

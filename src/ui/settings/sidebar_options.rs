@@ -175,7 +175,7 @@ mod tests {
         let plugins = PluginsView {
             connected: false, manager_install: None, repo_host: None, workspace_folder: None,
             gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[],
-            logs: &Default::default(), aot: &host,
+            logs: &Default::default(), aot: &host, storage: None,
         };
         let mut frame = |config: &mut AppConfig, events| {
             let input = egui::RawInput {

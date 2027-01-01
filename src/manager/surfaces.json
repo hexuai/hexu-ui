@@ -342,6 +342,7 @@
       "TerminalHandoff": "Decides whether the user or an agent types in a terminal."
     },
     "client/commands::UiCommand": {
+      "PluginStorage": "Plugin storage listings and previews can expose private settings. Deletion requires the user's confirmation.",
       "LanPairingStart": "Needs a PIN, password or other credential of the user.",
       "LanPairingSubmitPin": "Needs a PIN, password or other credential of the user.",
       "LanPairingCancel": "Needs a PIN, password or other credential of the user.",
@@ -361,6 +362,7 @@
       "InstallManager": "Installs Manager, which cannot run before that."
     },
     "ui/settings::SettingsAction": {
+      "plugin_storage": "Refresh and View can expose private plugin files. Copy path and Copy preview use the user's clipboard. Open folder uses their file manager. Close changes their preview. Delete, Clear data, Reset settings and their confirmation controls require their consent.",
       "reconnect": "Needs a PIN, password or other credential of the user.",
       "pairing": "Needs a PIN, password or other credential of the user.",
       "lan_action": "Needs a PIN, password or other credential of the user.",
