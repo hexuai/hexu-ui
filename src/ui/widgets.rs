@@ -4930,41 +4930,53 @@ fn message_editor_inner(
     let color = p.foreground;
     let (ppp_bits, atlas_resets) = frame_render_metrics(ui.ctx());
     // On edited frames TextEdit lays out the previous draft before processing input.
-    // Reuse its galley, whose layout job also holds the exact text for the cache comparison.
+    // Reuse its galley. Masked layouts keep the exact source for the cache comparison.
+    let reveal_id = id.with("reveal_secrets");
+    let revealed_draft = markdown
+        .and_then(|_| ui.ctx().data(|data| data.get_temp::<Arc<str>>(reveal_id)));
+    let mut has_secret = false;
     #[derive(PartialEq)]
     struct GalleyKey {
         id: Id,
         font: FontId,
         color: Color32,
         markdown: Option<MarkdownColors>,
+        revealed: bool,
         width: u32,
         ppp: u32,
         atlas: u32,
     }
     thread_local! {
-        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<(GalleyKey, Arc<egui::Galley>)>> =
+        static LAST_EDITOR_GALLEY: std::cell::RefCell<Option<(GalleyKey, Arc<egui::Galley>, Option<String>)>> =
             const { std::cell::RefCell::new(None) };
     }
     let edit_font = font.clone();
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         let s = text.as_str();
+        let revealed = revealed_draft.as_deref() == Some(s);
         let key = GalleyKey {
             id,
             font: font.clone(),
             color,
             markdown,
+            revealed,
             width: width.to_bits(),
             ppp: ppp_bits,
             atlas: atlas_resets,
         };
         if let Some(hit) = LAST_EDITOR_GALLEY.with(|cell| {
             let guard = cell.borrow();
-            let (cached_key, galley) = guard.as_ref()?;
-            (*cached_key == key && galley.job.text == s).then(|| Arc::clone(galley))
+            let (cached_key, galley, source) = guard.as_ref()?;
+            let matches = *cached_key == key && source.as_deref().unwrap_or(&galley.job.text) == s;
+            matches.then(|| (Arc::clone(galley), source.is_some()))
         }) {
-            return hit;
+            has_secret = hit.1;
+            return hit.0;
         }
-        let mut job = wrapped_job(s, font.clone(), color, width);
+        let masked = markdown.and_then(|_| crate::secret_mask::mask(s));
+        has_secret = masked.is_some();
+        let display = if revealed { s } else { masked.as_deref().unwrap_or(s) };
+        let mut job = wrapped_job(display, font.clone(), color, width);
         if let Some(markdown) = markdown {
             #[cfg(test)]
             COMPOSER_MARKDOWN_LAYOUTS.with(|count| count.set(count.get() + 1));
@@ -4972,7 +4984,7 @@ fn message_editor_inner(
         }
         let galley = ui.painter().layout_job(job);
         LAST_EDITOR_GALLEY.with(|cell| {
-            *cell.borrow_mut() = Some((key, Arc::clone(&galley)));
+            *cell.borrow_mut() = Some((key, Arc::clone(&galley), has_secret.then(|| s.to_owned())));
         });
         galley
     };
@@ -5002,6 +5014,23 @@ fn message_editor_inner(
     );
     if text.is_empty() {
         paint_hint(ui, under_caret, id, resp.rect.min, hint);
+    }
+    let revealed = revealed_draft.as_deref() == Some(text.as_str());
+    if revealed_draft.is_some() && !revealed {
+        ui.ctx().data_mut(|data| data.remove::<Arc<str>>(reveal_id));
+    }
+    if has_secret && !text.is_empty() {
+        let label = if revealed { "Hide secrets" } else { "Reveal secrets" };
+        if TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked() {
+            ui.ctx().data_mut(|data| {
+                if revealed {
+                    data.remove::<Arc<str>>(reveal_id);
+                } else {
+                    data.insert_temp(reveal_id, Arc::<str>::from(text.as_str()));
+                }
+            });
+            ui.ctx().request_repaint();
+        }
     }
     (resp, images)
 }
@@ -6850,6 +6879,64 @@ mod tests {
         });
         assert!(find_menu_label(&out, "Paste").is_none(), "Escape should close context menu");
         assert!(ctx.memory(|m| m.has_focus(id)), "Escape closing menu should keep textbox focus");
+    }
+
+    #[test]
+    fn composer_secret_mask_reveals_hides_and_sends_original_paste() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+
+        let p = Palette::for_theme(ThemeKind::Light);
+        let id = Id::unique("composer_secret_mask_test");
+        let mut time = 0.0;
+        let secret = "ghp_012345678901234567890123456789012345";
+        let pasted = format!("Example: {secret}");
+        let masked = format!("Example: {}", "•".repeat(secret.len()));
+        {
+            let mut render = |ui: &mut Ui| {
+                message_editor_for_chat(
+                    ui,
+                    &p,
+                    &mut state.composer_text,
+                    id,
+                    FontId::proportional(14.0),
+                    "Message",
+                    2,
+                    1,
+                );
+            };
+            run_step(&ctx, &mut time, vec![], &mut render);
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            let out = run_step(&ctx, &mut time, vec![egui::Event::Paste(pasted.clone())], &mut render);
+            assert!(find_menu_label(&out, &masked).is_some());
+            assert!(find_menu_label(&out, &pasted).is_none());
+            let reveal = find_menu_label(&out, "Reveal secrets").unwrap();
+
+            let cached = |output: &egui::FullOutput| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(shape) if shape.galley.text() == masked => Some(shape.galley.clone()),
+                    _ => None,
+                }).unwrap()
+            };
+            let next = run_step(&ctx, &mut time, vec![], &mut render);
+            assert!(Arc::ptr_eq(&cached(&out), &cached(&next)));
+
+            left_click(&ctx, &mut time, reveal, &mut render);
+            let out = run_step(&ctx, &mut time, vec![], &mut render);
+            assert!(find_menu_label(&out, &pasted).is_some());
+            let hide = find_menu_label(&out, "Hide secrets").unwrap();
+            left_click(&ctx, &mut time, hide, &mut render);
+            let out = run_step(&ctx, &mut time, vec![], &mut render);
+            assert!(find_menu_label(&out, &masked).is_some());
+        }
+        assert_eq!(state.composer_text, pasted);
+        state.send_composer_message();
+        assert!(std::iter::from_fn(|| commands.try_recv().ok()).any(
+            |command| matches!(command, crate::client::UiCommand::SendMessage { text, .. } if text == pasted)
+        ));
     }
 
     #[test]
