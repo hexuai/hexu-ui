@@ -108,6 +108,12 @@ jobs:
             rm -rf builds/ghostty-vt
             ln -sfn "$ghostty_dir" builds/ghostty-vt
           fi
+      - uses: ./.github/actions/release-crates
+        if: runner.environment == 'self-hosted'
+        continue-on-error: true
+        with:
+          directory: ${{ env.HEXU_UI_TARGET }}
+          target: ${{ matrix.host == 'windows-x64' && 'x86_64-pc-windows-msvc' || matrix.rust_targets }}
       - uses: ./.github/actions/linux-release-ghostty
         if: matrix.host == 'linux-x64'
         with:
@@ -311,6 +317,12 @@ jobs:
           rm -rf "builds/ghostty-vt-${{ matrix.cpu }}"
           ln -sfn "$ghostty_dir" "builds/ghostty-vt-${{ matrix.cpu }}"
           printf 'CARGO_TARGET_DIR=%s\n' "$target_dir" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/release-crates
+        if: runner.environment == 'self-hosted'
+        continue-on-error: true
+        with:
+          directory: ${{ env.CARGO_TARGET_DIR }}
+          target: ${{ env.TARGET }}
       - name: Build and verify the release slice
         shell: bash
         run: |
