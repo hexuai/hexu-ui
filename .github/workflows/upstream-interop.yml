@@ -70,4 +70,11 @@ jobs:
           crate: hexu-ui
           lock-hash: ${{ hashFiles('Cargo.lock') }}
       - name: Run the Rust client and desktop interoperability suite
+        env:
+          SHOTS: /tmp/shots
         run: bun scripts/test-upstream-paseo.ts
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: /tmp/shots

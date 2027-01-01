@@ -269,7 +269,7 @@ async function main(): Promise<void> {
     }, 120);
     const { workspace, agent } = JSON.parse(readFileSync(selectionPath, "utf8"));
 
-    const display = start(["Xvfb", "-displayfd", "1", "-screen", "0", "1720x1100x24", "-nolisten", "tcp"],
+    const display = start(["Xvfb", "-displayfd", "1", "-screen", "0", "1800x1800x24", "-nolisten", "tcp"],
       { env, capture: true });
     const displayNumber = await until("Xvfb display", 10, () => {
       if (display.code !== undefined) throw new Error(`Xvfb exited: ${display.stderr}`);
@@ -279,13 +279,13 @@ async function main(): Promise<void> {
       daemonUrl: url, theme: "paseoDark", downloadUpdates: false, restartOnUpdate: false, setupPending: false,
     });
     writeJson(join(env.HEXU_HOME!, "ui/session.json"), {
-      daemonUrl: url, window: { size: [1640, 1000], zoom: 1 },
+      daemonUrl: url, window: { size: [1640, 1700], zoom: 1 },
       view: "Conversation", tabs: [agent], selected: agent, selectedWorkspace: workspace,
       sidebar: { shown: true, width: 280, grouping: "ByProject" },
       explorer: { shown: true, width: 420, tab: "Files", cwd: project },
     });
-    const phases = ["conversation", "overview", "terminal", "board", "manager", "sortie", "cua", "visual-ask", "subscriptions", "settings"];
-    const shots = dir("screenshots");
+    const phases = ["conversation", "overview", "terminal", "board", "manager", "sortie", "cua", "visual-ask", "subscriptions", "settings", "s-off", "s-link", "s-bare", "s-light", "s-on"];
+    const shots = process.env.SHOTS!; mkdirSync(shots, { recursive: true });
     const window = start([app, "--url", url, "--renderer", "glow"], {
       cwd: env.HOME!, capture: true,
       env: {

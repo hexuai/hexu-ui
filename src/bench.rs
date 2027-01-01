@@ -491,7 +491,7 @@ const ACTS_AT: u32 = 4;
 /// `manager.next tab`,
 /// `click.0.5.0.9`, `rclick.0.1.0.3`, `point.0.5.0.5`, `notch.0.5.0.5` and `drag.0.2.0.5.0.4.0.5`.
 /// Places are shares of the window. Returns whether the name is one of these.
-fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, state: &mut AppState) -> bool {
+fn act(ctx: &egui::Context, name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, state: &mut AppState) -> bool {
     use egui::{Event, Modifiers, PointerButton, pos2};
     let Some((verb, rest)) = name.split_once('.') else {
         return false;
@@ -536,7 +536,7 @@ fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, stat
             state.manager.dictation.open = true;
             state.manager.dictation.text = rest.to_owned();
         }
-        "upstream" if acts => upstream_interop::act(rest, state),
+        "upstream" if acts => upstream_interop::act(rest, state, ctx),
         "view" if acts => {
             let view = serde_json::from_value(json!(rest)).unwrap_or_else(|_| panic!("no page {rest}"));
             state.open_view(view);
@@ -718,7 +718,7 @@ impl Script {
         if let Some(rate) = ctx.input(|i| i.viewport().monitor_refresh_rate).filter(|rate| *rate > 1.0) {
             self.refresh_ms = 1e3 / rate;
         }
-        let is_action = act(&name, self.step, size, input, state);
+        let is_action = act(ctx, &name, self.step, size, input, state);
         // `HEXU_UI_FILM=key.ctrl+K` saves the frames of such a part.
         if (ACTS_AT..ACTS_AT + 40).contains(&self.step) && std::env::var("HEXU_UI_FILM").is_ok_and(|film| film == name) {
             save_picture(ctx, format!("{}-film{:02}.png", self.part, self.step - ACTS_AT));

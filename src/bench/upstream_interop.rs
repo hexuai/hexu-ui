@@ -2,8 +2,26 @@
 
 use crate::state::{ActiveView, AppState, ConnectionState, ExplorerTab};
 
-pub(super) fn act(phase: &str, state: &mut AppState) {
+pub(super) fn act(phase: &str, state: &mut AppState, ctx: &egui::Context) {
+    const LINK: &str = "relay://relay.paseo.sh:443/srv_studio?ssl=true&key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D";
     match phase {
+        "s-off" => { state.open_view(ActiveView::Settings); crate::ui::settings::open_add_host(ctx); }
+        "s-link" => { crate::ui::settings::open_add_host(ctx); state.settings_url_draft = LINK.into(); }
+        "s-bare" => {
+            state.settings_url_draft = "wss://relay.paseo.sh:443".into();
+            state.config.hosts.push(crate::config::SavedHost {
+                id: "srv_b".into(), label: "Studio".into(), is_relay: true,
+                ws_url: "wss://relay.paseo.sh:443/ws?serverId=srv_b&role=client&v=2".into(), ..Default::default()
+            });
+        }
+        "s-light" => { state.set_theme(ctx, crate::theme::ThemeKind::Light); crate::ui::settings::open_host_repair(ctx, state, "srv_b"); state.toast = None; }
+        "s-on" => {
+            if let Some(status) = &mut state.daemon_status {
+                let on = serde_json::json!({"enabled": true, "state": "connected", "endpoint": "relay.paseo.sh:443", "connectedClientCount": 2});
+                status.relay = Some(serde_json::from_value(on).unwrap());
+            }
+            crate::ui::settings::open_relay_access(ctx);
+        }
         "conversation" | "idle" => {}
         "overview" => {
             crate::ui::overview::set_open(state, true);
@@ -107,6 +125,7 @@ pub(super) fn check(phase: &str, state: &AppState, ctx: &egui::Context) {
             assert!(state.daemon_config.is_some());
         }
         "idle" => return,
+        "s-off" | "s-link" | "s-bare" | "s-light" | "s-on" => {}
         _ => unreachable!("checked by upstream interop action"),
     }
     super::save_picture(ctx, format!("{phase}.png"));
