@@ -1730,7 +1730,7 @@ impl StoragePage {
             };
             paint_read_source_header(ui, p);
             for (label, row) in [
-                ("Daemon SQLite", stats.daemon),
+                (crate::timeline_cache::DAEMON_SQLITE_SOURCE, stats.daemon),
                 ("Timeline disk cache", stats.disk),
                 ("Combined", combined),
             ] {
@@ -1892,7 +1892,7 @@ impl StoragePage {
                 let top_y = row.top() + ui_row(15.0);
                 let bot_y = row.top() + ui_row(34.0);
 
-                let src_tone = if source.contains("daemon") || source.contains("paseo") {
+                let src_tone = if source == crate::timeline_cache::DAEMON_SQLITE_SOURCE {
                     Tone::Info
                 } else {
                     Tone::Neutral

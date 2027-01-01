@@ -38,6 +38,7 @@ use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const KNOWN_TIMELINE_LAYOUT: i64 = 8;
 /// Short SQLite busy timeout so a busy WAL checkpoint never stalls interactive agent switching.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
+pub(crate) const DAEMON_SQLITE_SOURCE: &str = "Daemon SQLite";
 /// Maximum conversations kept in `hexu-ui`'s own persistent LRU cache.
 pub(crate) const MAX_CACHED_TIMELINES: i64 = 256;
 /// Max queued persist requests flushed in a single SQLite transaction.
@@ -65,7 +66,7 @@ const RAW_COMPRESS_THRESHOLD: usize = 256;
 /// Upper bound on decoded payload bytes to guard against corrupt streams.
 const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 /// Bound the size of lossless local pages in the shared LRU.
-const MAX_LOCAL_CACHE_PAGE_BYTES: usize = 1024 * 1024;
+const MAX_LOCAL_CACHE_PAGE_BYTES: usize = 2 * 1024 * 1024;
 /// Max reusable codec buffer capacity retained between pages.
 const CODEC_RETAIN_CAP: usize = 256 * 1024;
 /// Cap individual large tool output/diff/content fields in cached previews (16 KiB).
@@ -115,6 +116,7 @@ struct ScopeVersion {
     next_seq: i64,
     active_count: i64,
     active_max_seq_end: i64,
+    retirement_count: i64,
     limit: u32,
 }
 
@@ -1027,6 +1029,9 @@ fn load_catalog(
     })?;
     for row in rows {
         let (server_key, agent_id, updated_ms, hash_vec, blob_file, version) = row?;
+        let Ok(scope_version) = version.as_deref().map(serde_json::from_str).transpose() else {
+            continue;
+        };
         if let Ok(payload_hash) = <[u8; 16]>::try_from(hash_vec.as_slice())
             && existing_files.contains(&blob_file)
         {
@@ -1036,7 +1041,7 @@ fn load_catalog(
                     updated_ms,
                     payload_hash,
                     blob_file,
-                    scope_version: version.and_then(|json| serde_json::from_str(&json).ok()),
+                    scope_version,
                 },
             );
         }
@@ -1045,7 +1050,7 @@ fn load_catalog(
 }
 
 pub(super) struct WorkerState {
-    queries: Arc<Mutex<QueryStats>>,
+    pub(super) queries: Arc<Mutex<QueryStats>>,
     local_db_ready: Arc<AtomicBool>,
     pub(super) stats: CacheStats,
     paths: CachePaths,
@@ -1211,7 +1216,7 @@ impl WorkerState {
             match open_daemon_db(&target) {
                 Ok(mut conn) => {
                     let scope_columns = ScopeColumns::read(&conn);
-                    self.profile(&mut conn, "Paseo SQLite");
+                    self.profile(&mut conn, DAEMON_SQLITE_SOURCE);
                     self.daemon_db = Some((target, conn, scope_columns));
                 }
                 Err(DaemonDbError::IncompatibleSchema) => {
@@ -1270,52 +1275,57 @@ impl WorkerState {
         let key = (req.server_key.clone(), req.agent_id.clone());
         let local_ready = self.ensure_daemon_db(server_id, is_local);
         if local_ready {
-            let versioned = req.limit <= MAX_CACHE_PREVIEW_ROWS
+            let cacheable = req.limit <= MAX_CACHE_PREVIEW_ROWS
                 && self.daemon_db.as_ref().is_some_and(|(_, _, cols)| cols.versioned)
                 && self.ensure_cache_db().is_some();
-            if versioned
-                && let Some((_, conn, _)) = self.daemon_db.as_ref()
-                && let Some(expected) = self.catalog.get(&key).and_then(|entry| entry.scope_version.as_ref())
-                && expected.limit == req.limit
-                && let Ok(Some(current)) = read_scope_version(conn, &req.agent_id, req.limit)
-                && current == *expected
-                && let Some(page) = self.load_cached_page(&key)
-            {
-                return Some((page, None));
-            }
-            let res = {
-                let (_, conn, columns) = self
-                    .daemon_db
-                    .as_ref()
-                    .expect("ensure_daemon_db returned true");
-                read_daemon_timeline_with_scratch(
-                    conn,
-                    columns.active_count,
-                    &mut self.daemon_scratch,
-                    &req.agent_id,
-                    None,
-                    req.limit,
-                    versioned,
-                )
-            };
-            // The worker can sleep indefinitely before the next read.
-            if self.daemon_scratch.row_buf.capacity() > DAEMON_SCRATCH_MAX_BYTES {
-                self.daemon_scratch.row_buf.clear();
-                self.daemon_scratch.row_buf.shrink_to(DAEMON_SCRATCH_SHRINK_BYTES);
-            }
-            match res {
-                Ok((Some(page), scope_version)) if !page.entries.is_empty() => {
-                    self.stats.daemon.hits += 1;
-                    return Some((page, scope_version));
+            // Retry with a new snapshot if the matching blob is missing or corrupt.
+            for try_cache in [true, false] {
+                let res = {
+                    let (_, conn, columns) = self
+                        .daemon_db
+                        .as_ref()
+                        .expect("ensure_daemon_db returned true");
+                    let cached = if cacheable && try_cache {
+                        self.catalog.get(&key).and_then(|entry| entry.scope_version.as_ref())
+                    } else {
+                        None
+                    };
+                    read_daemon_timeline_with_scratch(
+                        conn,
+                        *columns,
+                        &mut self.daemon_scratch,
+                        &req.agent_id,
+                        None,
+                        req.limit,
+                        cacheable,
+                        cached,
+                    )
+                };
+                // The worker can sleep indefinitely before the next read.
+                if self.daemon_scratch.row_buf.capacity() > DAEMON_SCRATCH_MAX_BYTES {
+                    self.daemon_scratch.row_buf.clear();
+                    self.daemon_scratch.row_buf.shrink_to(DAEMON_SCRATCH_SHRINK_BYTES);
                 }
-                Ok(_) => self.stats.daemon.misses += 1,
-                Err(err) => {
-                    log::debug!("local paseo.db timeline read failed for {}: {err}", req.agent_id);
-                    // Drop handle so a recreated/rotated DB will be reopened cleanly next time.
-                    self.daemon_db = None;
-                    self.local_db_ready.store(false, Ordering::Relaxed);
-                    self.stats.daemon.errors += 1;
+                match res {
+                    Ok(DaemonRead::Cached) => {
+                        if let Some(page) = self.load_cached_page(&key) {
+                            return Some((page, None));
+                        }
+                        continue;
+                    }
+                    Ok(DaemonRead::Page(Some(page), scope_version)) if !page.entries.is_empty() => {
+                        self.stats.daemon.hits += 1;
+                        return Some((page, scope_version));
+                    }
+                    Ok(_) => self.stats.daemon.misses += 1,
+                    Err(err) => {
+                        log::debug!("local paseo.db timeline read failed for {}: {err}", req.agent_id);
+                        self.daemon_db = None;
+                        self.local_db_ready.store(false, Ordering::Relaxed);
+                        self.stats.daemon.errors += 1;
+                    }
                 }
+                break;
             }
         } else {
             self.stats.daemon.unavailable += 1;
@@ -1665,7 +1675,7 @@ impl WorkerState {
     }
 }
 
-fn local_persist(req: &LoadRequest, page: &TimelinePage, version: Option<ScopeVersion>) -> Option<PersistRequest> {
+pub(super) fn local_persist(req: &LoadRequest, page: &TimelinePage, version: Option<ScopeVersion>) -> Option<PersistRequest> {
     Some(PersistRequest {
         scope_version: Some(version?),
         server_key: req.server_key.clone(),
@@ -1916,6 +1926,7 @@ impl DaemonReadScratch {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ScopeColumns {
     active_count: bool,
     versioned: bool,
@@ -1931,7 +1942,10 @@ impl ScopeColumns {
         let active_count = columns.contains("active_count");
         Self {
             active_count,
-            versioned: active_count && columns.contains("next_seq") && columns.contains("active_max_seq_end"),
+            versioned: active_count
+                && columns.contains("next_seq")
+                && columns.contains("active_max_seq_end")
+                && columns.contains("retirement_count"),
         }
     }
 }
@@ -1941,11 +1955,12 @@ pub(super) fn scope_has_active_count(conn: &Connection) -> bool {
     ScopeColumns::read(conn).active_count
 }
 
+pub(super) const DAEMON_SCOPE_VERSION_SQL: &str =
+    "SELECT id, epoch, next_seq, active_count, active_max_seq_end, retirement_count
+     FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id IS NULL";
+
 fn read_scope_version(conn: &Connection, agent_id: &str, limit: u32) -> rusqlite::Result<Option<ScopeVersion>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, epoch, next_seq, active_count, active_max_seq_end
-         FROM timeline_scopes WHERE agent_id = ?1 AND subagent_id IS NULL",
-    )?;
+    let mut stmt = conn.prepare_cached(DAEMON_SCOPE_VERSION_SQL)?;
     stmt.query_row([agent_id], |row| {
         Ok(ScopeVersion {
             id: row.get(0)?,
@@ -1953,6 +1968,7 @@ fn read_scope_version(conn: &Connection, agent_id: &str, limit: u32) -> rusqlite
             next_seq: row.get(2)?,
             active_count: row.get(3)?,
             active_max_seq_end: row.get(4)?,
+            retirement_count: row.get(5)?,
             limit,
         })
     }).optional()
@@ -1970,6 +1986,19 @@ pub(super) const DAEMON_TIMELINE_TEXT_SQL: &str =
      WHERE scope_id = ?1 AND seq_start >= ?2 AND seq_start <= ?3
      ORDER BY seq_start, seq";
 
+pub(super) const DAEMON_TIMELINE_TEXT_EXACT_SQL: &str =
+    "SELECT seq_start, text_json FROM timeline_text
+     WHERE scope_id = ?1 AND seq_start IN (SELECT value FROM json_each(?2))
+     ORDER BY seq_start, seq";
+
+// Keep the range seek for nearby keys. Unary plus leaves membership as a filter,
+// which SQLite evaluates before reading the text payload from overflow pages.
+pub(super) const DAEMON_TIMELINE_TEXT_FILTERED_SQL: &str =
+    "SELECT seq_start, text_json FROM timeline_text
+     WHERE scope_id = ?1 AND seq_start >= ?2 AND seq_start <= ?3
+       AND +seq_start IN (SELECT value FROM json_each(?4))
+     ORDER BY seq_start, seq";
+
 /// Reads the newest `limit` active rows of an agent (or provider subagent) directly from `paseo.db`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn read_daemon_timeline(
@@ -1981,30 +2010,40 @@ pub(crate) fn read_daemon_timeline(
     let mut scratch = DaemonReadScratch::default();
     read_daemon_timeline_with_scratch(
         conn,
-        ScopeColumns::read(conn).active_count,
+        ScopeColumns::read(conn),
         &mut scratch,
         agent_id,
         subagent_id,
         limit,
         false,
-    ).map(|(page, _)| page)
+        None,
+    ).map(|result| match result {
+        DaemonRead::Page(page, _) => page,
+        DaemonRead::Cached => unreachable!("no versioned cache was requested"),
+    })
+}
+
+enum DaemonRead {
+    Cached,
+    Page(Option<TimelinePage>, Option<ScopeVersion>),
 }
 
 fn read_daemon_timeline_with_scratch(
     conn: &Connection,
-    has_active_count: bool,
+    columns: ScopeColumns,
     scratch: &mut DaemonReadScratch,
     agent_id: &str,
     subagent_id: Option<&str>,
     limit: u32,
-    versioned: bool,
-) -> rusqlite::Result<(Option<TimelinePage>, Option<ScopeVersion>)> {
+    cacheable: bool,
+    cached_version: Option<&ScopeVersion>,
+) -> rusqlite::Result<DaemonRead> {
     let max_rows = limit.max(1) as usize;
     let tx = conn.unchecked_transaction()?;
 
     let mut scope_version = None;
-    let scope: Option<(i64, String, Option<i64>)> = match (subagent_id, has_active_count) {
-        (None, _) if versioned => {
+    let scope: Option<(i64, String, Option<i64>)> = match (subagent_id, columns.active_count) {
+        (None, _) if columns.versioned => {
             scope_version = read_scope_version(&tx, agent_id, limit)?;
             scope_version.as_ref().map(|v| (v.id, v.epoch.clone(), Some(v.active_count)))
         }
@@ -2041,13 +2080,17 @@ fn read_daemon_timeline_with_scratch(
                 .optional()?
         }
     };
+    if cached_version.is_some() && cached_version == scope_version.as_ref() {
+        tx.commit()?;
+        return Ok(DaemonRead::Cached);
+    }
     let Some((scope_id, epoch, active_count)) = scope else {
         tx.commit()?;
-        return Ok((None, None));
+        return Ok(DaemonRead::Page(None, None));
     };
     if active_count == Some(0) {
         tx.commit()?;
-        return Ok((Some(TimelinePage {
+        return Ok(DaemonRead::Page(Some(TimelinePage {
             entries: Vec::new(),
             is_older: false,
             start: None,
@@ -2087,7 +2130,7 @@ fn read_daemon_timeline_with_scratch(
 
     if scratch.raw_rows.is_empty() {
         tx.commit()?;
-        return Ok((Some(TimelinePage {
+        return Ok(DaemonRead::Page(Some(TimelinePage {
             entries: Vec::new(),
             is_older: false,
             start: None,
@@ -2112,44 +2155,61 @@ fn read_daemon_timeline_with_scratch(
             .filter_map(|&(seq_start, needs_text, _, _)| needs_text.then_some(seq_start)),
     );
 
-    let mut hydrated_texts: HashMap<i64, String> = HashMap::with_capacity(scratch.text_seqs.len());
-    if !scratch.text_seqs.is_empty() {
-        // Batch nearby messages, but seek past long runs of retired text after compaction.
-        const MAX_SEQ_GAP: u64 = 64;
-        let mut text_stmt = tx.prepare_cached(DAEMON_TIMELINE_TEXT_SQL)?;
-        for seqs in scratch.text_seqs.chunk_by(|a, b| a.abs_diff(*b) <= MAX_SEQ_GAP) {
-            let mut chunks = text_stmt.query(params![scope_id, seqs[0], seqs[seqs.len() - 1]])?;
-            let mut seq_idx = 0usize;
-            let mut cur_seq: Option<i64> = None;
-            let mut cur_text = String::new();
-            let mut pending_raw = String::new();
-            while let Some(chunk) = chunks.next()? {
-                let seq_start: i64 = chunk.get(0)?;
-                while seq_idx < seqs.len() && seqs[seq_idx] < seq_start {
-                    seq_idx += 1;
-                }
-                if seqs.get(seq_idx) != Some(&seq_start) {
-                    continue;
-                }
-                let text_json = chunk.get_ref(1)?.as_str()?;
-                if cur_seq != Some(seq_start) {
-                    if let Some(prev) = cur_seq.replace(seq_start) {
-                        finish_text_chunks(&mut cur_text, &mut pending_raw);
-                        hydrated_texts.insert(prev, std::mem::take(&mut cur_text));
-                    }
-                }
-                decode_text_chunk(&mut cur_text, &mut pending_raw, text_json);
+    let retired = scope_version.as_ref().is_none_or(|v| v.retirement_count != 0);
+    let mut hydrated_texts = HashMap::with_capacity(scratch.text_seqs.len());
+    if let [first, ..] = scratch.text_seqs.as_slice() {
+        let last = *scratch.text_seqs.last().unwrap();
+        let nearby = first.abs_diff(last) <= 64 * scratch.text_seqs.len() as u64;
+        let use_range = !retired || *first == last;
+        let query = if use_range {
+            DAEMON_TIMELINE_TEXT_SQL
+        } else if nearby {
+            DAEMON_TIMELINE_TEXT_FILTERED_SQL
+        } else {
+            DAEMON_TIMELINE_TEXT_EXACT_SQL
+        };
+        let mut stmt = tx.prepare_cached(query)?;
+        let packed;
+        let mut chunks = if use_range {
+            stmt.query(params![scope_id, first, last])?
+        } else {
+            packed = serde_json::to_string(&scratch.text_seqs)
+                .expect("timeline sequence numbers are serializable");
+            if nearby {
+                stmt.query(params![scope_id, first, last, packed])?
+            } else {
+                stmt.query(params![scope_id, packed])?
             }
-            if let Some(prev) = cur_seq {
+        };
+        let mut seq_idx = 0usize;
+        let mut cur_seq = None;
+        let mut cur_text = String::new();
+        let mut pending_raw = String::new();
+        while let Some(chunk) = chunks.next()? {
+            let seq_start: i64 = chunk.get(0)?;
+            while seq_idx < scratch.text_seqs.len() && scratch.text_seqs[seq_idx] < seq_start {
+                seq_idx += 1;
+            }
+            if scratch.text_seqs.get(seq_idx) != Some(&seq_start) {
+                continue;
+            }
+            if cur_seq != Some(seq_start)
+                && let Some(previous) = cur_seq.replace(seq_start)
+            {
                 finish_text_chunks(&mut cur_text, &mut pending_raw);
-                hydrated_texts.insert(prev, cur_text);
+                hydrated_texts.insert(previous, std::mem::take(&mut cur_text));
             }
+            decode_text_chunk(&mut cur_text, &mut pending_raw, chunk.get_ref(1)?.as_str()?);
+        }
+        if let Some(previous) = cur_seq {
+            finish_text_chunks(&mut cur_text, &mut pending_raw);
+            hydrated_texts.insert(previous, cur_text);
         }
     }
     tx.commit()?;
 
-    if scope_version.is_some()
-        && scratch.row_buf.len() + hydrated_texts.values().map(String::len).sum::<usize>()
+    if !cacheable
+        || scratch.row_buf.len() + hydrated_texts.values().map(String::len).sum::<usize>()
             > MAX_LOCAL_CACHE_PAGE_BYTES
     {
         scope_version = None;
@@ -2182,7 +2242,7 @@ fn read_daemon_timeline_with_scratch(
         seq: e.seq_end,
     });
 
-    Ok((Some(TimelinePage {
+    Ok(DaemonRead::Page(Some(TimelinePage {
         entries,
         is_older: false,
         start,
@@ -2193,19 +2253,14 @@ fn read_daemon_timeline_with_scratch(
 
 /// Appends one `timeline_text.text_json` chunk into `out`, joining split UTF-16 surrogate pairs.
 fn decode_text_chunk(out: &mut String, pending_raw: &mut String, chunk: &str) {
-    if pending_raw.is_empty() {
-        let bytes = chunk.as_bytes();
-        if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
-            let inner = &bytes[1..bytes.len() - 1];
-            if !inner.iter().any(|&b| b == b'\\' || b == b'"' || b < 0x20) {
-                out.push_str(&chunk[1..chunk.len() - 1]);
-                return;
-            }
-        }
-        if let Ok(piece) = serde_json::from_str::<String>(chunk) {
-            out.push_str(&piece);
-            return;
-        }
+    #[derive(serde::Deserialize)]
+    struct TextChunk<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+    if pending_raw.is_empty()
+        && let Ok(TextChunk(piece)) = serde_json::from_str::<TextChunk<'_>>(chunk)
+    {
+        out.push_str(&piece);
+        return;
     }
     // Fallback: concatenate raw inner JSON string bodies so split surrogate pairs join cleanly.
     let inner = chunk
@@ -2377,13 +2432,16 @@ impl CodecBuffers {
     }
 
     fn encode_with_scope(&mut self, page: &TimelinePage, lossless: bool) -> Option<&[u8]> {
-        self.raw_buf.clear();
-        write_page_binary(page, &mut self.raw_buf, lossless).ok()?;
         self.out_buf.clear();
-        if lossless && self.raw_buf.len() > MAX_LOCAL_CACHE_PAGE_BYTES {
-            return None;
+        if lossless {
+            self.out_buf.push(CACHE_FORMAT_VERSION_RAW);
+            write_page_binary(page, &mut self.out_buf, true).ok()?;
+            return (self.out_buf.len() <= MAX_LOCAL_CACHE_PAGE_BYTES).then_some(self.out_buf.as_slice());
         }
-        if lossless || self.raw_buf.len() < RAW_COMPRESS_THRESHOLD {
+
+        self.raw_buf.clear();
+        write_page_binary(page, &mut self.raw_buf, false).ok()?;
+        if self.raw_buf.len() < RAW_COMPRESS_THRESHOLD {
             self.out_buf.reserve(1 + self.raw_buf.len());
             self.out_buf.push(CACHE_FORMAT_VERSION_RAW);
             self.out_buf.extend_from_slice(&self.raw_buf);
@@ -3238,7 +3296,7 @@ mod tests {
         assert_eq!(hit.agent_id, "agent-a");
         assert_eq!(hit.timeline.rows.len(), 2);
         assert!(worker.query_stats().iter().any(|((source, sql), timing)| {
-            *source == "Paseo SQLite" && sql.contains("FROM timeline_rows") && timing.calls == 1
+            *source == DAEMON_SQLITE_SOURCE && sql.contains("FROM timeline_rows") && timing.calls == 1
         }));
         assert!(worker.query_stats().keys().all(|(_, sql)| {
             let trimmed = sql.trim_start();
@@ -3946,6 +4004,31 @@ mod tests {
     }
 
     #[test]
+    fn text_batch_uses_the_scope_index_and_returns_only_requested_chunks() {
+        let dir = TempDir::new("daemon-text-plan");
+        let path = dir.0.join("paseo.db");
+        create_mock_daemon_db(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO timeline_text VALUES (1, 2, 2, json_quote(printf('%065000d', 1)))",
+            [],
+        ).unwrap();
+        let verify = |sql, bindings: &[&dyn rusqlite::ToSql], expected: &str| {
+            let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap()
+                .query_map(bindings, |row| row.get::<_, String>(3)).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
+            assert!(plan.contains(expected), "{plan}");
+            assert!(!plan.contains("TEMP B-TREE FOR ORDER BY"), "{plan}");
+            let chunks = conn.prepare(sql).unwrap()
+                .query_map(bindings, |row| row.get::<_, i64>(0)).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+            assert_eq!(chunks, vec![3, 3, 3]);
+        };
+        verify(DAEMON_TIMELINE_TEXT_EXACT_SQL, &[&1, &"[1,3]"], "scope_id=? AND seq_start=?");
+        verify(DAEMON_TIMELINE_TEXT_FILTERED_SQL, &[&1, &1, &3, &"[1,3]"], "scope_id=? AND seq_start>?");
+    }
+
+    #[test]
     fn daemon_timeline_handles_non_monotonic_rowids_and_skips_retired_text() {
         let dir = TempDir::new("daemon-order");
         let db_path = dir.0.join("paseo.db");
@@ -4045,7 +4128,7 @@ mod tests {
         assert!(matches!(&page.entries[1].item, TimelineItem::AssistantMessage { text, .. } if text == "Hello from SQLite!"));
         assert!(matches!(&page.entries[2].item, TimelineItem::Reasoning { text } if text == "new"));
         let conn = &worker.daemon_db.as_ref().unwrap().1;
-        let stmt = conn.prepare_cached(DAEMON_TIMELINE_TEXT_SQL).unwrap();
+        let stmt = conn.prepare_cached(DAEMON_TIMELINE_TEXT_EXACT_SQL).unwrap();
         let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
         assert!((1..1000).contains(&steps), "{steps} SQLite VM steps for four active chunks");
         assert!(worker.daemon_scratch.row_buf.capacity() <= DAEMON_SCRATCH_SHRINK_BYTES);
@@ -4063,6 +4146,7 @@ mod tests {
              ALTER TABLE timeline_scopes ADD COLUMN next_seq INTEGER NOT NULL DEFAULT 8;
              ALTER TABLE timeline_scopes ADD COLUMN active_count INTEGER NOT NULL DEFAULT 4;
              ALTER TABLE timeline_scopes ADD COLUMN active_max_seq_end INTEGER NOT NULL DEFAULT 7;
+             ALTER TABLE timeline_scopes ADD COLUMN retirement_count INTEGER NOT NULL DEFAULT 1;
              INSERT INTO timeline_rows VALUES (1, 6, 6, NULL, 'tool_call',
                  json_object('seqStart', 6, 'seqEnd', 6, 'item',
                      json_object('type', 'tool_call', 'callId', 'tool', 'name', 'test',
@@ -4071,6 +4155,9 @@ mod tests {
              INSERT INTO timeline_rows VALUES (1, 7, 7, NULL, 'compaction',
                  '{\"seqStart\":7,\"seqEnd\":7,\"item\":{\"type\":\"compaction\",\"status\":\"done\",\"trigger\":\"auto\",\"preTokens\":10}}');",
         ).unwrap();
+        let plan = daemon.prepare(&format!("EXPLAIN QUERY PLAN {DAEMON_SCOPE_VERSION_SQL}")).unwrap()
+            .query_row(["agent-a"], |row| row.get::<_, String>(3)).unwrap();
+        assert!(plan.contains("timeline_scopes_root"), "{plan}");
         let paths = CachePaths {
             cache_db: Some(dir.0.join("timeline-cache.db")),
             daemon_db_override: Some(daemon_path),
@@ -4094,6 +4181,11 @@ mod tests {
         assert!(write.is_none());
         assert_eq!(worker.stats.disk.hits, 1);
         assert_eq!(worker.stats.daemon.hits, 0);
+        let queries = worker.queries.lock().unwrap();
+        let daemon_sql = queries.iter().filter(|((source, _), _)| *source == DAEMON_SQLITE_SOURCE);
+        assert!(daemon_sql.clone().any(|((_, sql), _)| sql.contains("SELECT id, epoch, next_seq")));
+        assert!(!daemon_sql.clone().any(|((_, sql), _)| sql.contains("FROM timeline_rows") || sql.contains("FROM timeline_text")));
+        drop(queries);
         assert!(matches!(
             &cached.entries[2].item,
             TimelineItem::ToolCall { detail: Some(detail), .. }
@@ -4126,8 +4218,8 @@ mod tests {
         let write = local_persist(&req, &changed, version).unwrap();
         worker.persist_batch(vec![write], &req.server_key, None, true);
 
-        let key = (req.server_key.clone(), req.agent_id.clone());
-        let blob = worker.cache_blobs_dir().unwrap().join(&worker.catalog[&key].blob_file);
+        let blobs_dir = cache_blobs_dir(paths.cache_db.as_deref().unwrap());
+        let blob = std::fs::read_dir(blobs_dir).unwrap().next().unwrap().unwrap().path();
         std::fs::write(blob, [CACHE_FORMAT_VERSION_RAW, 0]).unwrap();
         let (_, repaired) = worker.load_page(&req, None, true).unwrap();
         assert!(repaired.is_some());
