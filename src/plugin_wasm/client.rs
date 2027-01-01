@@ -293,7 +293,10 @@ mod tests {
         root["event"] = json!({"kind":"press","id":"c:big"});
         let frame = client.eval(&root.to_string()).unwrap();
         assert!(
-            matches!(&frame.effects[..], [PluginEffect::Copy { text, .. }] if text == &prompt)
+            matches!(
+                &frame.effects[..],
+                [PluginEffect::Copy { text }, PluginEffect::Toast { .. }] if text == &prompt
+            )
         );
     }
     #[test]
