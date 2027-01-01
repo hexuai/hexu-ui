@@ -348,7 +348,7 @@ struct HexuApp {
 impl HexuApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        daemon_url: String,
+        mut daemon_url: String,
         password: Option<String>,
         theme_kind: ThemeKind,
         mut config: AppConfig,
@@ -369,7 +369,10 @@ impl HexuApp {
         // so that frame 0 has the final hinting and gamma.
         let (text_rendering, build_time) = match preload.meta_rx.recv() {
             Ok(meta) => {
-                config.merge_hosts(meta.discovered_hosts);
+                if config.merge_hosts(meta.discovered_hosts) {
+                    config.save();
+                }
+                daemon_url = config.with_relay_key(daemon_url);
                 (meta.text_rendering, meta.build_time)
             }
             Err(_) => (fastframe_text::detect(), update::build_time()),

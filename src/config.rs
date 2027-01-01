@@ -1,8 +1,12 @@
+use crate::connection::Connection;
 use crate::host_layout::host_key;
 use crate::local_diff::is_local_daemon;
 use crate::theme::ThemeKind;
 use crate::theme_list::{ThemeChoice, read_auto_theme};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -1684,13 +1688,98 @@ pub struct SavedHost {
 }
 
 impl SavedHost {
-    /// Whether `url` leads to this host. `localhost`, `127.0.0.1` and `::1` are one host.
+    /// Whether `url` leads to this host. `localhost`, `127.0.0.1` and `::1` are one host, and so are
+    /// a relay link and the bare WebSocket address of its route.
     pub fn is_at(&self, url: &str) -> bool {
         self.ws_url == url
             || is_local_daemon(&self.ws_url)
                 && is_local_daemon(url)
                 && host_key(&self.ws_url) == host_key(url)
+            || is_same_relay_route(&self.ws_url, url)
     }
+
+    /// Whether `other` is this host, by identity or address.
+    fn is_same_host(&self, other: &Self) -> bool {
+        self.id == other.id
+            || self.server_id.is_some() && self.server_id == other.server_id
+            || self.is_at(&other.ws_url)
+    }
+
+    /// The address of this host that holds its relay key, with the fingerprint of the key.
+    fn relay_link(&self) -> Option<(&str, String)> {
+        [self.relay_url.as_deref(), Some(self.ws_url.as_str())]
+            .into_iter()
+            .flatten()
+            .find_map(|url| Some((url, relay_key_fingerprint(url)?)))
+    }
+
+    /// Replaces a relay address without a key, which cannot connect, by the relay link of `found`.
+    /// Keeps a working address, and refuses a key other than the pinned one.
+    fn take_relay_link(&mut self, found: &Self) -> bool {
+        let Some((link, fingerprint)) = found.relay_link() else {
+            return false;
+        };
+        if relay_key_fingerprint(&self.ws_url).is_some()
+            || !(self.is_relay || is_same_relay_route(link, &self.ws_url))
+        {
+            return false;
+        }
+        if self.key_fingerprint.as_ref().is_some_and(|pinned| *pinned != fingerprint) {
+            log::warn!("the relay key of {} differs from the pinned one", self.label);
+            return false;
+        }
+        self.ws_url = link.to_owned();
+        self.relay_url = Some(link.to_owned());
+        self.key_fingerprint = Some(fingerprint);
+        if found.server_id.is_some() {
+            self.server_id.clone_from(&found.server_id);
+        }
+        self.is_relay = true;
+        true
+    }
+}
+
+fn is_same_relay_route(a: &str, b: &str) -> bool {
+    let may_hold_key = |url: &str| url.starts_with("relay://") || url.contains('#');
+    if !may_hold_key(a) && !may_hold_key(b) {
+        return false;
+    }
+    let (Ok(a), Ok(b)) = (Connection::parse(a), Connection::parse(b)) else {
+        return false;
+    };
+    a.url == b.url
+        && match (a.relay, b.relay) {
+            (Some(a), Some(b)) => a.key == b.key,
+            _ => true,
+        }
+}
+
+/// Short fingerprint of the daemon key in a relay link, or `None` if `url` holds no key.
+pub(crate) fn relay_key_fingerprint(url: &str) -> Option<String> {
+    let key = STANDARD.encode(Connection::parse(url).ok()?.relay?.key);
+    let digest = Sha256::digest(key.as_bytes());
+    Some(digest[..8].iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The relay link of a `relay` connection in `@paseo:daemon-registry`, if it has a usable key.
+fn registry_relay_link(connection: &serde_json::Value, server_id: &str) -> Option<String> {
+    let text = |name: &str| connection.get(name).and_then(|v| v.as_str());
+    let encode = |value: &str| utf8_percent_encode(value, NON_ALPHANUMERIC).to_string();
+    let endpoint = text("relayEndpoint")?;
+    let tls = connection
+        .get("useTls")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| endpoint.ends_with(":443"));
+    let mut link = format!(
+        "relay://{endpoint}/{}?key={}&ssl={tls}",
+        encode(server_id),
+        encode(text("daemonPublicKeyB64")?),
+    );
+    if let Some(route) = text("routeId") {
+        link.push_str("&route=");
+        link.push_str(&encode(route));
+    }
+    Connection::parse(&link).is_ok().then_some(link)
 }
 
 impl Default for AppConfig {
@@ -2178,18 +2267,86 @@ impl AppConfig {
         let mut joined: Vec<SavedHost> = Vec::with_capacity(self.hosts.len());
         for host in std::mem::take(&mut self.hosts) {
             match joined.iter_mut().find(|known| known.is_at(&host.ws_url)) {
-                Some(known) => known.password = known.password.take().or(host.password),
+                Some(known) => {
+                    known.take_relay_link(&host);
+                    known.password = known.password.take().or(host.password);
+                }
                 None => joined.push(host),
             }
         }
         self.hosts = joined;
+        self.upgrade_daemon_url();
     }
 
-    /// Adds a host, unless the list has it.
+    /// Gives a bare relay `daemon_url` the key of the saved host it leads to.
+    fn upgrade_daemon_url(&mut self) -> bool {
+        if relay_key_fingerprint(&self.daemon_url).is_some() {
+            return false;
+        }
+        let Some(host) = self.hosts.iter().find(|host| {
+            host.is_at(&self.daemon_url) && relay_key_fingerprint(&host.ws_url).is_some()
+        }) else {
+            return false;
+        };
+        self.daemon_url.clone_from(&host.ws_url);
+        true
+    }
+
+    /// Gives the saved entries of `found`, and `daemon_url`, the relay key they lack.
+    fn upgrade_relay(&mut self, found: &SavedHost) -> bool {
+        let mut upgraded = false;
+        for known in self.hosts.iter_mut().filter(|known| known.is_same_host(found)) {
+            let old = known.ws_url.clone();
+            if known.take_relay_link(found) {
+                upgraded = true;
+                if self.daemon_url == old {
+                    self.daemon_url.clone_from(&known.ws_url);
+                }
+            }
+        }
+        self.upgrade_daemon_url() || upgraded
+    }
+
+    /// `url`, or the relay link of its host if `url` is a relay address without a key. Looks in the
+    /// saved hosts, then in the external registries, and saves what it repairs.
+    pub fn with_relay_key(&mut self, url: String) -> String {
+        self.with_relay_key_from(url, |config| {
+            if !cfg!(test) {
+                config.merge_discovered_hosts();
+            }
+        })
+    }
+
+    fn with_relay_key_from(&mut self, url: String, discover: impl FnOnce(&mut Self)) -> String {
+        let Some(server_id) = Connection::parse(&url).ok().and_then(|target| target.keyless_relay_server()) else {
+            return url;
+        };
+        let find = |config: &Self| {
+            config.hosts.iter().find_map(|host| {
+                let is_named = host.id == server_id || host.server_id.as_ref() == Some(&server_id);
+                let (link, _) = host.relay_link().filter(|_| is_named || host.is_at(&url))?;
+                Some((link.to_owned(), host.clone()))
+            })
+        };
+        let found = find(self).or_else(|| {
+            discover(self);
+            find(self)
+        });
+        let Some((link, host)) = found else {
+            return url;
+        };
+        self.upgrade_relay(&host);
+        self.save();
+        link
+    }
+
+    /// Adds a host, unless the list has it. A listed one gets the relay key it lacks.
     fn add_host(&mut self, host: SavedHost) -> bool {
-        let is_new = !self.hosts.iter().any(|known| known.id == host.id || known.is_at(&host.ws_url));
+        let is_new = !self.hosts.iter().any(|known| known.is_same_host(&host));
+        self.upgrade_relay(&host);
         if is_new {
             self.hosts.push(host);
+            self.upgrade_daemon_url();
         }
         is_new
     }
@@ -2264,13 +2421,12 @@ impl AppConfig {
     }
 
     /// Merges asynchronously discovered hosts into `self.hosts` without duplicating entries.
-    pub fn merge_hosts(&mut self, discovered: Vec<SavedHost>) {
+    /// Returns whether a saved address got the relay key it lacked.
+    pub fn merge_hosts(&mut self, discovered: Vec<SavedHost>) -> bool {
+        let mut upgraded = false;
         for host in discovered {
-            if let Some(existing) = self
-                .hosts
-                .iter_mut()
-                .find(|h| h.id == host.id || h.is_at(&host.ws_url))
-            {
+            upgraded |= self.upgrade_relay(&host);
+            if let Some(existing) = self.hosts.iter_mut().find(|known| known.is_same_host(&host)) {
                 if existing.status == "saved" && host.status != "saved" {
                     existing.status = host.status;
                 }
@@ -2278,6 +2434,7 @@ impl AppConfig {
             }
             self.hosts.push(host);
         }
+        self.upgrade_daemon_url() || upgraded
     }
 
     /// Reads `@paseo:app-settings` from the official Paseo GPUI client storage directory.
@@ -2369,6 +2526,18 @@ impl AppConfig {
 
     /// Merges hosts from official Paseo client `@paseo:daemon-registry` and `~/.paseo/hosts.json`.
     pub fn merge_discovered_hosts(&mut self) {
+        let registry = read_official_storage_key("@paseo:daemon-registry")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        let daemon_hosts = crate::places::paseo_home()
+            .and_then(|home| std::fs::read_to_string(home.join("hosts.json")).ok())
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        self.merge_host_entries(registry, daemon_hosts);
+    }
+
+    /// Merges the entries of `@paseo:daemon-registry` and of `hosts.json`.
+    fn merge_host_entries(&mut self, registry: Vec<serde_json::Value>, daemon_hosts: Vec<serde_json::Value>) {
         if self.hosts.is_empty() {
             self.hosts.push(SavedHost {
                 id: "local".into(),
@@ -2385,120 +2554,126 @@ impl AppConfig {
         // The hosts of the registry that the list has under another id.
         let mut listed = Vec::new();
         // 1. Official client `@paseo:daemon-registry`
-        if let Some(arr) = read_official_storage_key("@paseo:daemon-registry")
-            .and_then(|v| v.as_array().cloned())
-        {
-            for entry in arr {
-                let server_id = entry
-                    .get("serverId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let label = entry
-                    .get("label")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&server_id)
-                    .to_owned();
-                if server_id.is_empty() {
-                    continue;
-                }
-                let mut ws_url = String::new();
-                let mut is_relay = false;
-                if let Some(conns) = entry.get("connections").and_then(|v| v.as_array()) {
-                    for c in conns {
-                        let ctype = c.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                        if ctype == "directTcp"
-                            && let Some(ep) = c.get("endpoint").and_then(|v| v.as_str())
-                        {
-                            ws_url = format!("ws://{ep}/ws");
-                            is_relay = false;
-                            break;
-                        } else if ctype == "relay"
-                            && ws_url.is_empty()
-                            && let Some(ep) = c.get("relayEndpoint").and_then(|v| v.as_str())
-                        {
-                            ws_url = format!("wss://{ep}/ws?serverId={server_id}&role=client&v=2");
-                            is_relay = true;
-                        }
+        for entry in registry {
+            let server_id = entry
+                .get("serverId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let label = entry
+                .get("label")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&server_id)
+                .to_owned();
+            if server_id.is_empty() {
+                continue;
+            }
+            let mut ws_url = String::new();
+            let mut is_relay = false;
+            let mut relay_url = None;
+            if let Some(conns) = entry.get("connections").and_then(|v| v.as_array()) {
+                for c in conns {
+                    let ctype = c.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                    if ctype == "directTcp"
+                        && let Some(ep) = c.get("endpoint").and_then(|v| v.as_str())
+                    {
+                        ws_url = format!("ws://{ep}/ws");
+                        is_relay = false;
+                        relay_url = None;
+                        break;
+                    } else if ctype == "relay"
+                        && ws_url.is_empty()
+                        && let Some(ep) = c.get("relayEndpoint").and_then(|v| v.as_str())
+                    {
+                        relay_url = registry_relay_link(c, &server_id);
+                        ws_url = relay_url.clone().unwrap_or_else(|| {
+                            format!("wss://{ep}/ws?serverId={server_id}&role=client&v=2")
+                        });
+                        is_relay = true;
                     }
                 }
-                if ws_url.is_empty() {
-                    continue;
-                }
-                let is_new = self.add_host(SavedHost {
-                    id: server_id.clone(),
-                    label,
-                    ws_url,
-                    relay_url: None,
-                    server_id: Some(server_id.clone()),
-                    key_fingerprint: None,
-                    password: None,
-                    is_relay,
-                    status: "saved".into(),
-                });
-                if !is_new {
-                    listed.push(server_id);
-                }
+            }
+            if ws_url.is_empty() {
+                continue;
+            }
+            let is_new = self.add_host(SavedHost {
+                id: server_id.clone(),
+                label,
+                ws_url,
+                key_fingerprint: relay_url.as_deref().and_then(relay_key_fingerprint),
+                relay_url,
+                server_id: Some(server_id.clone()),
+                password: None,
+                is_relay,
+                status: "saved".into(),
+            });
+            if !is_new {
+                listed.push(server_id);
             }
         }
         // 2. Daemon `~/.paseo/hosts.json`
-        if let Some(hosts_path) = crate::places::paseo_home().map(|home| home.join("hosts.json"))
-            && let Ok(raw) = std::fs::read_to_string(hosts_path)
-            && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw)
-        {
-            for entry in arr {
-                let server_id = entry
-                    .get("serverId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let label = entry
-                    .get("label")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&server_id)
-                    .to_owned();
-                let status = entry
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown")
-                    .to_owned();
-                let target = entry
-                    .get("targetDescription")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if server_id.is_empty() {
-                    continue;
-                }
-                if let Some(existing) = self.hosts.iter_mut().find(|h| h.id == server_id) {
-                    existing.status = status;
-                    continue;
-                }
-                if listed.contains(&server_id) {
-                    continue;
-                }
-                let is_relay = target.starts_with("relay://");
-                let ws_url = if is_relay {
-                    let rest = target.trim_start_matches("relay://");
-                    let ep = rest.split('/').next().unwrap_or("relay.paseo.sh:443");
-                    format!("wss://{ep}/ws?serverId={server_id}&role=client&v=2")
-                } else if !target.is_empty() {
-                    format!("ws://{target}/ws")
-                } else {
-                    continue;
-                };
-                self.add_host(SavedHost {
-                    id: server_id.clone(),
-                    label,
-                    ws_url,
-                    relay_url: None,
-                    server_id: Some(server_id),
-                    key_fingerprint: None,
-                    password: None,
-                    is_relay,
-                    status,
-                });
+        for entry in daemon_hosts {
+            let server_id = entry
+                .get("serverId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let label = entry
+                .get("label")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&server_id)
+                .to_owned();
+            let status = entry
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_owned();
+            let target = entry
+                .get("targetDescription")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if server_id.is_empty() {
+                continue;
+            }
+            let known = self.hosts.iter_mut().find(|h| h.id == server_id);
+            let is_listed = known.is_some() || listed.contains(&server_id);
+            if let Some(existing) = known {
+                existing.status.clone_from(&status);
+            }
+            let (relay_url, key_fingerprint) = entry
+                .get("connection")
+                .and_then(|v| v.as_str())
+                .and_then(|link| Some((link.to_owned(), relay_key_fingerprint(link)?)))
+                .unzip();
+            let is_relay = relay_url.is_some() || target.starts_with("relay://");
+            let ws_url = if let Some(link) = &relay_url {
+                link.clone()
+            } else if is_relay {
+                let rest = target.trim_start_matches("relay://");
+                let ep = rest.split('/').next().unwrap_or("relay.paseo.sh:443");
+                format!("wss://{ep}/ws?serverId={server_id}&role=client&v=2")
+            } else if !target.is_empty() {
+                format!("ws://{target}/ws")
+            } else {
+                continue;
+            };
+            let host = SavedHost {
+                id: server_id.clone(),
+                label,
+                ws_url,
+                relay_url,
+                server_id: Some(server_id),
+                key_fingerprint,
+                password: None,
+                is_relay,
+                status,
+            };
+            if is_listed {
+                self.upgrade_relay(&host);
+            } else {
+                self.add_host(host);
             }
         }
     }
@@ -2952,6 +3127,214 @@ mod tests {
         assert!(!config.add_host(host("again", "ws://[::1]:6767/ws")));
         assert!(!config.add_host(host("mac", "wss://other.example/ws")));
         assert_eq!(config.hosts.len(), 5);
+    }
+
+    const BARE_RELAY: &str = "wss://relay.paseo.sh:443/ws?serverId=srv_b&role=client&v=2";
+
+    fn relay_links(key: u8) -> [String; 2] {
+        let key = STANDARD.encode([key; 32]);
+        let offer = json!({
+            "v": 2, "serverId": "srv_b", "daemonPublicKeyB64": key,
+            "relay": { "endpoint": "relay.paseo.sh:443", "useTls": true },
+        });
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(offer.to_string());
+        let key = utf8_percent_encode(&key, NON_ALPHANUMERIC);
+        [
+            format!("relay://relay.paseo.sh:443/srv_b?key={key}&ssl=true&security=protected"),
+            format!("https://app.paseo.sh/#offer={encoded}"),
+        ]
+    }
+
+    fn daemon_host(connection: Option<&str>) -> serde_json::Value {
+        json!({
+            "serverId": "srv_b", "label": "Studio", "status": "online",
+            "targetDescription": "relay://relay.paseo.sh:443/srv_b", "connection": connection,
+        })
+    }
+
+    fn bare_relay_config() -> AppConfig {
+        let bare = SavedHost {
+            server_id: Some("srv_b".into()),
+            is_relay: true,
+            status: "saved".into(),
+            ..host("srv_b", BARE_RELAY)
+        };
+        AppConfig {
+            daemon_url: BARE_RELAY.into(),
+            hosts: vec![host("local", DEFAULT_DAEMON_URL), bare],
+            ..AppConfig::default()
+        }
+    }
+
+    #[track_caller]
+    fn assert_keyed(host: &SavedHost, link: &str) {
+        assert_eq!((host.ws_url.as_str(), host.relay_url.as_deref()), (link, Some(link)));
+        assert_eq!(host.server_id.as_deref(), Some("srv_b"));
+        assert_eq!(host.key_fingerprint, relay_key_fingerprint(link));
+        assert!(host.is_relay && host.key_fingerprint.is_some());
+    }
+
+    #[test]
+    fn relay_key_fingerprints_hash_the_base64_key() {
+        // First 8 bytes of `printf %s "$(head -c 32 /dev/zero | base64)" | sha256sum`.
+        for link in relay_links(0) {
+            assert_eq!(relay_key_fingerprint(&link).as_deref(), Some("51643eac9777b63a"));
+        }
+        assert_eq!(relay_key_fingerprint(BARE_RELAY), None);
+    }
+
+    #[test]
+    fn imported_relay_hosts_keep_their_key() {
+        for link in relay_links(17) {
+            let mut config = AppConfig::default();
+            config.merge_host_entries(vec![], vec![daemon_host(Some(&link))]);
+            assert_eq!(ids(&config), ["local", "srv_b"]);
+            assert_keyed(&config.hosts[1], &link);
+            assert_eq!(config.hosts[1].status, "online");
+        }
+    }
+
+    #[test]
+    fn registry_relay_connections_become_keyed_links() {
+        // Encodes to `+` and `/`, which a query has to escape.
+        let key = STANDARD.encode([0xfb; 32]);
+        let route = format!("rt-{}", "a".repeat(52));
+        for (tls, route, url) in [
+            (None, None, BARE_RELAY.replace(":443", "")),
+            (Some(false), None, BARE_RELAY.replace("wss:", "ws:")),
+            (Some(true), Some(&route), BARE_RELAY.replace(":443", "").replace("srv_b", &route)),
+        ] {
+            let mut connection = json!({
+                "id": "relay", "type": "relay", "relayEndpoint": "relay.paseo.sh:443", "daemonPublicKeyB64": key,
+            });
+            if let Some(tls) = tls {
+                connection["useTls"] = tls.into();
+            }
+            if let Some(route) = route {
+                connection["routeId"] = route.as_str().into();
+            }
+            let mut config = AppConfig::default();
+            config.merge_host_entries(
+                vec![json!({ "serverId": "srv_b", "label": "Studio", "connections": [connection] })],
+                vec![],
+            );
+            let link = config.hosts[1].ws_url.clone();
+            assert!(link.starts_with("relay://relay.paseo.sh:443/"));
+            assert_keyed(&config.hosts[1], &link);
+            let parsed = Connection::parse(&link).unwrap();
+            assert_eq!(parsed.relay.unwrap().key, [0xfb; 32]);
+            assert_eq!(parsed.url.as_str(), url);
+        }
+    }
+
+    #[test]
+    fn bare_relay_hosts_get_their_key_from_discovery() {
+        for link in relay_links(17) {
+            let mut config = bare_relay_config();
+            config.merge_host_entries(vec![], vec![daemon_host(Some(&link))]);
+            assert_eq!(ids(&config), ["local", "srv_b"]);
+            assert_keyed(&config.hosts[1], &link);
+            assert_eq!(config.daemon_url, link);
+            assert_eq!(config.hosts[0].ws_url, DEFAULT_DAEMON_URL);
+
+            // As at startup, where the discovery starts from the saved daemon address.
+            let mut found = AppConfig { daemon_url: BARE_RELAY.into(), ..AppConfig::default() };
+            found.merge_host_entries(vec![], vec![daemon_host(Some(&link))]);
+            let mut config = bare_relay_config();
+            assert!(config.merge_hosts(found.hosts.clone()));
+            assert_eq!(ids(&config), ["local", "srv_b"]);
+            assert_keyed(&config.hosts[1], &link);
+            assert_eq!(config.daemon_url, link);
+            assert_eq!(config.hosts[0].ws_url, DEFAULT_DAEMON_URL);
+            assert!(!config.merge_hosts(found.hosts.clone()));
+
+            let mut unlisted = AppConfig { daemon_url: BARE_RELAY.into(), ..AppConfig::default() };
+            assert!(unlisted.merge_hosts(found.hosts));
+            assert_eq!(unlisted.daemon_url, link);
+        }
+    }
+
+    #[test]
+    fn paired_relay_hosts_keep_their_link() {
+        let [link, offer] = relay_links(17);
+        let mut config = bare_relay_config();
+        config.merge_host_entries(vec![], vec![daemon_host(Some(&link))]);
+        let paired = config.hosts[1].clone();
+
+        config.merge_host_entries(vec![], vec![daemon_host(None)]);
+        config.merge_host_entries(vec![], vec![daemon_host(Some(&offer))]);
+        assert!(!config.merge_hosts(bare_relay_config().hosts));
+        assert_eq!(config.hosts[1], paired);
+        assert_eq!(config.daemon_url, link);
+
+        // A direct address is not replaced either.
+        let direct = SavedHost { server_id: Some("srv_b".into()), ..host("srv_b", "ws://192.0.2.1:6767/ws") };
+        config.hosts[1] = direct.clone();
+        assert!(!config.merge_hosts(vec![paired]));
+        assert_eq!(config.hosts[1], direct);
+    }
+
+    #[test]
+    fn a_bare_relay_address_gets_its_key_before_connecting() {
+        let [link, _] = relay_links(17);
+        let no_discovery = |_: &mut AppConfig| panic!("the saved hosts have the key");
+
+        // From another entry of the host, which repairs the broken one.
+        let mut config = bare_relay_config();
+        config.hosts.push(SavedHost { is_relay: true, ..host("remote-1", &link) });
+        assert_eq!(config.with_relay_key_from(BARE_RELAY.into(), no_discovery), link);
+        assert_keyed(&config.hosts[1], &link);
+        assert_eq!(config.daemon_url, link);
+
+        // From the relay link beside a direct address, which stays.
+        let direct = "ws://192.0.2.1:6767/ws";
+        let mut config = AppConfig::default();
+        config.hosts.push(SavedHost { relay_url: Some(link.clone()), ..host("srv_b", direct) });
+        assert_eq!(config.with_relay_key_from(BARE_RELAY.into(), no_discovery), link);
+        assert_eq!(config.hosts[1].ws_url, direct);
+
+        // From `hosts.json`.
+        let mut config = bare_relay_config();
+        let found = config.with_relay_key_from(BARE_RELAY.into(), |config| {
+            config.merge_host_entries(vec![], vec![daemon_host(Some(&link))]);
+        });
+        assert_eq!(found, link);
+        assert_keyed(&config.hosts[1], &link);
+
+        // Without a key anywhere, and for other addresses, the address stays.
+        let mut config = bare_relay_config();
+        assert_eq!(config.with_relay_key_from(BARE_RELAY.into(), |_| {}), BARE_RELAY);
+        for url in [direct, link.as_str()] {
+            assert_eq!(config.with_relay_key_from(url.into(), no_discovery), url);
+        }
+    }
+
+    #[test]
+    fn a_relay_key_other_than_the_pinned_one_is_refused() {
+        let [pinned, _] = relay_links(17);
+        let [other, _] = relay_links(18);
+        let mut config = bare_relay_config();
+        config.hosts[1].key_fingerprint = relay_key_fingerprint(&pinned);
+        let before = config.hosts.clone();
+        config.merge_host_entries(vec![], vec![daemon_host(Some(&other))]);
+        assert_eq!(config.hosts[1].ws_url, before[1].ws_url);
+        assert_eq!(config.daemon_url, BARE_RELAY);
+    }
+
+    #[test]
+    fn a_bare_relay_entry_joins_the_paired_one() {
+        let [link, offer] = relay_links(17);
+        let paired = SavedHost { is_relay: true, ..host("remote-1", &link) };
+        assert!(paired.is_at(BARE_RELAY) && paired.is_at(&offer));
+        assert!(!paired.is_at(&relay_links(18)[0]));
+        assert!(!paired.is_at(&BARE_RELAY.replace("srv_b", "srv_c")));
+        for paired_first in [false, true] {
+            let mut config = bare_relay_config();
+            config.hosts.insert(if paired_first { 1 } else { 2 }, paired.clone());
+            config.join_hosts();
+            assert_eq!(config.hosts.len(), 2);
+            assert_eq!((config.hosts[1].ws_url.as_str(), config.daemon_url.as_str()), (link.as_str(), link.as_str()));
+        }
     }
 
     #[test]

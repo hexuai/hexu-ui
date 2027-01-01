@@ -281,17 +281,10 @@ async fn run_add_relay_to_remote(
         }
     };
 
-    let parsed = crate::connection::Connection::parse(&offer_url)
+    crate::connection::Connection::parse(&offer_url)
         .map_err(|err| format!("Remote daemon returned an invalid relay offer: {err}"))?;
-    let relay = parsed
-        .relay
+    let key_fingerprint = crate::config::relay_key_fingerprint(&offer_url)
         .ok_or_else(|| "Remote daemon offer did not include relay encryption keys".to_owned())?;
-    let pub_b64 = base64::engine::general_purpose::STANDARD.encode(relay.key);
-    let digest = ring::digest::digest(&ring::digest::SHA256, pub_b64.as_bytes());
-    let key_fingerprint: String = digest.as_ref()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
 
     let _ = socket.close().await;
     Ok((

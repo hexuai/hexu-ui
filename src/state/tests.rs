@@ -324,6 +324,25 @@ fn animations_have_one_time_per_frame_that_runs_with_the_frames() {
 }
 
 #[test]
+fn a_bare_relay_address_connects_with_the_key_of_the_saved_host() {
+    let (mut state, _commands, _events) = atomicity_harness();
+    let link = format!("relay://relay.example:443/srv_b?ssl=true&key={}%3D", "A".repeat(43));
+    let bare = "wss://relay.example:443/ws?serverId=srv_b&role=client&v=2";
+    state.config.hosts.push(crate::config::SavedHost {
+        id: "srv_b".into(),
+        ws_url: link.clone(),
+        is_relay: true,
+        ..Default::default()
+    });
+    state.connect_to(bare.into(), None);
+    assert_eq!(state.daemon_url, link);
+
+    let unknown = bare.replace("srv_b", "srv_c");
+    state.connect_to(unknown.clone(), None);
+    assert_eq!(state.daemon_url, unknown);
+}
+
+#[test]
 fn reconnect_keeps_unanswered_messages_only_for_the_same_host() {
     let (mut state, _commands, _events) = atomicity_harness();
     let original = state.daemon_url.clone();
