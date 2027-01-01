@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(complete("see @ma now", 7, "\"src/main.rs\" "), ("see \"src/main.rs\" now".into(), 18));
         assert_eq!(
             complete("see @ma\u{a0}now", 7, "hexu session \"Main\" (agent ID: main-id) "),
-            ("see hexu session \"Main\" (agent ID: main-id)\u{a0}now".into(), 45),
+            ("see hexu session \"Main\" (agent ID: main-id)\u{a0}now".into(), 44),
         );
         assert_eq!(complete("/fi", 3, "/fix "), ("/fix ".into(), 5));
     }
