@@ -691,7 +691,7 @@ pub(crate) fn encode_plugin_storage(
     }))
 }
 
-pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
+pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     match cmd {
         UiCommand::SteerQueue(request) => Some(request.encode()),
         UiCommand::SubscribeTimelines { agent_ids } => {

@@ -394,6 +394,11 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 handle_offline_command(cmd, &mut requests, &event_tx, &egui_ctx);
                                 continue;
                             }
+                            if matches!(cmd, UiCommand::PluginRemove { .. }) && !requests.plugin_storage {
+                                let message = crate::protocol::plugin_storage::REMOVE_REQUIRES_STORAGE;
+                                emit(&event_tx, &egui_ctx, DaemonEvent::ErrorBanner(message.into()));
+                                continue;
+                            }
                             let images = match &mut cmd {
                                 UiCommand::SendMessage { images, .. } => Some(images),
                                 UiCommand::SwitchProvider(params) => Some(&mut params.images),

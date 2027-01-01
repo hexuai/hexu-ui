@@ -3,7 +3,7 @@ mod local;
 
 use super::{AppState, ConnectionState};
 use crate::client::UiCommand;
-use crate::protocol::plugin_storage::{Entry, Operation, Output, Reply, Roots, Scope};
+use crate::protocol::plugin_storage::{Entry, Operation, Output, REMOVE_REQUIRES_STORAGE, Reply, Roots, Scope};
 use crate::toast::Toast;
 use std::sync::mpsc;
 
@@ -143,6 +143,15 @@ impl Panel {
 }
 
 impl AppState {
+    pub(crate) fn remove_plugin_preserving_storage(&self, plugin_id: String) -> Result<(), &'static str> {
+        // The storage RPC shipped after removal stopped deleting saved settings.
+        if !self.features().plugin_storage {
+            return Err(REMOVE_REQUIRES_STORAGE);
+        }
+        self.send_cmd(UiCommand::PluginRemove { plugin_id });
+        Ok(())
+    }
+
     pub(crate) fn poll_plugin_storage(&mut self, ctx: &egui::Context) {
         let panel = &self.plugin_storage;
         let Some((request_id, _, started)) = &panel.pending else {

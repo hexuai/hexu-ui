@@ -1305,14 +1305,18 @@ fn show_details(
         if open.removing.as_deref() == Some(entry.id)
             && entry.plugin.is_some_and(|plugin| plugin.required != Some(true))
         {
-            ui.label(muted(p, format!("Remove {} from the daemon?", entry.title)));
-            // The storage RPC shipped after the backend started retaining settings on removal.
             if retains_settings {
+                ui.label(muted(p, format!("Remove {} from the daemon?", entry.title)));
                 ui.label(muted(p, "Saved settings stay in place. Reinstall this plugin to use them again."));
-            }
-            if let Some(remove) = ui.horizontal(|ui| confirm_removal(ui, p, "Remove")).inner {
-                open.removing = None;
-                action.plugin_action = remove.then(|| PluginAction::Remove(entry.id.to_owned()));
+                if let Some(remove) = ui.horizontal(|ui| confirm_removal(ui, p, "Remove")).inner {
+                    open.removing = None;
+                    action.plugin_action = remove.then(|| PluginAction::Remove(entry.id.to_owned()));
+                }
+            } else {
+                ui.label(muted(p, crate::protocol::plugin_storage::REMOVE_REQUIRES_STORAGE));
+                if TextButton::new(ButtonKind::Secondary, "Keep").show(ui, p).clicked() {
+                    open.removing = None;
+                }
             }
         } else {
             show_buttons(ui, config, p, entry, shown, page, failed, open, action);
@@ -2299,6 +2303,8 @@ mod tests {
         section.click("Alias details");
         section.click("Remove");
         assert!(section.actions.is_empty(), "{:?}", section.actions);
+        assert!(section.has(crate::protocol::plugin_storage::REMOVE_REQUIRES_STORAGE));
+        assert!(!section.has("Remove"));
         assert!(!section.has(note));
         section.click("Keep");
         assert!(section.actions.is_empty(), "{:?}", section.actions);

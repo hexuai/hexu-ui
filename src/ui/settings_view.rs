@@ -290,7 +290,9 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 state.send_cmd(UiCommand::PluginReload { plugin_id });
             }
             settings::PluginAction::Remove(plugin_id) => {
-                state.send_cmd(UiCommand::PluginRemove { plugin_id });
+                if let Err(message) = state.remove_plugin_preserving_storage(plugin_id) {
+                    state.show_toast(Toast::warning(message));
+                }
             }
             settings::PluginAction::FetchLogs(plugin_id) => {
                 state.send_cmd(UiCommand::PluginLogsGet { plugin_id });
