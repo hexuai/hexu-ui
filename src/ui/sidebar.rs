@@ -265,24 +265,24 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             Pos2::new(ui.max_rect().left(), (bottom - search_height).max(ui.cursor().top())),
             Pos2::new(ui.max_rect().right(), bottom),
         );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(search), |ui| {
-            pane::area(ui, Part { place: search, ..part("search") }, |ui| {
-                ui.add_space(search_gap);
-                inset(ui, |ui| {
-                    // Above the field, so that the field stays in place while it is typed in.
-                    if search_extra > 0.0 {
-                        show_tab_filter(ui, state, &p);
-                        ui.add_space(4.0);
-                    }
-                    let width = ui.available_width();
-                    let hint = "Filter workspaces";
-                    let filter = &mut state.sidebar_filter;
-                    let field = search_field(ui, &p, "sidebar_filter", filter, hint, width);
-                    ui.data_mut(|d| d.insert_temp(filter_field_key(), field.id));
-                    if field.changed() {
-                        tree.mark_dirty();
-                    }
-                });
+        // A child of its own, which leaves the cursor above the list.
+        let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(search));
+        pane::area(&mut field_ui, Part { place: search, ..part("search") }, |ui| {
+            ui.add_space(search_gap);
+            inset(ui, |ui| {
+                // Above the field, so that the field stays in place while it is typed in.
+                if search_extra > 0.0 {
+                    show_tab_filter(ui, state, &p);
+                    ui.add_space(4.0);
+                }
+                let width = ui.available_width();
+                let hint = "Filter workspaces";
+                let filter = &mut state.sidebar_filter;
+                let field = search_field(ui, &p, "sidebar_filter", filter, hint, width);
+                ui.data_mut(|d| d.insert_temp(filter_field_key(), field.id));
+                if field.changed() {
+                    tree.mark_dirty();
+                }
             });
         });
         // The tab filter gets its room in the next frame.
@@ -6624,6 +6624,7 @@ mod tests {
                 find(row);
             }
             let row = find(pick);
+            eprintln!("{button:?} at {at:?}: {pick:?} at {row:?}");
             for event in pointer_click(row, egui::PointerButton::Primary) {
                 footer_frame(&ctx, state, &mut time, vec![event]);
             }
@@ -6637,7 +6638,7 @@ mod tests {
             &["Keyboard shortcuts", "Feature tour", "Report a bug", "Copy version info"],
             "Keyboard shortcuts",
         );
-        assert_eq!(state.active_view, ActiveView::Settings);
+        assert_eq!(state.active_view, ActiveView::Settings, "help menu");
 
         choose(
             &mut state,

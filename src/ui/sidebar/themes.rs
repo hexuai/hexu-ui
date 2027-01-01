@@ -7,10 +7,14 @@ use crate::ui::theme_rows::{Pointed, theme_menu};
 use egui::{Pos2, Response, Ui};
 use std::time::Duration;
 
+/// The default popup ID belongs to the context menu of the button.
+fn popup_id(button: &Response) -> egui::Id {
+    button.id.with("themes")
+}
+
 pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Palette) {
     let ctx = &button.ctx;
-    // The default ID belongs to the context menu of the button.
-    let id = button.id.with("themes");
+    let id = popup_id(button);
     let mut pointed = Pointed::default();
     egui::Popup::menu(button)
         .id(id)
@@ -108,7 +112,7 @@ mod tests {
                     ui.interact(behind, ui.scope_id().with(y), Sense::click());
                 }
                 let button = ui.interact(rect, ui.scope_id().with("theme"), Sense::click());
-                let id = egui::Popup::default_response_id(&button);
+                let id = popup_id(&button);
                 match open {
                     Some(true) => egui::Popup::open_id(ui.ctx(), id),
                     Some(false) => egui::Popup::close_id(ui.ctx(), id),
