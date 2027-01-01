@@ -23,9 +23,17 @@ impl Scope {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
     List,
-    Preview { scope: Scope, path: String },
-    Delete { scope: Scope, path: String },
-    Clear { scope: Scope },
+    Preview {
+        scope: Scope,
+        path: String,
+    },
+    Delete {
+        scope: Scope,
+        path: String,
+    },
+    Clear {
+        scope: Scope,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -106,17 +114,29 @@ mod tests {
 
     #[test]
     fn plugin_storage_wire_round_trip() {
-        let operation = Operation::Preview { scope: Scope::Data, path: "cache/info.json".into() };
+        let operation = Operation::Preview {
+            scope: Scope::Data,
+            path: "cache/info.json".into(),
+        };
         let encoded = serde_json::to_value(&operation).unwrap();
-        assert_eq!(encoded, json!({"kind": "preview", "scope": "data", "path": "cache/info.json"}));
+        assert_eq!(
+            encoded,
+            json!({"kind": "preview", "scope": "data", "path": "cache/info.json"})
+        );
         assert_eq!(serde_json::from_value::<Operation>(encoded).unwrap(), operation);
         let reply: Reply = serde_json::from_value(json!({
             "requestId": "request", "pluginId": "demo", "result": {
                 "kind": "list", "totalBytes": 12,
                 "entries": [{"scope": "future", "path": "file"}],
             }
-        })).unwrap();
-        let Some(Output::List { total_bytes: 12, entries, .. }) = reply.result else {
+        }))
+        .unwrap();
+        let Some(Output::List {
+            total_bytes: 12,
+            entries,
+            ..
+        }) = reply.result
+        else {
             panic!("expected listing");
         };
         assert_eq!(entries[0].scope, Scope::Unknown);

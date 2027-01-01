@@ -51,19 +51,38 @@ impl Panel {
     /// A stale reply can arrive after a host change, timeout, or refresh.
     fn receive(&mut self, reply: Reply) -> bool {
         if reply.plugin_id != self.plugin_id
-            || self.pending.as_ref().is_none_or(|(id, ..)| *id != reply.request_id)
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|(id, ..)| *id != reply.request_id)
         {
             return false;
         }
-        let Some((request_id, action, _)) = self.pending.take() else { return false };
+        let Some((request_id, action, _)) = self.pending.take() else {
+            return false;
+        };
         self.worker = None;
         if let Some(error) = reply.error {
             self.error = Some(error);
             return false;
         }
         match (action, reply.result) {
-            (Action::Manage(Operation::List), Some(Output::List { roots, entries, total_bytes, truncated })) => {
-                let mut listing = Listing { roots, total_bytes, truncated, revision: request_id, ..Default::default() };
+            (
+                Action::Manage(Operation::List),
+                Some(Output::List {
+                    roots,
+                    entries,
+                    total_bytes,
+                    truncated,
+                }),
+            ) => {
+                let mut listing = Listing {
+                    roots,
+                    total_bytes,
+                    truncated,
+                    revision: request_id,
+                    ..Default::default()
+                };
                 for entry in entries.into_iter().take(500) {
                     let group = match entry.scope {
                         Scope::Settings => &mut listing.settings,
@@ -75,13 +94,42 @@ impl Panel {
                 }
                 self.listing = Some(listing);
             }
-            (Action::Manage(Operation::Preview { path, .. }), Some(Output::Preview { text, binary, truncated })) => {
+            (
+                Action::Manage(Operation::Preview { path, .. }),
+                Some(Output::Preview {
+                    text,
+                    binary,
+                    truncated,
+                }),
+            ) => {
                 let lines = text.as_ref().map_or_else(Vec::new, |text| {
-                    std::iter::once(0).chain(text.match_indices('\n').map(|(index, _)| index + 1)).collect()
+                    let mut rows = vec![0];
+                    let mut start = 0;
+                    for (offset, character) in text.char_indices() {
+                        // Bound the cost of shaping a long line from a minified file.
+                        if offset - start >= 1024 {
+                            start = offset;
+                            rows.push(start);
+                        }
+                        if character == '\n' {
+                            start = offset + 1;
+                            rows.push(start);
+                        }
+                    }
+                    rows
                 });
-                self.preview = Some(Preview { path, lines, text, binary, truncated });
+                self.preview = Some(Preview {
+                    path,
+                    lines,
+                    text,
+                    binary,
+                    truncated,
+                });
             }
-            (Action::Manage(Operation::Delete { .. } | Operation::Clear { .. }), Some(Output::Changed { backup_path })) => {
+            (
+                Action::Manage(Operation::Delete { .. } | Operation::Clear { .. }),
+                Some(Output::Changed { backup_path }),
+            ) => {
                 self.backup_path = Some(backup_path);
                 self.listing = None;
                 self.preview = None;
@@ -97,7 +145,9 @@ impl Panel {
 impl AppState {
     pub(crate) fn poll_plugin_storage(&mut self, ctx: &egui::Context) {
         let panel = &self.plugin_storage;
-        let Some((request_id, _, started)) = &panel.pending else { return };
+        let Some((request_id, _, started)) = &panel.pending else {
+            return;
+        };
         let reply = panel.worker.as_ref().map(mpsc::Receiver::try_recv);
         let result = match reply {
             Some(Ok(reply)) => reply,
@@ -135,29 +185,45 @@ impl AppState {
         if self.plugin_storage.busy() {
             return;
         }
-        let ConnectionState::Connected(info) = &self.connection else { return };
+        let ConnectionState::Connected(info) = &self.connection else {
+            return;
+        };
         let local = self.is_local_host() && !cfg!(target_arch = "wasm32");
         let server_id = info.server_id.clone();
         let rpc = info.features.plugin_storage;
         if self.plugin_storage.plugin_id != plugin_id {
-            self.plugin_storage = Panel { plugin_id: plugin_id.clone(), ..Default::default() };
+            self.plugin_storage = Panel {
+                plugin_id: plugin_id.clone(),
+                ..Default::default()
+            };
         }
         let request_id = crate::browser::new_uuid_v4();
         self.plugin_storage.error = None;
-        if matches!(action, Action::Manage(Operation::Preview { .. } | Operation::List)) {
+        if matches!(
+            action,
+            Action::Manage(Operation::Preview { .. } | Operation::List)
+        ) {
             self.plugin_storage.preview = None;
         }
         self.plugin_storage.pending = Some((request_id.clone(), action.clone(), crate::time::Instant::now()));
         ctx.request_repaint();
-        if let Action::Manage(operation) = &action && rpc {
+        if let Action::Manage(operation) = &action
+            && rpc
+        {
             if !self.try_send_cmd(UiCommand::PluginStorage {
                 request_id: request_id.clone(),
                 plugin_id: plugin_id.clone(),
                 operation: operation.clone(),
             }) {
-                self.receive_plugin_storage(ctx, Reply {
-                    request_id, plugin_id, result: None, error: Some("The daemon is disconnected".into()),
-                });
+                self.receive_plugin_storage(
+                    ctx,
+                    Reply {
+                        request_id,
+                        plugin_id,
+                        result: None,
+                        error: Some("The daemon is disconnected".into()),
+                    },
+                );
             }
             return;
         }
@@ -166,27 +232,42 @@ impl AppState {
             let (sender, receiver) = mpsc::channel();
             let ctx = ctx.clone();
             self.plugin_storage.worker = Some(receiver);
-            let _ = std::thread::Builder::new().name("plugin-storage".into()).spawn(move || {
-                // COMPAT(pluginStorage): older local daemons use their verified on-disk home.
-                let output = match action {
-                    Action::Manage(operation) => local::home_for(&server_id)
-                        .and_then(|home| local::manage(&home, &plugin_id, operation).map_err(|error| error.to_string()))
-                        .map(Some),
-                    Action::OpenFolder(path) => open_folder(&path).map(|()| None),
-                };
-                let (result, error) = match output {
-                    Ok(result) => (result, None),
-                    Err(error) => (None, Some(error)),
-                };
-                let _ = sender.send(Reply { request_id, plugin_id, result, error });
-                ctx.request_repaint();
-            });
+            let _ = std::thread::Builder::new()
+                .name("plugin-storage".into())
+                .spawn(move || {
+                    // COMPAT(pluginStorage): older local daemons use their verified on-disk home.
+                    let output = match action {
+                        Action::Manage(operation) => local::home_for(&server_id)
+                            .and_then(|home| {
+                                local::manage(&home, &plugin_id, operation).map_err(|error| error.to_string())
+                            })
+                            .map(Some),
+                        Action::OpenFolder(path) => open_folder(&path).map(|()| None),
+                    };
+                    let (result, error) = match output {
+                        Ok(result) => (result, None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    let _ = sender.send(Reply {
+                        request_id,
+                        plugin_id,
+                        result,
+                        error,
+                    });
+                    ctx.request_repaint();
+                });
             return;
         }
         let _ = (local, server_id);
-        self.receive_plugin_storage(ctx, Reply {
-            request_id, plugin_id, result: None, error: Some("Update this daemon to manage plugin storage".into()),
-        });
+        self.receive_plugin_storage(
+            ctx,
+            Reply {
+                request_id,
+                plugin_id,
+                result: None,
+                error: Some("Update this daemon to manage plugin storage".into()),
+            },
+        );
     }
 }
 
@@ -197,9 +278,17 @@ fn open_folder(folder: &str) -> Result<(), String> {
         return Err("The plugin folder does not exist".into());
     }
     #[cfg(target_os = "macos")]
-    return std::process::Command::new("open").arg(directory).spawn().map(|_| ()).map_err(|err| err.to_string());
+    return std::process::Command::new("open")
+        .arg(directory)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string());
     #[cfg(windows)]
-    return std::process::Command::new("explorer.exe").arg(directory).spawn().map(|_| ()).map_err(|err| err.to_string());
+    return std::process::Command::new("explorer.exe")
+        .arg(directory)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string());
     #[cfg(not(any(target_os = "macos", windows)))]
     crate::browser::open_external_file(directory)
 }
@@ -210,18 +299,42 @@ mod tests {
 
     #[test]
     fn stale_replies_are_ignored_and_changes_invalidate_listings() {
-        let mut panel = Panel { plugin_id: "demo".into(), ..Default::default() };
-        let reply = |id: &str, result| Reply {
-            request_id: id.into(), plugin_id: "demo".into(), result: Some(result), error: None,
+        let mut panel = Panel {
+            plugin_id: "demo".into(),
+            ..Default::default()
         };
-        panel.pending = Some(("list".into(), Action::Manage(Operation::List), crate::time::Instant::now()));
-        let output = Output::List { roots: Roots::default(), entries: vec![], total_bytes: 0, truncated: false };
+        let reply = |id: &str, result| Reply {
+            request_id: id.into(),
+            plugin_id: "demo".into(),
+            result: Some(result),
+            error: None,
+        };
+        panel.pending = Some((
+            "list".into(),
+            Action::Manage(Operation::List),
+            crate::time::Instant::now(),
+        ));
+        let output = Output::List {
+            roots: Roots::default(),
+            entries: vec![],
+            total_bytes: 0,
+            truncated: false,
+        };
         assert!(!panel.receive(reply("old", output.clone())));
         assert!(panel.busy());
         assert!(!panel.receive(reply("list", output)));
         assert_eq!(panel.listing.as_ref().unwrap().revision, "list");
-        panel.pending = Some(("clear".into(), Action::Manage(Operation::Clear { scope: Scope::Data }), crate::time::Instant::now()));
-        assert!(panel.receive(reply("clear", Output::Changed { backup_path: "backup".into() })));
+        panel.pending = Some((
+            "clear".into(),
+            Action::Manage(Operation::Clear { scope: Scope::Data }),
+            crate::time::Instant::now(),
+        ));
+        assert!(panel.receive(reply(
+            "clear",
+            Output::Changed {
+                backup_path: "backup".into()
+            }
+        )));
         assert!(!panel.busy());
         assert!(panel.listing.is_none());
         assert_eq!(panel.backup_path.as_deref(), Some("backup"));

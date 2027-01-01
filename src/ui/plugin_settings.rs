@@ -1077,6 +1077,7 @@ fn show_drawer(
         }
     }
     if discover {
+        show_storage(ui, p, entry.id, view, open, action);
         return;
     }
     if let Some(output) = view.aot.output_for(entry.id)
@@ -1124,14 +1125,7 @@ fn show_drawer(
         ui.label(muted(p, "Compiled UI loaded"));
     }
     show_details(ui, config, p, entry, &shown, error.is_some(), open, action);
-    if let Some(storage) = view.storage {
-        ui.add_space(12.0);
-        ui.push_id(("storage", entry.id), |ui| {
-            if let Some(picked) = storage::show(ui, p, entry.id, storage, &mut open.storage) {
-                action.plugin_storage = Some((entry.id.to_owned(), picked));
-            }
-        });
-    }
+    show_storage(ui, p, entry.id, view, open, action);
     if open.logs.as_deref() == Some(entry.id) {
         ui.add_space(16.0);
         show_log(
@@ -1222,6 +1216,24 @@ fn log_button(
         if !shown {
             action.plugin_action = Some(PluginAction::FetchLogs(id.to_owned()));
         }
+    }
+}
+
+fn show_storage(
+    ui: &mut Ui,
+    p: &Palette,
+    id: &str,
+    view: PluginsView<'_>,
+    open: &mut Open,
+    action: &mut SettingsAction,
+) {
+    if let Some(storage) = view.storage {
+        ui.add_space(12.0);
+        ui.push_id(("storage", id), |ui| {
+            if let Some(picked) = storage::show(ui, p, id, storage, &mut open.storage) {
+                action.plugin_storage = Some((id.to_owned(), picked));
+            }
+        });
     }
 }
 

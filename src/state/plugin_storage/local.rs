@@ -21,10 +21,15 @@ fn scope_dir(scope: Scope) -> io::Result<&'static str> {
 
 fn parts(relative: &str) -> io::Result<Vec<&str>> {
     let segments: Vec<_> = relative.split('/').collect();
-    if relative.len() > 4096 || segments.len() > MAX_DEPTH || segments.iter().any(|segment| {
-        segment.is_empty() || matches!(*segment, "." | "..") || segment.contains(['\\', ':', '\0'])
-            || (cfg!(windows) && segment.ends_with(['.', ' ']))
-    }) {
+    if relative.len() > 4096
+        || segments.len() > MAX_DEPTH
+        || segments.iter().any(|segment| {
+            segment.is_empty()
+                || matches!(*segment, "." | "..")
+                || segment.contains(['\\', ':', '\0'])
+                || (cfg!(windows) && segment.ends_with(['.', ' ']))
+        })
+    {
         return Err(invalid("Invalid plugin storage path"));
     }
     Ok(segments)
@@ -61,7 +66,9 @@ fn in_directory<T>(directory: &Path, work: impl FnOnce(&Path) -> io::Result<T>) 
 }
 
 fn beneath<T>(base: &Path, segments: &[&str], work: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
-    let (name, rest) = segments.split_first().ok_or_else(|| invalid("Missing plugin storage path"))?;
+    let (name, rest) = segments
+        .split_first()
+        .ok_or_else(|| invalid("Missing plugin storage path"))?;
     let target = base.join(name);
     if rest.is_empty() {
         work(&target)
@@ -108,7 +115,9 @@ impl Scan {
                     scope,
                     path: relative.clone(),
                     size,
-                    modified_at: stat.modified().ok()
+                    modified_at: stat
+                        .modified()
+                        .ok()
                         .and_then(|time| jiff::Timestamp::try_from(time).ok())
                         .map(|time| time.to_string())
                         .unwrap_or_default(),
@@ -165,7 +174,11 @@ fn preview(path: &Path) -> io::Result<Output> {
             Err(_) => None,
         }
     };
-    Ok(Output::Preview { binary: text.is_none(), text, truncated })
+    Ok(Output::Preview {
+        binary: text.is_none(),
+        text,
+        truncated,
+    })
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -197,8 +210,11 @@ fn backup(
         Err(error) => return Err(error),
     }
     in_directory(&backup_root, |base| {
-        let name = format!("plugin-storage-{plugin}-{}-{}",
-            jiff::Timestamp::now().as_millisecond(), crate::browser::new_uuid_v4());
+        let name = format!(
+            "plugin-storage-{plugin}-{}-{}",
+            jiff::Timestamp::now().as_millisecond(),
+            crate::browser::new_uuid_v4()
+        );
         let backup = base.join(&name);
         private_dir(&backup)?;
         in_directory(&backup, |backup| {
@@ -211,14 +227,21 @@ fn backup(
             fs::rename(target, destination)
         })?;
         Ok(Output::Changed {
-            backup_path: home.join("cleanup-backups").join(name).to_string_lossy().into_owned(),
+            backup_path: home
+                .join("cleanup-backups")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
         })
     })
 }
 
 pub(super) fn manage(home: &Path, plugin: &str, operation: Operation) -> io::Result<Output> {
-    if plugin.len() > 128 || !plugin.starts_with(|c: char| c.is_ascii_lowercase())
-        || !plugin.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    if plugin.len() > 128
+        || !plugin.starts_with(|c: char| c.is_ascii_lowercase())
+        || !plugin
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
     {
         return Err(invalid("Invalid plugin ID"));
     }
@@ -227,16 +250,28 @@ pub(super) fn manage(home: &Path, plugin: &str, operation: Operation) -> io::Res
         Operation::List => {
             let mut scan = Scan::default();
             for scope in [Scope::Settings, Scope::Data] {
-                let result = beneath(base, &[scope_dir(scope)?, plugin], |path| scan.directory(path, "", 1, scope));
-                if let Err(error) = result && error.kind() != io::ErrorKind::NotFound {
+                let result = beneath(base, &[scope_dir(scope)?, plugin], |path| {
+                    scan.directory(path, "", 1, scope)
+                });
+                if let Err(error) = result
+                    && error.kind() != io::ErrorKind::NotFound
+                {
                     return Err(error);
                 }
             }
             scan.entries.sort_by(|a, b| a.path.cmp(&b.path));
             Ok(Output::List {
                 roots: Roots {
-                    settings: home.join("plugin-settings").join(plugin).to_string_lossy().into_owned(),
-                    data: home.join("plugin-data").join(plugin).to_string_lossy().into_owned(),
+                    settings: home
+                        .join("plugin-settings")
+                        .join(plugin)
+                        .to_string_lossy()
+                        .into_owned(),
+                    data: home
+                        .join("plugin-data")
+                        .join(plugin)
+                        .to_string_lossy()
+                        .into_owned(),
                 },
                 entries: scan.entries,
                 total_bytes: scan.total_bytes,
@@ -252,11 +287,13 @@ pub(super) fn manage(home: &Path, plugin: &str, operation: Operation) -> io::Res
             let relative = parts(&path)?;
             let mut segments = vec![scope_dir(scope)?, plugin];
             segments.extend(&relative);
-            beneath(base, &segments, |target| backup(&home, base, target, plugin, scope, &relative))
+            beneath(base, &segments, |target| {
+                backup(&home, base, target, plugin, scope, &relative)
+            })
         }
-        Operation::Clear { scope } => {
-            beneath(base, &[scope_dir(scope)?, plugin], |target| backup(&home, base, target, plugin, scope, &[]))
-        }
+        Operation::Clear { scope } => beneath(base, &[scope_dir(scope)?, plugin], |target| {
+            backup(&home, base, target, plugin, scope, &[])
+        }),
         Operation::Unknown => Err(invalid("Unknown plugin storage operation")),
     })
 }
@@ -265,12 +302,15 @@ pub(super) fn home_for(server_id: &str) -> Result<PathBuf, String> {
     let configured = crate::places::paseo_home();
     let stock = std::env::home_dir().map(|home| home.join(".paseo"));
     for home in configured.into_iter().chain(stock) {
-        if home.is_absolute() && !server_id.is_empty()
-            && File::open(home.join("server-id")).and_then(|file| {
-                let mut id = String::new();
-                file.take(1024).read_to_string(&mut id)?;
-                Ok(id.trim() == server_id)
-            }).unwrap_or(false)
+        if home.is_absolute()
+            && !server_id.is_empty()
+            && File::open(home.join("server-id"))
+                .and_then(|file| {
+                    let mut id = String::new();
+                    file.take(1024).read_to_string(&mut id)?;
+                    Ok(id.trim() == server_id)
+                })
+                .unwrap_or(false)
         {
             return Ok(home);
         }
@@ -301,29 +341,74 @@ mod tests {
         fs::write(&nested, "hello").unwrap();
         let list = manage(&home.0, "demo", Operation::List).unwrap();
         assert!(matches!(list, Output::List { total_bytes: 7, ref entries, .. } if entries.len() == 3));
-        let preview = manage(&home.0, "demo", Operation::Preview {
-            scope: Scope::Data, path: "nested/log".into(),
-        }).unwrap();
+        let preview = manage(
+            &home.0,
+            "demo",
+            Operation::Preview {
+                scope: Scope::Data,
+                path: "nested/log".into(),
+            },
+        )
+        .unwrap();
         assert!(matches!(preview, Output::Preview { text: Some(text), .. } if text == "hello"));
-        assert!(manage(&home.0, "demo", Operation::Delete {
-            scope: Scope::Data, path: "../demo/nested/log".into(),
-        }).is_err());
+        assert!(
+            manage(
+                &home.0,
+                "demo",
+                Operation::Delete {
+                    scope: Scope::Data,
+                    path: "../demo/nested/log".into(),
+                }
+            )
+            .is_err()
+        );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&settings, data.join("linked")).unwrap();
-            assert!(manage(&home.0, "demo", Operation::Preview {
-                scope: Scope::Data, path: "linked/config.json".into(),
-            }).is_err());
+            assert!(
+                manage(
+                    &home.0,
+                    "demo",
+                    Operation::Preview {
+                        scope: Scope::Data,
+                        path: "linked/config.json".into(),
+                    }
+                )
+                .is_err()
+            );
         }
-        let deleted = manage(&home.0, "demo", Operation::Delete {
-            scope: Scope::Data, path: "nested/log".into(),
-        }).unwrap();
-        let Output::Changed { backup_path } = deleted else { panic!("missing backup") };
-        assert_eq!(fs::read(Path::new(&backup_path).join("data/nested/log")).unwrap(), b"hello");
+        let deleted = manage(
+            &home.0,
+            "demo",
+            Operation::Delete {
+                scope: Scope::Data,
+                path: "nested/log".into(),
+            },
+        )
+        .unwrap();
+        let Output::Changed { backup_path } = deleted else {
+            panic!("missing backup")
+        };
+        assert_eq!(
+            fs::read(Path::new(&backup_path).join("data/nested/log")).unwrap(),
+            b"hello"
+        );
         assert!(!nested.exists());
-        let cleared = manage(&home.0, "demo", Operation::Clear { scope: Scope::Settings }).unwrap();
-        let Output::Changed { backup_path } = cleared else { panic!("missing backup") };
-        assert_eq!(fs::read(Path::new(&backup_path).join("settings/config.json")).unwrap(), b"{}");
+        let cleared = manage(
+            &home.0,
+            "demo",
+            Operation::Clear {
+                scope: Scope::Settings,
+            },
+        )
+        .unwrap();
+        let Output::Changed { backup_path } = cleared else {
+            panic!("missing backup")
+        };
+        assert_eq!(
+            fs::read(Path::new(&backup_path).join("settings/config.json")).unwrap(),
+            b"{}"
+        );
         assert!(!settings.exists());
     }
 }
