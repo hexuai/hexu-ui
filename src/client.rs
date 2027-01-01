@@ -245,3 +245,6 @@ pub(crate) fn valid_artifact_path(path: &str) -> bool {
             .any(|ch| ch.is_control() || matches!(ch, '\\' | ':'))
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod upstream_interop;
