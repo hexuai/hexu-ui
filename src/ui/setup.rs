@@ -635,17 +635,12 @@ impl Wizard {
 
     fn start(&mut self, ui: &mut Ui, p: &Palette, experimental: bool) {
         card(ui, p, |ui| {
-            for (level, detail) in [
-                (SettingsLevel::Simple, "Everyday options for appearance, chat, alerts and connections."),
-                (SettingsLevel::Standard, "Also show agent, sidebar, voice and plugin settings."),
-                (SettingsLevel::Expert, "Show all stable settings, including Git and troubleshooting."),
-                (SettingsLevel::Experimental, "Also show preview features."),
-            ] {
+            for level in SettingsLevel::ALL {
                 if level == SettingsLevel::Experimental && !experimental {
                     continue;
                 }
                 if level != SettingsLevel::Simple { row_rule(ui, p); }
-                if radio_row(ui, p, self.draft.settings_level == level, None, level.label(), detail).clicked() {
+                if radio_row(ui, p, self.draft.settings_level == level, None, level.label(), level.description()).clicked() {
                     self.draft.settings_level = level;
                 }
             }

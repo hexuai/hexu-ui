@@ -4027,9 +4027,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.daemon_control.open_logs(ctx);
         }
         Command::LocalDaemonDoctor => {
-            crate::ui::settings::open_local_daemon_section();
+            crate::ui::settings::run_doctor(ctx);
             state.active_view = ActiveView::Settings;
-            state.daemon_control.refresh_doctor(ctx);
         }
         Command::Restart => state.restart_requested = true,
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),

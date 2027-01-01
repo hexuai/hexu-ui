@@ -101,6 +101,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         _ => None,
     };
     let workspace_folder = state.selected_workspace_id.as_ref().and_then(|id| state.workspaces.get(id)).map(|ws| ws.directory());
+    let agent_choice = state.new_workspace.agent_choice();
+    let mut new_chat = agent_choice.clone();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -166,7 +168,11 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         local_agents,
         &microvm_install,
         &mut state.keybinding_recorder,
+        &mut new_chat,
     );
+    if new_chat != agent_choice {
+        state.new_workspace.choose_agent(new_chat);
+    }
     if let Some(plan) = action.install_microvm {
         state.start_microvm_install(ui.ctx(), plan);
     }

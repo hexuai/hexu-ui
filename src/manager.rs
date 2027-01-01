@@ -868,8 +868,8 @@ fn parse_settings_level(raw: &str) -> Option<SettingsLevel> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "simple" => Some(SettingsLevel::Simple),
         "standard" => Some(SettingsLevel::Standard),
-        "expert" => Some(SettingsLevel::Expert),
-        "experimental" => Some(SettingsLevel::Experimental),
+        "expert" | "advanced" => Some(SettingsLevel::Expert),
+        "experimental" | "labs" | "preview" => Some(SettingsLevel::Experimental),
         _ => None,
     }
 }
@@ -4475,7 +4475,7 @@ impl AppState {
             }
             "showfpshud" | "show_fps_hud" => {
                 self.config.show_fps_hud = value.as_bool()?;
-                Some("settings.vsync")
+                Some("settings.fps_hud")
             }
             "animateinterface" | "animate_interface" | "motion" => {
                 self.config.animate_interface = value.as_bool()?;

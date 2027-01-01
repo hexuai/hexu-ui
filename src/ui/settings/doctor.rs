@@ -50,11 +50,23 @@ fn start(ctx: egui::Context) -> Check {
     check
 }
 
+fn check_id() -> egui::Id {
+    egui::Id::unique("settings/doctor")
+}
+
+/// Runs the checks in the background. The page shows that it is busy until they finish.
+pub(super) fn check_again(ctx: &egui::Context) {
+    super::skills::refresh(ctx);
+    let next = start(ctx.clone());
+    ctx.data_mut(|data| data.insert_temp(check_id(), next));
+    ctx.request_repaint();
+}
+
 pub(super) fn warning(ui: &Ui) -> bool {
     if super::skills::warning(ui.ctx()) {
         return true;
     }
-    ui.data(|d| d.get_temp::<Check>(egui::Id::unique("settings/doctor")))
+    ui.data(|d| d.get_temp::<Check>(check_id()))
         .is_some_and(|check| match check.get() {
             Some(Err(_)) => true,
             Some(Ok(snapshot)) => !snapshot.report.issues.is_empty(),
@@ -70,12 +82,11 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
         "Doctor",
         "Check the local installation and daemon with hexu doctor.",
     );
-    let id = egui::Id::unique("settings/doctor");
     let check = ui
-        .data(|data| data.get_temp::<Check>(id))
+        .data(|data| data.get_temp::<Check>(check_id()))
         .unwrap_or_else(|| {
             let check = start(ui.ctx().clone());
-            ui.data_mut(|data| data.insert_temp(id, check.clone()));
+            ui.data_mut(|data| data.insert_temp(check_id(), check.clone()));
             check
         });
     let Some(result) = check.get() else {
@@ -106,10 +117,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
                 .show(ui, p)
                 .clicked()
             {
-                super::skills::refresh(ui.ctx());
-                let next = start(ui.ctx().clone());
-                ui.data_mut(|data| data.insert_temp(id, next));
-                ui.ctx().request_repaint();
+                check_again(ui.ctx());
             }
         });
         let issues = result.as_ref().map_or(&[][..], |snapshot| &snapshot.report.issues);
@@ -191,5 +199,5 @@ fn fact(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
 pub(super) fn healthy(ctx: &egui::Context) {
     let snapshot = Snapshot { report: Report::default(), checked: "Now".into(), json: "{}".into() };
     let check: Check = Arc::new(OnceLock::from(Ok(snapshot)));
-    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("settings/doctor"), check));
+    ctx.data_mut(|data| data.insert_temp(check_id(), check));
 }

@@ -1175,6 +1175,7 @@ pub enum SettingsLevel {
 #[serde(rename_all = "camelCase")]
 enum SettingsLevelWire {
     Simple,
+    #[serde(alias = "advanced")]
     Expert,
     #[serde(alias = "labs", alias = "preview")]
     Experimental,
@@ -1202,6 +1203,16 @@ impl SettingsLevel {
             Self::Standard => "Standard",
             Self::Expert => "Expert",
             Self::Experimental => "Experimental",
+        }
+    }
+
+    /// What this level shows beyond the one before it.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Simple => "Everyday essentials: appearance, text, new chats, notifications and updates.",
+            Self::Standard => "Adds the sidebar, shortcuts, voice, agents, plugins, hosts and bug reports.",
+            Self::Expert => "Adds tuning, diagnostics and low-level options.",
+            Self::Experimental => "Adds opt-in features that can change, break or be removed.",
         }
     }
 }
@@ -1799,12 +1810,10 @@ impl AppConfig {
     pub fn reset_sidebar(&mut self) {
         let defaults = Self::default();
         self.sidebar = defaults.sidebar;
-        self.density = defaults.density;
         self.sidebar_sort = defaults.sidebar_sort;
         self.workspace_names = defaults.workspace_names;
         self.sidebar_trailing = defaults.sidebar_trailing;
         self.manager_pinned = defaults.manager_pinned;
-        self.manager_name = defaults.manager_name;
         self.better_paseo.sidebar_tasks_card = defaults.better_paseo.sidebar_tasks_card;
         self.sidebar_show_agents = defaults.sidebar_show_agents;
         self.list_subagents = defaults.list_subagents;
@@ -2865,6 +2874,8 @@ mod tests {
         config.better_paseo.tool_icons = false;
         config.set_plugin_ui_mode("hexu-ui-skills", PluginUiMode::Off);
         config.settings_level = SettingsLevel::Expert;
+        config.manager_name = "Team".to_owned();
+        config.density = DensityPreset::Comfortable;
         let before = config.clone();
         let key = "hexu-ui-map";
         let category = ToolCategory::Views;
@@ -2886,10 +2897,8 @@ mod tests {
         sidebar.show_badges = false;
         sidebar.hidden_categories.insert(ToolCategory::Work);
         sidebar.set_tool_visible("cleanup", false);
-        config.manager_name = "Team".to_owned();
         config.manager_pinned = false;
         config.better_paseo.sidebar_tasks_card = false;
-        config.density = DensityPreset::Comfortable;
         config.workspace_names = WorkspaceNames::Branch;
         config.sidebar_sort = SidebarSort::CreatedAt;
         config.sidebar_trailing = SidebarTrailing::None;
@@ -3358,6 +3367,7 @@ mod tests {
             ("simple", SettingsLevel::Simple),
             ("standard", SettingsLevel::Standard),
             ("expert", SettingsLevel::Expert),
+            ("advanced", SettingsLevel::Expert),
             ("experimental", SettingsLevel::Experimental),
             ("labs", SettingsLevel::Experimental),
             ("preview", SettingsLevel::Experimental),

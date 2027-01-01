@@ -1,4 +1,4 @@
-//! Local daemon control (`hexu`) surface in Settings → System → Local daemon.
+//! Local daemon control (`hexu`) surface in Settings → Hosts → Local daemon.
 //!
 //! All `hexu` CLI invocations execute on named background worker threads and wake
 //! the UI via `ctx.request_repaint()`. Destructive or disruptive actions
@@ -6,15 +6,15 @@
 //! confirmation through [`confirm_dialog`].
 
 use super::{
-    ButtonKind, LocalAgents, Palette, RichText, STACK_ROW_WIDTH, TextButton, Ui, card, muted, row_rule,
-    section_gap, section_heading, setting_row, slider, status_row,
+    ButtonKind, LocalAgents, Palette, RichText, STACK_ROW_WIDTH, SettingsLevel, SettingsSection, TextButton, Ui,
+    card, muted, row_rule, section_gap, section_heading, setting_row, slider, status_row,
 };
 use crate::display::{home_relative, plural};
 use crate::icons::Icon;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::hexu_cli::{
     self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonRuntime, DaemonStatus,
-    DetectedRuntimes, LifecycleResult, LogsResult, MigrateReport, ReleasesList, Report,
+    DetectedRuntimes, LifecycleResult, LogsResult, MigrateReport, ReleasesList,
     RollbackResult, RuntimeInfo, RuntimeProbePaths, StatusReport, SwitchRuntimeError,
     SwitchRuntimeOutcome, HexuCli, Trouble,
 };
@@ -104,7 +104,6 @@ enum JobResult {
         lines: usize,
         result: Result<LogsResult, Trouble>,
     },
-    Doctor(Result<(Report, String), Trouble>),
     Releases(Result<ReleasesList, Trouble>),
     Rollback {
         target_label: String,
@@ -151,9 +150,6 @@ pub struct DaemonControlState {
     logs: Option<Result<LogsResult, Trouble>>,
     loading_logs: bool,
 
-    // Doctor (`hexu doctor`)
-    doctor: Option<Result<(Report, String), Trouble>>,
-    loading_doctor: bool,
 
     // Releases (`hexu releases` / `hexu rollback`)
     releases: Option<Result<ReleasesList, Trouble>>,
@@ -195,8 +191,6 @@ impl Default for DaemonControlState {
             log_lines: 100,
             logs: None,
             loading_logs: false,
-            doctor: None,
-            loading_doctor: false,
             releases: None,
             loading_releases: false,
             migrate: None,
@@ -327,22 +321,6 @@ impl DaemonControlState {
         self.initialized = true;
         self.logs_open = true;
         self.refresh_logs(ctx);
-    }
-
-    /// Runs `hexu doctor --json` in the background.
-    pub fn refresh_doctor(&mut self, ctx: &egui::Context) {
-        self.initialized = true;
-        if self.loading_doctor || !self.can_spawn() {
-            return;
-        }
-        self.loading_doctor = true;
-        let cli = self.cli.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        spawn_worker("hexu-doctor", move || {
-            let _ = tx.send(JobResult::Doctor(cli.doctor()));
-            ctx.request_repaint();
-        });
     }
 
     pub fn refresh_status(&mut self, ctx: &egui::Context) {
@@ -728,10 +706,6 @@ impl DaemonControlState {
                         self.logs = Some(result);
                     }
                 }
-                JobResult::Doctor(res) => {
-                    self.loading_doctor = false;
-                    self.doctor = Some(res);
-                }
                 JobResult::Releases(res) => {
                     self.loading_releases = false;
                     self.releases = Some(res);
@@ -802,6 +776,8 @@ pub(super) fn show(
     state: &mut DaemonControlState,
     installer: &mut crate::self_install::Installer,
     local_agents: LocalAgents,
+    level: SettingsLevel,
+    active: &mut SettingsSection,
 ) {
     state.poll(ui.ctx());
     if !state.initialized && !state.loading_status {
@@ -819,10 +795,15 @@ pub(super) fn show(
     }
 
     section_gap(ui);
-    show_config_card(ui, p, state);
+    show_logs_and_releases(ui, p, state, active);
 
-    section_gap(ui);
-    show_logs_and_diagnostics(ui, p, state);
+    if level >= SettingsLevel::Expert {
+        section_gap(ui);
+        show_config_card(ui, p, state);
+
+        section_gap(ui);
+        show_migration(ui, p, state);
+    }
 
     show_confirm_dialog(ui, p, state, local_agents);
 }
@@ -1665,172 +1646,9 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
     }
 }
 
-fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
-    section_heading(
-        ui,
-        p,
-        "Logs and diagnostics",
-        "Read logs, run health checks and find migration conflicts.",
-    );
-
-    // 1. Daemon logs (`hexu logs`)
-    card(ui, p, |ui| {
-        let log_detail = match &state.logs {
-            Some(Ok(logs)) if !logs.path.is_empty() => logs.path.clone(),
-            _ => "Recent lines from the local daemon log file.".to_owned(),
-        };
-        setting_row(ui, p, "Daemon logs", &log_detail, |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let toggle_label = if state.logs_open { "Hide" } else { "Show logs" };
-            let toggle_icon = if state.logs_open {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            if TextButton::new(ButtonKind::Secondary, toggle_label)
-                .icon(toggle_icon)
-                .show(ui, p)
-                .clicked()
-            {
-                state.logs_open = !state.logs_open;
-                if state.logs_open && state.logs.is_none() {
-                    state.refresh_logs(ui.ctx());
-                }
-            }
-            if state.logs_open {
-                let refresh_btn = busy_button(
-                    TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw),
-                    state.loading_logs,
-                );
-                if ui
-                    .add_enabled_ui(!state.loading_logs, |ui| refresh_btn.show(ui, p))
-                    .inner
-                    .clicked()
-                {
-                    state.refresh_logs(ui.ctx());
-                }
-            }
-        });
-
-        if state.logs_open {
-            row_rule(ui, p);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.set_min_height(ui_row(CONTROL_HEIGHT));
-                ui.label(muted(p, "Lines"));
-                if let Some(next_lines) = segmented_control(ui, p, LOG_LINE_CHOICES, state.log_lines) {
-                    state.log_lines = next_lines;
-                    state.refresh_logs(ui.ctx());
-                }
-                if let Some(Ok(logs)) = &state.logs
-                    && !logs.text.is_empty()
-                {
-                    copy_button(ui, p, "Copy daemon logs", &logs.text);
-                }
-            });
-            ui.add_space(8.0);
-            if state.loading_logs && state.logs.is_none() {
-                loading_row(ui, p, "Reading daemon logs");
-            } else {
-                match &state.logs {
-                    None => {
-                        ui.label(muted(p, "Click Refresh to load daemon logs."));
-                    }
-                    Some(Err(trouble)) => {
-                        notice(ui, p, Icon::CircleAlert, Tone::Danger, trouble.display_message());
-                    }
-                    Some(Ok(logs)) if logs.text.trim().is_empty() => {
-                        ui.label(muted(p, "The daemon log is empty."));
-                    }
-                    Some(Ok(logs)) => {
-                        egui::Frame::new()
-                            .fill(field_fill(p))
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(6)
-                            .inner_margin(egui::Margin::same(1))
-                            .show(ui, |ui| {
-                                egui::ScrollArea::both()
-                                    .id_salt("hexu_daemon_logs_scroll")
-                                    .max_height(258.0)
-                                    .auto_shrink([false, true])
-                                    .stick_to_bottom(true)
-                                    .show(ui, |ui| {
-                                        egui::Frame::new().inner_margin(egui::Margin::same(9)).show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&logs.text)
-                                                        .font(ui_mono(11.5))
-                                                        .color(p.foreground),
-                                                )
-                                                .selectable(true),
-                                            );
-                                        });
-                                    });
-                            });
-                    }
-                }
-            }
-        }
-    });
-
-    ui.add_space(12.0);
-
-    // 2. Doctor (`hexu doctor`)
-    card(ui, p, |ui| {
-        let (title, detail, color) = match &state.doctor {
-            None => (
-                "Doctor".to_owned(),
-                "Check launchers, listener ownership, and local daemon health.".to_owned(),
-                None,
-            ),
-            Some(Err(trouble)) => (
-                "Doctor failed".to_owned(),
-                trouble.display_message().to_owned(),
-                Some(p.dot_danger),
-            ),
-            Some(Ok((report, _))) => match report.issues.len() {
-                0 => (
-                    "Doctor: no issues found".to_owned(),
-                    format!("Endpoint {} · listener {}", report.endpoint, report.listener),
-                    Some(p.dot_success),
-                ),
-                n => (
-                    format!("Doctor: {} found", plural(n, "issue")),
-                    format!("Endpoint {} · listener {}", report.endpoint, report.listener),
-                    Some(p.dot_warning),
-                ),
-            },
-        };
-        result_row(ui, p, (&title, &detail, color), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let btn = busy_button(
-                TextButton::new(ButtonKind::Secondary, "Run doctor").icon(Icon::Activity),
-                state.loading_doctor,
-            );
-            if ui
-                .add_enabled_ui(!state.loading_doctor, |ui| btn.show(ui, p))
-                .inner
-                .clicked()
-            {
-                state.refresh_doctor(ui.ctx());
-            }
-            if let Some(Ok((_, json))) = &state.doctor {
-                copy_button(ui, p, "Copy hexu doctor JSON", json);
-            }
-        });
-        if let Some(Ok((report, _))) = &state.doctor
-            && !report.issues.is_empty()
-        {
-            for issue in &report.issues {
-                row_rule(ui, p);
-                ui.label(RichText::new(issue).color(p.foreground));
-            }
-        }
-    });
-
-    ui.add_space(12.0);
-
-    // 3. Migration audit (`hexu migrate --dry-run` and confirmed `hexu migrate --fix --yes`)
+/// The migration audit: `hexu migrate --dry-run`, and `hexu migrate --fix --yes` once confirmed.
+fn show_migration(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
+    section_heading(ui, p, "Migration check", "Find what is left of other installations.");
     card(ui, p, |ui| {
         let (title, detail, color) = match &state.migrate {
             None => (
@@ -1957,9 +1775,129 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
             }
         }
     });
+}
+
+fn show_logs_and_releases(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, active: &mut SettingsSection) {
+    section_heading(
+        ui,
+        p,
+        "Logs",
+        "What the daemon wrote, and whether it is healthy.",
+    );
+
+    // 1. Daemon logs (`hexu logs`)
+    card(ui, p, |ui| {
+        let log_detail = match &state.logs {
+            Some(Ok(logs)) if !logs.path.is_empty() => logs.path.clone(),
+            _ => "Recent lines from the local daemon log file.".to_owned(),
+        };
+        setting_row(ui, p, "Daemon logs", &log_detail, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let toggle_label = if state.logs_open { "Hide" } else { "Show logs" };
+            let toggle_icon = if state.logs_open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
+            if TextButton::new(ButtonKind::Secondary, toggle_label)
+                .icon(toggle_icon)
+                .show(ui, p)
+                .clicked()
+            {
+                state.logs_open = !state.logs_open;
+                if state.logs_open && state.logs.is_none() {
+                    state.refresh_logs(ui.ctx());
+                }
+            }
+            if state.logs_open {
+                let refresh_btn = busy_button(
+                    TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw),
+                    state.loading_logs,
+                );
+                if ui
+                    .add_enabled_ui(!state.loading_logs, |ui| refresh_btn.show(ui, p))
+                    .inner
+                    .clicked()
+                {
+                    state.refresh_logs(ui.ctx());
+                }
+            }
+        });
+
+        if state.logs_open {
+            row_rule(ui, p);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
+                ui.label(muted(p, "Lines"));
+                if let Some(next_lines) = segmented_control(ui, p, LOG_LINE_CHOICES, state.log_lines) {
+                    state.log_lines = next_lines;
+                    state.refresh_logs(ui.ctx());
+                }
+                if let Some(Ok(logs)) = &state.logs
+                    && !logs.text.is_empty()
+                {
+                    copy_button(ui, p, "Copy daemon logs", &logs.text);
+                }
+            });
+            ui.add_space(8.0);
+            if state.loading_logs && state.logs.is_none() {
+                loading_row(ui, p, "Reading daemon logs");
+            } else {
+                match &state.logs {
+                    None => {
+                        ui.label(muted(p, "Click Refresh to load daemon logs."));
+                    }
+                    Some(Err(trouble)) => {
+                        notice(ui, p, Icon::CircleAlert, Tone::Danger, trouble.display_message());
+                    }
+                    Some(Ok(logs)) if logs.text.trim().is_empty() => {
+                        ui.label(muted(p, "The daemon log is empty."));
+                    }
+                    Some(Ok(logs)) => {
+                        egui::Frame::new()
+                            .fill(field_fill(p))
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::same(1))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::both()
+                                    .id_salt("hexu_daemon_logs_scroll")
+                                    .max_height(258.0)
+                                    .auto_shrink([false, true])
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        egui::Frame::new().inner_margin(egui::Margin::same(9)).show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&logs.text)
+                                                        .font(ui_mono(11.5))
+                                                        .color(p.foreground),
+                                                )
+                                                .selectable(true),
+                                            );
+                                        });
+                                    });
+                            });
+                    }
+                }
+            }
+        }
+    });
+
+    ui.add_space(12.0);
+
+    card(ui, p, |ui| {
+        setting_row(ui, p, "Health check", "Doctor checks the installation, the port and the daemon.", |ui| {
+            let button = TextButton::new(ButtonKind::Secondary, "Open Doctor").icon(Icon::Activity);
+            if button.show(ui, p).clicked() {
+                super::go_to(active, SettingsSection::Doctor);
+            }
+        });
+    });
 
     section_gap(ui);
-    super::group_heading(ui, p, Icon::RotateCcw, "Installed releases", "Review local versions and roll back to a previous release.");
+    section_heading(ui, p, "Installed releases", "Review local versions and roll back to a previous release.");
     card(ui, p, |ui| {
         let mut ask_rollback = None;
         let detail = match &state.releases {
@@ -2206,7 +2144,7 @@ fn is_entered(ui: &Ui, field: &egui::Response) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::theme::ThemeKind;
     use crate::hexu_cli::{ConfigSetting, ReleaseEntry};
@@ -2214,7 +2152,7 @@ mod tests {
 
     const AT_WORK: LocalAgents = LocalAgents { working: 1, survive_restart: true };
 
-    fn seeded_state(running: bool) -> DaemonControlState {
+    pub(in crate::ui::settings) fn seeded_state(running: bool) -> DaemonControlState {
         let mut state = DaemonControlState::default();
         state.initialized = true;
         state.status = Some(Ok(StatusReport {
@@ -2296,7 +2234,8 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    show(ui, &p, state, &mut Default::default(), local_agents);
+                    let mut section = SettingsSection::LocalDaemon;
+                    show(ui, &p, state, &mut Default::default(), local_agents, SettingsLevel::Expert, &mut section);
                 });
             });
         });
@@ -2652,7 +2591,7 @@ esac
             assert!(button_center(&out, "Stop").is_some(), "width {width}");
             assert!(button_center(&out, "Reload").is_some(), "width {width}");
             assert!(button_center(&out, "Restart").is_some(), "width {width}");
-            assert!(button_center(&out, "Run doctor").is_some(), "width {width}");
+            assert!(button_center(&out, "Open Doctor").is_some(), "width {width}");
             assert!(button_center(&out, "Run migration check").is_some(), "width {width}");
         }
     }

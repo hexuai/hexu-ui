@@ -70,7 +70,7 @@ bun scripts/preview.ts /path/to/plugin '[{"type":"Grace"},{"press":"Greet"},{"an
 ## Show it in hexu-ui
 
 1. Typecheck, `paseo plugin install /path/to/plugin` or `paseo plugin reload ID`; check `running` in `paseo plugin ls`.
-2. Ask the user to enable **Settings -> Plugins -> Run compiled plugins** in hexu-ui, open the row, and choose **Compile** (**Recompile** after client edits; `paseo plugin reload` reloads only the server).
+2. Ask the user to turn on **Settings -> Experimental -> Compiled plugins** in hexu-ui, open the plugin in **Settings -> Plugins**, and choose **Compile** (**Recompile** after client edits; `paseo plugin reload` reloads only the server).
 
 hexu-ui-only UI: `index.hexu.tsx`+`hexu/plugin` (`examples/plugins/`). Direct native compile (~10s): `node scripts/build-porffor-plugin-so.mjs /path/to/plugin/index.client.tsx /path/to/output.so`.
 

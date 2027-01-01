@@ -5,7 +5,7 @@ use super::{
     Build, ButtonKind, LocalAgents, Palette, SettingsAction, TextButton, Ui, badge, card, muted, row_rule,
     section_gap, section_heading, setting_row, setting_row_with, status_row_with,
 };
-use crate::config::{AppConfig, SettingsLevel};
+use crate::config::AppConfig;
 use crate::known_good::Skipped;
 use crate::releases::ReleaseStatus;
 use crate::self_install::{self, CLI_DOWNLOAD_PROGRESS};
@@ -420,33 +420,14 @@ pub(in crate::ui::settings) fn show(
     show_hexu_ui_card(ui, config, p, build, hexu_updates, action);
 
     section_gap(ui);
-    super::group_heading(
+    section_heading(
         ui,
         p,
-        super::Icon::Server,
         "hexu daemon",
         "Update the local daemon (hexud) and its launcher (hexu).",
     );
     show_daemon_card(ui, p, hexu_updates, action);
     show_restart_confirm_dialog(ui, p, hexu_updates, local_agents);
-
-    if config.settings_level < SettingsLevel::Expert {
-        return;
-    }
-    section_gap(ui);
-    section_heading(ui, p, "Diagnostics", "Monitor rendering performance.");
-    card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Frame timing",
-            "CPU time per frame, in the bottom right corner. Hover it for graphs.",
-            |ui| {
-                let on = &mut config.show_fps_hud;
-                action.config_changed |= toggle_switch(ui, p, on, "Frame timing");
-            },
-        );
-    });
 }
 
 pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, updates: &mut HexuUpdatesState) {
