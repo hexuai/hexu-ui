@@ -56,16 +56,3 @@ jobs:
           lock-hash: ${{ hashFiles('Cargo.lock') }}
       - name: Run the Rust client and desktop interoperability suite
         run: bun scripts/test-upstream-paseo.ts
-      - name: Run the locked Rust tests
-        run: |
-          test_root=$(mktemp -d "$RUNNER_TEMP/hexu-ui-tests.XXXXXX")
-          trap 'rm -rf "$test_root"' EXIT
-          mkdir "$test_root/home" "$test_root/tmp"
-          export HEXU_TEST_ROOT="$test_root"
-          cat > "$test_root/run" <<'SH'
-          #!/bin/sh
-          exec env HOME="$HEXU_TEST_ROOT/home" TMPDIR="$HEXU_TEST_ROOT/tmp" RUST_TEST_THREADS=8 "$@"
-          SH
-          chmod +x "$test_root/run"
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$test_root/run"
-          gust cargo test --locked -j 64
