@@ -217,7 +217,7 @@ pub fn triage_prompt(facts: &Facts) -> String {
     let out = out_folder(facts.attempt);
     let what = match (facts.is_crash, facts.component) {
         _ if facts.is_ugit_failure => "a ugit failure reported by the daemon",
-        (true, Component::Paseo) => "a crash of the daemon (hexud)",
+        (true, Component::Paseo) => "a crash of the daemon (hexu-server)",
         (true, Component::Hexu) => "a crash of the hexu CLI",
         (true, _) => "a crash in hexu",
         (false, _) => "a user-reported hexu bug",

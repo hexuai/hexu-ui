@@ -98,7 +98,7 @@ impl Component {
     pub const fn label(self) -> &'static str {
         match self {
             Self::HexuUi => "hexu",
-            Self::Paseo => "hexud",
+            Self::Paseo => "hexu-server",
             Self::Hexu => "hexu CLI",
         }
     }

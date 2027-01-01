@@ -1476,8 +1476,8 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
         ui.add_space(8.0);
         let after = format_duration_secs(log.uptime.cast_signed());
         ui.label(muted(p, match (log.component(), log.ended) {
-            (Component::Paseo, _) if log.version.is_empty() => "hexud ended.".to_owned(),
-            (Component::Paseo, _) => format!("hexud ended, in version {}.", log.version),
+            (Component::Paseo, _) if log.version.is_empty() => "hexu-server ended.".to_owned(),
+            (Component::Paseo, _) => format!("hexu-server ended, in version {}.", log.version),
             (Component::Hexu, _) if log.version.is_empty() => format!("hexu CLI ended {after} after the start."),
             (Component::Hexu, _) => format!("hexu CLI ended {after} after the start, in version {}.", log.version),
             (Component::HexuUi, true) => format!("hexu ended, {after} after the start, in version {}.", log.version),
@@ -1650,7 +1650,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         let ended = log.is_some_and(|log| log.ended);
         let title = match (case.component, ended) {
             _ if case.is_ugit_failure() => "ugit encountered a problem",
-            (Component::Paseo, _) => "hexud crashed",
+            (Component::Paseo, _) => "hexu-server crashed",
             (Component::Hexu, _) => "hexu CLI crashed",
             (Component::HexuUi, true) => "hexu crashed",
             (Component::HexuUi, false) => "Something in hexu crashed",

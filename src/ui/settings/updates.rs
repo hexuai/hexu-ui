@@ -1,5 +1,5 @@
-//! Settings → Updates: manages both hexu-ui updates (standalone/AppImage/Flatpak/DMG self-update or
-//! `hexu`-managed updates) and local native daemon (`hexud` & `hexu`) updates via background workers.
+//! Settings → Updates: the desktop app, hexu-server and the hexu CLI, each with its own version, actions and
+//! progress. The app updates itself or through the CLI. The CLI installs the other two on a background thread.
 
 use super::{
     Build, ButtonKind, LocalAgents, Palette, SettingsAction, TextButton, Ui, badge, card, muted, row_rule,
@@ -11,6 +11,7 @@ use crate::releases::ReleaseStatus;
 use crate::self_install::{self, CLI_DOWNLOAD_PROGRESS};
 use crate::hexu_cli::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
 use crate::icons::Icon;
+use crate::ui::update_toast::number;
 use crate::ui::widgets::{Tone, busy_button, confirm_dialog, notice, toggle_switch};
 use crossbeam_channel::Receiver;
 use crate::time::{Duration, Instant};
@@ -21,12 +22,42 @@ const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a check that failed, for example without a network.
 const RETRY: Duration = Duration::from_secs(30 * 60);
 
+/// What can be updated on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Component {
+    App,
+    Server,
+    Cli,
+}
+
+impl Component {
+    /// The value for `hexu update --only`.
+    const fn only(self) -> &'static str {
+        match self {
+            Self::App => "hexu-ui",
+            Self::Server => "daemon",
+            Self::Cli => "hexu",
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Server => "hexu-server",
+            Self::Cli => "hexu CLI",
+        }
+    }
+}
+
 /// Snapshot of the local `hexu` installation and latest GitHub release check.
 #[derive(Clone, Debug)]
 pub struct HexuUpdateSnapshot {
     pub local: Local,
     pub check: Option<Result<UpdateCheck, String>>,
     pub checked_at: String,
+    /// The versions that `hexu rollback` goes back to.
+    pub earlier_server: Option<String>,
+    pub earlier_cli: Option<String>,
 }
 
 enum UpdateEvent {
@@ -35,7 +66,7 @@ enum UpdateEvent {
     Done(Result<UpdateOutcome, String>),
 }
 
-/// Persistent background state for local `hexu` / `hexud` / `hexu`-managed `hexu-ui` updates.
+/// Persistent background state of updates that the `hexu` CLI installs.
 /// Kept on `AppState` so progress and pending daemon-restart prompts survive switching views.
 #[derive(Default)]
 pub struct HexuUpdatesState {
@@ -45,6 +76,11 @@ pub struct HexuUpdatesState {
     update_rx: Option<Receiver<UpdateEvent>>,
     restart_rx: Option<Receiver<Result<(), String>>>,
     pub(crate) progress: Option<String>,
+    /// What the present or last update changes. `None` stands for everything.
+    updating_only: Option<Component>,
+    /// Whether that is a rollback.
+    is_rollback: bool,
+    confirm_rollback: Option<Component>,
     pub(crate) last_outcome: Option<Result<UpdateOutcome, String>>,
     pub(crate) daemon_restart_error: Option<String>,
     pub(crate) confirm_daemon_restart: bool,
@@ -68,6 +104,36 @@ impl HexuUpdatesState {
 
     pub fn is_restarting_daemon(&self) -> bool {
         self.restart_rx.is_some()
+    }
+
+    /// Whether nothing else can start now.
+    fn is_busy(&self) -> bool {
+        self.is_checking() || self.is_updating() || self.is_restarting_daemon() || self.installer.progress.is_some()
+    }
+
+    /// Whether `component` is being updated or rolled back.
+    fn is_changing(&self, component: Component) -> bool {
+        self.is_updating() && self.updating_only.is_none_or(|only| only == component)
+    }
+
+    /// Tells what `component` waits for while only another one is updated.
+    fn waiting(&self, component: Component) -> Option<String> {
+        let other = self.updating_only.filter(|only| self.is_updating() && *only != component)?;
+        Some(format!("Waiting for the {} {}.", other.name(), self.change()))
+    }
+
+    const fn change(&self) -> &'static str {
+        if self.is_rollback { "rollback" } else { "update" }
+    }
+
+    /// Why the last update of `component` alone failed.
+    fn failure_of(&self, component: Component) -> Option<&str> {
+        let error = self.last_outcome.as_ref()?.as_ref().err()?;
+        (self.updating_only == Some(component)).then_some(error.as_str())
+    }
+
+    fn progress_text(&self) -> &str {
+        self.progress.as_deref().unwrap_or("Starting hexu update")
     }
 
     /// Returns whether the view changed and whether a CLI was installed.
@@ -191,7 +257,7 @@ impl HexuUpdatesState {
             return;
         }
         self.tried = self.latest().map(|check| check.effective_hexu_ui_tag().to_owned());
-        self.start_update(ctx, Some("hexu-ui"));
+        self.start_update(ctx, Some(Component::App));
     }
 
     pub(crate) fn cli_installed(&mut self) {
@@ -236,8 +302,8 @@ impl HexuUpdatesState {
     }
 
     /// Installs a missing launcher before running the requested update on a background thread.
-    pub fn start_update(&mut self, ctx: &egui::Context, only: Option<&'static str>) {
-        if self.is_checking() || self.is_updating() || self.is_restarting_daemon() || self.installer.progress.is_some() {
+    pub fn start_update(&mut self, ctx: &egui::Context, only: Option<Component>) {
+        if self.is_busy() {
             return;
         }
         let local = self.local().cloned();
@@ -245,9 +311,54 @@ impl HexuUpdatesState {
         if local.is_none() && !missing_cli {
             return;
         }
+        let progress = if missing_cli { CLI_DOWNLOAD_PROGRESS } else { "Starting hexu update" };
+        (self.updating_only, self.is_rollback) = (only, false);
+        self.change_in_background(ctx, progress, move |publish| {
+            let local = match local {
+                Some(local) => local,
+                None => {
+                    self_install::install_local_cli().map_err(|error| format!("Could not install hexu. {error}"))?;
+                    publish(UpdateEvent::CliInstalled);
+                    publish(UpdateEvent::Progress("Checking the local daemon installation".into()));
+                    hexu_cli::look().map_err(|error| error.display_message().to_owned())?
+                }
+            };
+            let only = only.map(Component::only);
+            hexu_cli::run_update(&local.report.prefix, !local.report.has_release(), only, |line| {
+                publish(UpdateEvent::Progress(line.to_owned()));
+            })
+        });
+    }
+
+    /// Puts the version before the present one back. Only call it once the user has confirmed.
+    fn start_rollback(&mut self, ctx: &egui::Context, component: Component) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(prefix) = self.local().map(|local| local.report.prefix.clone()) else { return };
+        (self.updating_only, self.is_rollback) = (Some(component), true);
+        self.change_in_background(ctx, "Starting hexu rollback", move |_| {
+            let only = (component != Component::Server).then_some(component.only());
+            let done = hexu_cli::rollback_in(&prefix, only)?;
+            Ok(UpdateOutcome {
+                tag: done.tag.unwrap_or(done.directory),
+                hexu_changed: done.changed && component == Component::Cli,
+                paseo_changed: done.changed && component == Component::Server,
+                changed: done.changed,
+                ..Default::default()
+            })
+        });
+    }
+
+    fn change_in_background(
+        &mut self,
+        ctx: &egui::Context,
+        progress: &str,
+        change: impl FnOnce(&dyn Fn(UpdateEvent)) -> Result<UpdateOutcome, String> + Send + 'static,
+    ) {
         self.last_outcome = None;
         self.daemon_restart_error = None;
-        self.progress = Some(if missing_cli { CLI_DOWNLOAD_PROGRESS } else { "Starting hexu update" }.into());
+        self.progress = Some(progress.to_owned());
         self.revision += 1;
         if cfg!(test) {
             self.update_rx = Some(crossbeam_channel::never());
@@ -259,26 +370,11 @@ impl HexuUpdatesState {
         let spawn = std::thread::Builder::new()
             .name("hexu-ui-hexu-update".into())
             .spawn(move || {
-                let publish = |event| {
+                let publish = |event: UpdateEvent| {
                     let _ = tx.send(event);
                     ctx.request_repaint();
                 };
-                let outcome = (|| {
-                    let local = match local {
-                        Some(local) => local,
-                        None => {
-                            self_install::install_local_cli()
-                                .map_err(|error| format!("Could not install hexu. {error}"))?;
-                            publish(UpdateEvent::CliInstalled);
-                            publish(UpdateEvent::Progress("Checking the local daemon installation".into()));
-                            hexu_cli::look().map_err(|error| error.display_message().to_owned())?
-                        }
-                    };
-                    hexu_cli::run_update(&local.report.prefix, !local.report.has_release(), only, |line| {
-                        publish(UpdateEvent::Progress(line.to_owned()));
-                    })
-                })();
-                publish(UpdateEvent::Done(outcome));
+                publish(UpdateEvent::Done(change(&publish)));
             });
         if let Err(error) = spawn {
             self.update_rx = None;
@@ -390,7 +486,11 @@ fn inspect_local_hexu() -> Result<HexuUpdateSnapshot, Trouble> {
         .to_zoned_datetime(jiff::tz::TimeZone::system())
         .strftime("Checked %b %-d, %H:%M")
         .to_string();
-    Ok(HexuUpdateSnapshot { local, check, checked_at })
+    let prefix = &local.report.prefix;
+    let earlier_server = hexu_cli::earlier_server(prefix);
+    let cli_version = check.as_ref().and_then(|check| check.as_ref().ok()?.hexu_version.as_deref());
+    let earlier_cli = cli_version.and_then(|version| hexu_cli::earlier_cli(prefix, version));
+    Ok(HexuUpdateSnapshot { local, check, checked_at, earlier_server, earlier_cli })
 }
 
 pub(super) fn available(build: Build<'_>, state: &HexuUpdatesState) -> bool {
@@ -414,20 +514,96 @@ pub(in crate::ui::settings) fn show(
 ) {
     hexu_updates.ensure_checked(ui.ctx());
 
-    let subtitle = "Manage this app and the local daemon separately.";
+    let subtitle = "The app, the server and the CLI have their own versions.";
     super::group_heading(ui, p, super::Icon::CircleArrowUp, "Updates", subtitle);
     show_install(ui, config, p, hexu_updates);
+    show_overview(ui, p, build, hexu_updates, action);
+
+    section_gap(ui);
+    section_heading(ui, p, "Desktop app", "This window (hexu-ui).");
     show_hexu_ui_card(ui, config, p, build, hexu_updates, action);
 
     section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "hexu daemon",
-        "Update the local daemon (hexud) and its launcher (hexu).",
-    );
-    show_daemon_card(ui, p, hexu_updates, action);
+    section_heading(ui, p, "Local server", "Runs agents on this computer (hexu-server).");
+    show_server_card(ui, p, hexu_updates);
+
+    section_gap(ui);
+    section_heading(ui, p, "CLI", "The hexu command, which installs updates and manages the server.");
+    show_cli_card(ui, p, hexu_updates);
+
     show_restart_confirm_dialog(ui, p, hexu_updates, local_agents);
+    show_rollback_confirm_dialog(ui, p, hexu_updates);
+}
+
+/// How many components have an update, and the actions for all of them.
+fn show_overview(
+    ui: &mut Ui,
+    p: &Palette,
+    build: Build<'_>,
+    updates: &mut HexuUpdatesState,
+    action: &mut SettingsAction,
+) {
+    let is_skipped = |latest: &str| build.skipped.is_some_and(|skipped| skipped.tag == latest);
+    let own = build.updates_itself
+        && matches!(build.status, ReleaseStatus::Available { latest } if !is_skipped(latest));
+    let tools = updates.latest().map_or(0, |check| {
+        let app = build.managed_by_hexu && check.hexu_ui_update_available;
+        usize::from(app) + usize::from(check.paseo_update_available) + usize::from(check.hexu_update_available)
+    });
+    let count = tools + usize::from(own);
+    let checked_at = match &updates.snapshot {
+        Some(Ok(snapshot)) => snapshot.checked_at.clone(),
+        _ => String::new(),
+    };
+    let all_failed = match &updates.last_outcome {
+        Some(Err(error)) if updates.updating_only.is_none() => Some(error.clone()),
+        _ => None,
+    };
+    let (title, detail, color, dot) = if updates.is_checking() {
+        ("Checking for updates".to_owned(), "Looking for new releases.".to_owned(), p.foreground_muted, p.dot_idle)
+    } else if let Some(error) = all_failed {
+        ("Could not update".to_owned(), error, p.status_danger, p.dot_danger)
+    } else if let Some(Err(Trouble::Failed(error))) = &updates.snapshot {
+        ("Could not check the hexu installation".to_owned(), error.clone(), p.status_danger, p.dot_danger)
+    } else if let Some(Err(error)) = updates.update_check() {
+        ("Could not check for updates".to_owned(), error.clone(), p.foreground_muted, p.dot_warning)
+    } else if count > 0 {
+        let title = if count == 1 { "1 update is available".to_owned() } else { format!("{count} updates are available") };
+        (title, checked_at, p.foreground_muted, p.dot_warning)
+    } else if updates.latest().is_some() {
+        ("No updates are available".to_owned(), checked_at, p.foreground_muted, p.dot_success)
+    } else if updates.snapshot.is_none() {
+        ("Not checked yet".to_owned(), String::new(), p.foreground_muted, p.dot_idle)
+    } else {
+        let detail = "Install the hexu CLI to check the server and the CLI.".to_owned();
+        ("The hexu CLI is not installed".to_owned(), detail, p.foreground_muted, p.dot_warning)
+    };
+    let is_busy = updates.is_busy() || build.status.is_busy();
+    card(ui, p, |ui| {
+        status_row_with(ui, p, (&title, &detail, color, dot), |ui| {
+            // Row runs right-to-left.
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if count > 1 && enabled_button(ui, p, !is_busy, TextButton::new(ButtonKind::Primary, "Update all")) {
+                action.install_hexu_ui_update |= own;
+                if tools > 0 {
+                    updates.start_update(ui.ctx(), None);
+                }
+            }
+            let check = if updates.is_checking() {
+                TextButton::new(ButtonKind::Secondary, "Checking").busy()
+            } else {
+                TextButton::new(ButtonKind::Secondary, "Check for updates")
+            };
+            if enabled_button(ui, p, !is_busy, check) {
+                action.check_updates = true;
+                updates.check_now(ui.ctx());
+            }
+        });
+    });
+}
+
+fn enabled_button(ui: &mut Ui, p: &Palette, is_enabled: bool, button: TextButton<'_>) -> bool {
+    ui.add_enabled_ui(is_enabled, |ui| button.show(ui, p)).inner.clicked()
 }
 
 pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, updates: &mut HexuUpdatesState) {
@@ -498,7 +674,6 @@ const AUTOMATIC: &str = "Update and restart automatically";
 
 /// Tells which release automatic updates leave out, and why. Returns whether to install it again.
 fn skipped_row(ui: &mut Ui, p: &Palette, name: &str, skipped: &Skipped, is_busy: bool) -> bool {
-    let number = crate::ui::update_toast::number;
     let tag = number(&skipped.tag);
     let back = skipped.restored.as_deref().map_or("The earlier version", number);
     let (title, detail, button) = if skipped.is_by_hand() {
@@ -557,7 +732,7 @@ fn show_hexu_ui_card(
             let is_busy = any_checking || hexu_updates.is_updating();
             if skipped_row(ui, p, "hexu", skipped, is_busy) {
                 if build.managed_by_hexu {
-                    hexu_updates.start_update(ui.ctx(), Some("hexu-ui"));
+                    hexu_updates.start_update(ui.ctx(), Some(Component::App));
                 } else {
                     action.install_hexu_ui_update = true;
                 }
@@ -571,46 +746,45 @@ fn show_hexu_ui_card(
                 .and_then(|res| res.as_ref().ok())
                 .filter(|check| check.hexu_ui_update_available)
                 .map(|check| check.effective_hexu_ui_tag().to_owned());
-            let detail = if hexu_updates.is_updating() {
-                hexu_updates
-                    .progress
-                    .clone()
-                    .unwrap_or_else(|| "Updating with the hexu CLI".into())
+            let is_updating = hexu_updates.is_changing(Component::App);
+            let failure = hexu_updates.failure_of(Component::App).map(str::to_owned);
+            let color = if failure.is_some() { p.status_danger } else { p.foreground_muted };
+            let detail = if is_updating {
+                hexu_updates.progress_text().to_owned()
+            } else if let Some(waiting) = hexu_updates.waiting(Component::App) {
+                waiting
+            } else if let Some(error) = failure {
+                error
             } else if hexu_updates.is_checking() {
                 "Checking for hexu updates.".into()
             } else if let Some(tag) = &hexu_ui_update_tag {
-                format!("{tag} is available.")
+                format!("Version {} is available.", number(tag))
             } else if hexu_ready {
                 "Installed and updated by the hexu CLI. The app restarts into the new build once updated.".into()
             } else {
                 "Installed by the hexu CLI. Check the local installation to update from here.".into()
             };
             let has_hexu_ui_update = hexu_ui_update_tag.is_some();
-            setting_row(ui, p, "App updates", &detail, |ui| {
+            setting_row_with(ui, p, ("App updates", &detail, color), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if hexu_updates.is_updating() {
-                    ui.add_enabled_ui(false, |ui| {
-                        TextButton::new(ButtonKind::Secondary, "Updating").busy().show(ui, p);
-                    });
+                if is_updating {
+                    enabled_button(ui, p, false, TextButton::new(ButtonKind::Secondary, "Updating").busy());
+                    return;
+                }
+                let can_start = !any_checking && !hexu_updates.is_busy();
+                if has_hexu_ui_update
+                    && enabled_button(ui, p, can_start, TextButton::new(ButtonKind::Primary, "Update"))
+                {
+                    hexu_updates.start_update(ui.ctx(), Some(Component::App));
+                }
+                let check = if any_checking {
+                    TextButton::new(ButtonKind::Secondary, "Checking").busy()
                 } else {
-                    if has_hexu_ui_update && !hexu_updates.is_checking()
-                        && TextButton::new(ButtonKind::Primary, "Update hexu").show(ui, p).clicked()
-                    {
-                        hexu_updates.start_update(ui.ctx(), Some("hexu-ui"));
-                    }
-                    let check_btn = if any_checking {
-                        TextButton::new(ButtonKind::Secondary, "Checking").busy()
-                    } else {
-                        TextButton::new(ButtonKind::Secondary, "Check for updates")
-                    };
-                    if ui
-                        .add_enabled_ui(!any_checking, |ui| check_btn.show(ui, p))
-                        .inner
-                        .clicked()
-                    {
-                        action.check_updates = true;
-                        hexu_updates.check_now(ui.ctx());
-                    }
+                    TextButton::new(ButtonKind::Secondary, "Check for updates")
+                };
+                if enabled_button(ui, p, can_start, check) {
+                    action.check_updates = true;
+                    hexu_updates.check_now(ui.ctx());
                 }
             });
             row_rule(ui, p);
@@ -666,320 +840,231 @@ fn show_hexu_ui_card(
     });
 }
 
-fn show_daemon_card(
-    ui: &mut Ui,
-    p: &Palette,
-    hexu_updates: &mut HexuUpdatesState,
-    action: &mut SettingsAction,
-) {
+/// What the last check found out about one component.
+struct Installed<'a> {
+    component: Component,
+    /// The version on disk. It is not known if the check failed.
+    version: Option<&'a str>,
+    is_missing: bool,
+    latest: Option<&'a str>,
+    earlier: Option<&'a str>,
+    skipped: Option<&'a Skipped>,
+}
+
+/// The row of a component that is being changed or has not been checked. Returns `false` if it is neither.
+fn show_pending_row(ui: &mut Ui, p: &Palette, updates: &mut HexuUpdatesState, component: Component) -> bool {
+    let name = component.name();
+    if updates.is_changing(component) {
+        let (title, button) = if updates.is_rollback {
+            (format!("Rolling back {name}"), "Rolling back")
+        } else {
+            (format!("Updating {name}"), "Updating")
+        };
+        setting_row(ui, p, &title, updates.progress_text(), |ui| {
+            enabled_button(ui, p, false, TextButton::new(ButtonKind::Secondary, button).busy());
+        });
+        return true;
+    }
+    if updates.is_checking() {
+        setting_row(ui, p, name, "Checking for updates.", |_| {});
+        return true;
+    }
+    match &updates.snapshot {
+        Some(Ok(_)) => return false,
+        Some(Err(Trouble::Missing)) => {}
+        Some(Err(Trouble::Failed(_))) => {
+            setting_row(ui, p, name, "The installation could not be checked.", |_| {});
+            return true;
+        }
+        None => {
+            setting_row(ui, p, name, "Not checked yet.", |_| {});
+            return true;
+        }
+    }
+    let (title, detail, label) = if component == Component::Server {
+        ("hexu-server needs the hexu CLI", "The CLI installs and updates it.", "Install hexu CLI and server")
+    } else {
+        ("The hexu CLI is not installed", "It installs updates and manages the server.", "Install hexu CLI")
+    };
+    let waiting = updates.waiting(component);
+    let progress = updates.installer.progress;
+    let can_start = !updates.is_busy();
+    setting_row(ui, p, title, waiting.as_deref().unwrap_or(detail), |ui| {
+        let button = TextButton::new(ButtonKind::Primary, progress.unwrap_or(label));
+        if enabled_button(ui, p, can_start, busy_button(button, progress.is_some())) {
+            updates.start_update(ui.ctx(), Some(component));
+        }
+    });
+    if let Some(error) = updates.failure_of(component) {
+        ui.add_space(12.0);
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+    }
+    true
+}
+
+/// The version of a component with its actions, and the release that updates leave out.
+fn show_installed_rows(ui: &mut Ui, p: &Palette, updates: &mut HexuUpdatesState, installed: &Installed<'_>) {
+    let component = installed.component;
+    let name = component.name();
+    let failure = updates.failure_of(component).map(str::to_owned);
+    let on_disk = match installed.version {
+        Some(version) => format!("Version {} is installed.", number(version)),
+        None if installed.is_missing => String::new(),
+        None => "The installed version is not known.".to_owned(),
+    };
+    let (title, mut detail, mut color, dot) = if let Some(error) = &failure {
+        let verb = if updates.is_rollback { "roll back" } else { "update" };
+        (format!("Could not {verb} {name}"), error.clone(), p.status_danger, p.dot_danger)
+    } else if installed.is_missing {
+        let detail = installed.latest.map_or_else(String::new, |tag| format!("Version {} is available.", number(tag)));
+        (format!("{name} is not installed"), detail, p.foreground_muted, p.dot_warning)
+    } else if let Some(latest) = installed.latest {
+        (format!("{name} {} is available", number(latest)), on_disk, p.foreground_muted, p.dot_warning)
+    } else if updates.latest().is_none() || installed.skipped.is_some() {
+        (name.to_owned(), on_disk, p.foreground_muted, p.dot_idle)
+    } else {
+        (format!("{name} is up to date"), on_disk, p.foreground_muted, p.dot_success)
+    };
+    if let Some(waiting) = updates.waiting(component) {
+        (detail, color) = (waiting, p.foreground_muted);
+    }
+    let can_start = !updates.is_busy();
+    status_row_with(ui, p, (&title, &detail, color, dot), |ui| {
+        // Row runs right-to-left.
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let label = if failure.is_some() && !updates.is_rollback {
+            Some("Try again")
+        } else if installed.is_missing {
+            Some("Install")
+        } else {
+            installed.latest.map(|_| "Update")
+        };
+        if let Some(label) = label
+            && enabled_button(ui, p, can_start, TextButton::new(ButtonKind::Primary, label))
+        {
+            updates.start_update(ui.ctx(), Some(component));
+        }
+        if installed.earlier.is_some()
+            && enabled_button(ui, p, can_start, TextButton::new(ButtonKind::Secondary, "Roll back"))
+        {
+            updates.confirm_rollback = Some(component);
+        }
+    });
+    if let Some(skipped) = installed.skipped {
+        row_rule(ui, p);
+        if skipped_row(ui, p, name, skipped, !can_start) {
+            updates.start_update(ui.ctx(), Some(component));
+        }
+    }
+}
+
+fn show_cli_card(ui: &mut Ui, p: &Palette, updates: &mut HexuUpdatesState) {
     card(ui, p, |ui| {
-        if hexu_updates.is_updating() {
-            let detail = hexu_updates
-                .progress
-                .as_deref()
-                .unwrap_or("Downloading and installing the latest release");
-            setting_row(ui, p, "Updating hexud and hexu", detail, |ui| {
-                ui.add_enabled_ui(false, |ui| {
-                    TextButton::new(ButtonKind::Secondary, "Updating").busy().show(ui, p);
-                });
+        if show_pending_row(ui, p, updates, Component::Cli) {
+            return;
+        }
+        let Some(Ok(snapshot)) = updates.snapshot.clone() else { return };
+        let check = snapshot.check.as_ref().and_then(|check| check.as_ref().ok());
+        let installed = Installed {
+            component: Component::Cli,
+            version: check.and_then(|check| check.hexu_version.as_deref()),
+            is_missing: false,
+            latest: check
+                .filter(|check| check.hexu_update_available)
+                .map(|check| check.hexu_tag.as_deref().unwrap_or(&check.tag)),
+            earlier: snapshot.earlier_cli.as_deref(),
+            skipped: check.and_then(|check| check.skipped.as_ref()?.hexu.as_ref()),
+        };
+        show_installed_rows(ui, p, updates, &installed);
+    });
+}
+
+fn show_server_card(ui: &mut Ui, p: &Palette, updates: &mut HexuUpdatesState) {
+    card(ui, p, |ui| {
+        if updates.is_restarting_daemon() {
+            setting_row(ui, p, "Reloading hexu-server", "Waiting for the installed release to answer.", |ui| {
+                enabled_button(ui, p, false, TextButton::new(ButtonKind::Secondary, "Reloading").busy());
             });
             return;
         }
-
-        if hexu_updates.is_restarting_daemon() {
-            setting_row(
-                ui,
-                p,
-                "Reloading daemon",
-                "Waiting for the updated hexu daemon to answer.",
-                |ui| {
-                    ui.add_enabled_ui(false, |ui| {
-                        TextButton::new(ButtonKind::Secondary, "Reloading").busy().show(ui, p);
-                    });
-                },
-            );
+        if show_pending_row(ui, p, updates, Component::Server) {
             return;
         }
-
-        let Some(snapshot_res) = hexu_updates.snapshot.as_ref().filter(|_| !hexu_updates.is_checking()) else {
-            setting_row(
-                ui,
-                p,
-                "Checking for updates",
-                "Checking the local installation and available releases.",
-                |ui| {
-                    ui.add_enabled_ui(false, |ui| {
-                        TextButton::new(ButtonKind::Secondary, "Checking").busy().show(ui, p);
-                    });
-                },
-            );
-            return;
-        };
-
-        let snapshot = match snapshot_res.clone() {
-            Err(Trouble::Missing) => {
-                setting_row(
-                    ui,
-                    p,
-                    "The hexu CLI is not installed",
-                    "It installs and updates the hexu daemon.",
-                    |ui| {
-                        let progress = hexu_updates.installer.progress;
-                        let label = progress.unwrap_or("Install hexu CLI and daemon");
-                        if ui.add_enabled_ui(progress.is_none(), |ui| {
-                            busy_button(TextButton::new(ButtonKind::Primary, label), progress.is_some())
-                                .show(ui, p)
-                        }).inner.clicked() {
-                            hexu_updates.start_update(ui.ctx(), Some("hexud"));
-                        }
-                        if progress.is_none() && TextButton::new(ButtonKind::Secondary, "Check again").show(ui, p).clicked() {
-                            hexu_updates.check_now(ui.ctx());
-                        }
-                    },
-                );
-                if let Some(Err(error)) = &hexu_updates.last_outcome {
-                    ui.add_space(12.0);
-                    notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
-                }
-                return;
-            }
-            Err(Trouble::Failed(error)) => {
-                setting_row_with(
-                    ui,
-                    p,
-                    ("Could not check hexu installation", &error, p.status_danger),
-                    |ui| {
-                        if TextButton::new(ButtonKind::Secondary, "Try again").show(ui, p).clicked()
-                        {
-                            hexu_updates.check_now(ui.ctx());
-                        }
-                    },
-                );
-                return;
-            }
-            Ok(snap) => snap,
-        };
-
+        let Some(Ok(snapshot)) = updates.snapshot.clone() else { return };
         let report = &snapshot.local.report;
-        let installed = report.tag.as_deref().unwrap_or("not installed");
-        let check_ok = snapshot.check.as_ref().and_then(|res| res.as_ref().ok());
-        let check_err = snapshot.check.as_ref().and_then(|res| res.as_ref().err());
-        let has_release = report.has_release();
-        let daemon_update_available = check_ok.is_some_and(|check| {
-            check.hexu_update_available || check.paseo_update_available
-        });
-        let update_available = check_ok.is_some_and(|check| check.update_available);
-        let up_to_date = if hexu_updates.daemon_needs_restart() {
-            "The newest release is installed"
-        } else {
-            "The daemon is up to date"
+        let check = snapshot.check.as_ref().and_then(|check| check.as_ref().ok());
+        let is_missing = !report.has_release();
+        let installed = Installed {
+            component: Component::Server,
+            version: report.tag.as_deref(),
+            is_missing,
+            latest: check
+                .filter(|check| is_missing || check.paseo_update_available)
+                .map(|check| check.tag.as_str()),
+            earlier: snapshot.earlier_server.as_deref(),
+            skipped: check.and_then(|check| check.skipped.as_ref()?.daemon.as_ref()),
         };
+        show_installed_rows(ui, p, updates, &installed);
 
-        let (title, detail, dot_color, text_color) = if let Some(Err(error)) = &hexu_updates.last_outcome {
-            (
-                "Update failed".to_owned(),
-                error.clone(),
-                p.dot_danger,
-                p.status_danger,
-            )
-        } else if !has_release {
-            let detail = match check_ok {
-                Some(check) => format!("Latest release: {}\n{}", check.tag, snapshot.checked_at),
-                None => format!("Prefix: {}", report.prefix),
-            };
-            ("hexud is not installed".to_owned(), detail, p.dot_warning, p.foreground_muted)
-        } else if let Some(check) = check_ok.filter(|c| c.update_available) {
-            let mut parts = Vec::new();
-            if check.hexu_update_available {
-                parts.push("hexu");
-            }
-            if check.paseo_update_available {
-                parts.push("hexud");
-            }
-            if check.hexu_ui_update_available {
-                parts.push("hexu-ui");
-            }
-            let replaces = if parts.is_empty() {
-                String::new()
-            } else {
-                format!(" Replaces {}.", parts.join(", "))
-            };
-            let heading = if daemon_update_available {
-                format!("{} is available", check.tag)
-            } else {
-                format!("{} is available", check.effective_hexu_ui_tag())
-            };
-            (
-                heading,
-                format!("{installed} is installed.{replaces}\n{}", snapshot.checked_at),
-                p.dot_warning,
-                p.foreground_muted,
-            )
-        } else if let Some(err) = check_err {
-            (
-                "Could not check for updates".to_owned(),
-                format!("{err}\n{installed} is installed"),
-                p.dot_warning,
-                p.foreground_muted,
-            )
-        } else if let Some(Ok(done)) = &hexu_updates.last_outcome {
-            let summary = outcome_summary(done);
-            (
-                up_to_date.to_owned(),
-                format!("{summary}\n{}", snapshot.checked_at),
-                p.dot_success,
-                p.foreground_muted,
-            )
-        } else {
-            let hexu_ver = check_ok
-                .and_then(|c| c.hexu_version.as_deref())
-                .map(|v| format!(", hexu {v}"))
-                .unwrap_or_default();
-            (
-                up_to_date.to_owned(),
-                format!("hexud {installed}{hexu_ver}\n{}", snapshot.checked_at),
-                p.dot_success,
-                p.foreground_muted,
-            )
-        };
-
-        status_row_with(ui, p, (&title, &detail, text_color, dot_color), |ui| {
-            // Row runs right-to-left.
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if !has_release {
-                if TextButton::new(ButtonKind::Primary, "Install hexud")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    hexu_updates.start_update(ui.ctx(), Some("hexud"));
-                }
-            } else if update_available || matches!(hexu_updates.last_outcome, Some(Err(_))) {
-                let label = if matches!(hexu_updates.last_outcome, Some(Err(_))) {
-                    "Try again"
-                } else {
-                    "Install update"
-                };
-                if TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked() {
-                    hexu_updates.start_update(ui.ctx(), None);
-                }
-            }
-            if TextButton::new(ButtonKind::Secondary, "Check for updates").show(ui, p).clicked() {
-                action.check_updates = true;
-                hexu_updates.check_now(ui.ctx());
-            }
-        });
-
-        if let Some(skipped) = check_ok.and_then(|check| check.skipped.as_ref()) {
-            for (name, only, skipped) in [("Daemon", "hexud", &skipped.daemon), ("hexu CLI", "hexu", &skipped.hexu)] {
-                let Some(skipped) = skipped else { continue };
-                row_rule(ui, p);
-                if skipped_row(ui, p, name, skipped, hexu_updates.is_checking()) {
-                    hexu_updates.start_update(ui.ctx(), Some(only));
-                }
-            }
-        }
-
-        if hexu_updates.daemon_needs_restart() {
+        if updates.daemon_needs_restart() {
             row_rule(ui, p);
-            let pid_label = report
-                .pid()
-                .map(|pid| format!("PID {pid}"))
-                .unwrap_or_else(|| "running".into());
-            let service_note = snapshot
-                .local
-                .service
-                .as_deref()
-                .map(|unit| format!(" ({unit})"))
-                .unwrap_or_default();
-            let detail = match &hexu_updates.daemon_restart_error {
-                Some(err) => err.clone(),
-                None => format!(
-                    "The running daemon ({pid_label}{service_note}) is still on an earlier release."
-                ),
+            let pid = report.pid().map_or_else(|| "running".into(), |pid| format!("PID {pid}"));
+            let unit = snapshot.local.service.as_deref().map(|unit| format!(" ({unit})")).unwrap_or_default();
+            let (detail, color) = match &updates.daemon_restart_error {
+                Some(error) => (error.clone(), p.status_danger),
+                None => (format!("The running server ({pid}{unit}) is still on another release."), p.foreground_muted),
             };
-            let color = if hexu_updates.daemon_restart_error.is_some() {
-                p.status_danger
-            } else {
-                p.foreground_muted
-            };
-            setting_row_with(
-                ui,
-                p,
-                ("Reload daemon to apply update", &detail, color),
-                |ui| {
-                    // A card has one main button, and a newer release comes first.
-                    let kind = if update_available { ButtonKind::Secondary } else { ButtonKind::Primary };
-                    if TextButton::new(kind, "Reload daemon")
-                        .show(ui, p)
-                        .clicked()
-                    {
-                        hexu_updates.request_daemon_restart();
-                    }
-                },
-            );
+            let can_start = !updates.is_busy();
+            setting_row_with(ui, p, ("Reload to use the installed release", &detail, color), |ui| {
+                // A card has one main button, and a newer release comes first.
+                let kind = if installed.latest.is_some() { ButtonKind::Secondary } else { ButtonKind::Primary };
+                if enabled_button(ui, p, can_start, TextButton::new(kind, "Reload server")) {
+                    updates.request_daemon_restart();
+                }
+            });
         } else if report.runs_hexu() {
             row_rule(ui, p);
-            let pid = report
-                .pid()
-                .map(|pid| format!("PID {pid}"))
-                .unwrap_or_else(|| "running".into());
-            let listen = report
-                .daemon
-                .as_ref()
-                .and_then(|d| d.listen.as_deref())
-                .unwrap_or(&report.endpoint);
-            let detail = format!("{pid} · {listen}");
-            setting_row(ui, p, "Local hexu daemon", &detail, |ui| {
+            let pid = report.pid().map_or_else(|| "running".into(), |pid| format!("PID {pid}"));
+            let listen = report.daemon.as_ref().and_then(|daemon| daemon.listen.as_deref()).unwrap_or(&report.endpoint);
+            setting_row(ui, p, "Status", &format!("{pid} · {listen}"), |ui| {
                 badge(ui, p, Tone::Success, "Running");
             });
-        } else if matches!(hexu_updates.last_outcome, Some(Ok(ref done)) if done.paseo_changed) {
+        } else if matches!(&updates.last_outcome, Some(Ok(done)) if done.paseo_changed) {
             row_rule(ui, p);
-            setting_row(
-                ui,
-                p,
-                "Local daemon is stopped",
-                "The updated release will be used the next time you start the daemon.",
-                |ui| {
-                    badge(ui, p, Tone::Neutral, "Stopped");
-                },
-            );
+            setting_row(ui, p, "Status", "The installed release is used when you start the server.", |ui| {
+                badge(ui, p, Tone::Neutral, "Stopped");
+            });
         }
     });
 }
 
-fn outcome_summary(done: &UpdateOutcome) -> String {
-    let hexu_ui_tag = done.hexu_ui_tag.as_deref().filter(|t| !t.is_empty()).unwrap_or(&done.tag);
-    if !done.changed {
-        return if hexu_ui_tag != done.tag {
-            format!("Already at {} (hexu-ui {})", done.tag, hexu_ui_tag)
-        } else {
-            format!("Already at {}", done.tag)
-        };
-    }
-    let mut parts = Vec::new();
-    if done.hexu_changed {
-        parts.push(format!("hexu ({})", done.tag));
-    }
-    if done.paseo_changed {
-        parts.push(format!("hexud ({})", done.tag));
-    }
-    if done.hexu_ui_changed {
-        parts.push(format!("hexu-ui ({hexu_ui_tag})"));
-    }
-    if parts.is_empty() {
-        format!("Updated to {}", done.tag)
-    } else if hexu_ui_tag == done.tag {
-        let names: Vec<&str> = [
-            done.hexu_changed.then_some("hexu"),
-            done.paseo_changed.then_some("hexud"),
-            done.hexu_ui_changed.then_some("hexu-ui"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        format!("Updated {} to {}", names.join(", "), done.tag)
-    } else {
-        format!("Updated {}", parts.join(", "))
+fn show_rollback_confirm_dialog(ui: &Ui, p: &Palette, updates: &mut HexuUpdatesState) {
+    let Some(component) = updates.confirm_rollback else { return };
+    let name = component.name();
+    let earlier = updates.snapshot.as_ref().and_then(|snapshot| {
+        let snapshot = snapshot.as_ref().ok()?;
+        if component == Component::Server { snapshot.earlier_server.clone() } else { snapshot.earlier_cli.clone() }
+    });
+    let Some(earlier) = earlier else {
+        updates.confirm_rollback = None;
+        return;
+    };
+    let content = |ui: &mut Ui| {
+        let mut text = format!("Version {} replaces the installed {name}. Updates then leave that one out.", number(&earlier));
+        if component == Component::Server {
+            text.push_str(" A running server changes when you reload it.");
+        }
+        ui.label(muted(p, &text));
+    };
+    let button = TextButton::new(ButtonKind::Primary, "Roll back");
+    let title = format!("Roll back {name}?");
+    match confirm_dialog(ui.ctx(), p, "updates_rollback", 420.0, &title, content, button) {
+        Some(true) => {
+            updates.confirm_rollback = None;
+            updates.start_rollback(ui.ctx(), component);
+        }
+        Some(false) => updates.confirm_rollback = None,
+        None => {}
     }
 }
 
@@ -997,21 +1082,21 @@ fn show_restart_confirm_dialog(
         .and_then(|local| local.service.as_deref())
         .map(str::to_owned);
     let content = |ui: &mut Ui| {
-        let daemon = service.as_deref().unwrap_or("the local hexu daemon");
+        let server = service.as_deref().unwrap_or("hexu-server");
         let text = format!(
-            "Reloading {daemon} switches it to the installed release. {} Clients reconnect on their own.",
+            "Reloading {server} switches it to the installed release. {} Clients reconnect on their own.",
             local_agents.fate(),
         );
         ui.label(muted(p, &text));
         local_agents.show_notice(ui, p);
     };
-    let button = TextButton::new(local_agents.restart_button(), "Reload daemon");
+    let button = TextButton::new(local_agents.restart_button(), "Reload server");
     match confirm_dialog(
         ui.ctx(),
         p,
         "updates_restart_daemon",
         420.0,
-        "Reload the daemon?",
+        "Reload the server?",
         content,
         button,
     ) {
@@ -1065,6 +1150,8 @@ pub(crate) mod tests {
                 ..Default::default()
             })),
             checked_at: "Checked now".into(),
+            earlier_server: None,
+            earlier_cli: None,
         }
     }
 
@@ -1094,6 +1181,96 @@ pub(crate) mod tests {
         }
         out.drop_without_applying_deltas();
         texts
+    }
+
+    const fn standalone() -> Build<'static> {
+        Build {
+            time: None,
+            update_ready: false,
+            updates_itself: true,
+            managed_by_hexu: false,
+            package_label: "standalone",
+            skipped: None,
+            status: &ReleaseStatus::Idle,
+        }
+    }
+
+    /// The texts of the cards of the app, the server and the CLI.
+    fn cards(ctx: &egui::Context, config: &mut AppConfig, updates: &mut HexuUpdatesState) -> [(Component, Vec<String>); 3] {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let build = Build { updates_itself: false, managed_by_hexu: true, ..standalone() };
+        [Component::App, Component::Server, Component::Cli].map(|component| {
+            let shown = texts(ctx, Vec::new(), |ui| match component {
+                Component::App => show_hexu_ui_card(ui, config, &p, build, updates, &mut SettingsAction::default()),
+                Component::Server => show_server_card(ui, &p, updates),
+                Component::Cli => show_cli_card(ui, &p, updates),
+            });
+            (component, shown.into_iter().map(|(text, _)| text).collect())
+        })
+    }
+
+    #[test]
+    fn progress_is_shown_only_for_the_component_that_is_updated() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        const PROGRESS: &str = "downloading hexu-server-linux-x64";
+        for only in [Some(Component::App), Some(Component::Server), Some(Component::Cli), None] {
+            let mut updates = found("v1.0.0", "v1.1.0", SkippedReleases::default());
+            updates.start_update(&ctx, only);
+            updates.progress = Some(PROGRESS.into());
+            for (component, shown) in cards(&ctx, &mut state.config, &mut updates) {
+                let has = |part: &str| shown.iter().any(|text| text.contains(part));
+                let is_updated = only.is_none_or(|only| only == component);
+                assert_eq!(has(PROGRESS), is_updated, "{component:?} while {only:?}: {shown:?}");
+                assert_eq!(has("Updating"), is_updated, "{component:?} while {only:?}: {shown:?}");
+                assert_eq!(has("Waiting for the "), !is_updated, "{component:?} while {only:?}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_is_shown_only_for_the_component_that_failed() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for only in [Component::App, Component::Server, Component::Cli] {
+            let mut updates = found("v1.0.0", "v1.1.0", SkippedReleases::default());
+            updates.start_update(&ctx, Some(only));
+            finish_update(&ctx, &mut updates, Err("no space left".into()));
+            for (component, shown) in cards(&ctx, &mut state.config, &mut updates) {
+                let has = shown.iter().any(|text| text.contains("no space left"));
+                assert_eq!(has, component == only, "{component:?} after {only:?}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_component_has_its_own_version_and_buttons() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let mut updates = found("hexu-server-v1.0.3", "hexu-server-v1.0.4", SkippedReleases::default());
+        let Some(Ok(snapshot)) = &mut updates.snapshot else { unreachable!() };
+        (snapshot.earlier_server, snapshot.earlier_cli) = (Some("hexu-server-v1.0.2".into()), None);
+        let Some(Ok(check)) = &mut snapshot.check else { unreachable!() };
+        (check.hexu_version, check.hexu_update_available) = (Some("1.1.11".into()), false);
+        let [_, (_, server), (_, cli)] = cards(&ctx, &mut state.config, &mut updates);
+        for text in ["hexu-server 1.0.4 is available", "Version 1.0.3 is installed.", "Update", "Roll back"] {
+            assert!(server.iter().any(|shown| shown == text), "{text}: {server:?}");
+        }
+        assert!(cli.iter().any(|shown| shown == "hexu CLI is up to date"), "{cli:?}");
+        assert!(cli.iter().any(|shown| shown == "Version 1.1.11 is installed."), "{cli:?}");
+        assert!(!cli.iter().any(|shown| shown == "Update" || shown == "Roll back"), "{cli:?}");
+
+        // A rollback waits for a confirmation.
+        let mut draw = |ui: &mut Ui| show_server_card(ui, &p, &mut updates);
+        let shown = texts(&ctx, Vec::new(), &mut draw);
+        let (_, button) = shown.iter().find(|(text, _)| text == "Roll back").expect("a button");
+        click(&ctx, button.center(), &mut draw);
+        assert_eq!(updates.confirm_rollback, Some(Component::Server));
+        assert!(!updates.is_updating());
+        updates.start_rollback(&ctx, Component::Server);
+        let [(_, app), (_, server), (_, cli)] = cards(&ctx, &mut state.config, &mut updates);
+        assert!(server.iter().any(|shown| shown == "Rolling back hexu-server"), "{server:?}");
+        for shown in [app, cli] {
+            assert!(shown.iter().any(|text| text == "Waiting for the hexu-server rollback."), "{shown:?}");
+        }
     }
 
     fn click(ctx: &egui::Context, at: egui::Pos2, mut draw: impl FnMut(&mut Ui)) {
@@ -1175,8 +1352,8 @@ pub(crate) mod tests {
         let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
         let daemon = Skipped { tag: "v2".into(), restored: Some("v1".into()), reason: "it stopped".into(), ..Default::default() };
         let mut updates = found("v1", "v1", SkippedReleases { daemon: Some(daemon), ..Default::default() });
-        let shown = texts(&ctx, Vec::new(), |ui| show_daemon_card(ui, &p, &mut updates, &mut SettingsAction::default()));
-        assert!(shown.iter().any(|(text, _)| text == "Daemon 2 was rolled back"), "{shown:?}");
+        let shown = texts(&ctx, Vec::new(), |ui| show_server_card(ui, &p, &mut updates));
+        assert!(shown.iter().any(|(text, _)| text == "hexu-server 2 was rolled back"), "{shown:?}");
         assert!(shown.iter().any(|(text, _)| text.contains("it stopped. 1 is back")), "{shown:?}");
     }
 
@@ -1238,7 +1415,7 @@ pub(crate) mod tests {
             snapshot: Some(Err(Trouble::Missing)),
             ..Default::default()
         };
-        updates.start_update(&ctx, Some("hexud"));
+        updates.start_update(&ctx, Some(Component::Server));
         assert_eq!(updates.progress.as_deref(), Some(CLI_DOWNLOAD_PROGRESS));
 
         let tx = updates.attach_update_channel();
@@ -1262,11 +1439,11 @@ pub(crate) mod tests {
         assert!(!updates.daemon_needs_restart());
 
         let tx = updates.attach_update_channel();
-        tx.send(UpdateEvent::Progress("downloading hexud-linux-x64".into()))
+        tx.send(UpdateEvent::Progress("downloading hexu-server-linux-x64".into()))
             .unwrap();
         updates.poll(&ctx);
         assert!(updates.is_updating());
-        assert_eq!(updates.progress.as_deref(), Some("downloading hexud-linux-x64"));
+        assert_eq!(updates.progress.as_deref(), Some("downloading hexu-server-linux-x64"));
 
         tx.send(UpdateEvent::Done(Ok(UpdateOutcome {
             tag: "v0.23.0-hexu-9".into(),
@@ -1331,7 +1508,8 @@ pub(crate) mod tests {
         let mut updates = HexuUpdatesState { snapshot: Some(Ok(failed)), ..Default::default() };
         let render = |updates: &mut HexuUpdatesState| {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                show_daemon_card(ui, &p, updates, &mut SettingsAction::default());
+                show_overview(ui, &p, standalone(), updates, &mut SettingsAction::default());
+                show_server_card(ui, &p, updates);
             });
             let mut shown = String::new();
             for shape in &out.shapes {

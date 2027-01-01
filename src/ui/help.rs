@@ -479,6 +479,8 @@ mod tests {
             },
             check: None,
             checked_at: String::new(),
+            earlier_server: None,
+            earlier_cli: None,
         };
 
         connect(
