@@ -429,6 +429,10 @@ impl AppState {
             .workspaces
             .get(workspace_id)
             .map_or(AgentStatus::Idle, WorkspaceDescriptor::workspace_status);
+        self.workspace_status_with(workspace_id, ws_status)
+    }
+
+    pub(super) fn workspace_status_with(&self, workspace_id: &str, ws_status: AgentStatus) -> AgentStatus {
         match self
             .workspace_index
             .get(workspace_id)

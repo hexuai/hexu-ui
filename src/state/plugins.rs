@@ -40,7 +40,7 @@ impl<T> Section<T> {
     }
 }
 
-type Workspaces = Vec<(String, Arc<(WorkspaceDescriptor, AgentStatus)>)>;
+type Workspaces = Vec<Arc<(String, WorkspaceDescriptor, AgentStatus)>>;
 type Agents = Vec<(String, Arc<AgentSnapshot>)>;
 type Settings = BTreeMap<String, (String, Value)>;
 type Aliases = (String, BTreeMap<String, String>);
@@ -159,8 +159,8 @@ impl AotFeed {
                     EncodedSection::new("hosts", &hosts.data.1),
                 ]),
                 workspaces.encoded.get_or_init(|| {
-                    let rows: serde_json::Map<_, _> = workspaces.data.iter().map(|(id, row)| {
-                        let (ws, status) = row.as_ref();
+                    let rows: serde_json::Map<_, _> = workspaces.data.iter().map(|row| {
+                        let (id, ws, status) = row.as_ref();
                         let status = match status {
                             AgentStatus::NeedsInput => "needs_input",
                             AgentStatus::Failed => "failed",
@@ -557,30 +557,27 @@ impl AppState {
         }
     }
 
-    /// Serializes live app state (including active theme palette and optional UI event) for Porffor AOT plugins.
-    /// The event comes with the run of the plugin that it was made in.
     /// Capture only changed sections. State comparisons use the same projections as the encoder.
     fn refresh_aot_input(&self, feed: &mut AotFeed) {
         let mut changed = false;
         let revision = (self.workspaces.revision(), self.workspace_index.revision());
         if feed.workspaces_revision != Some(revision) {
-            changed = Section::refresh(&mut feed.workspaces, |old| {
-                old.len() == self.workspaces.len() && old.iter().all(|(id, row)| {
-                    let (previous, status) = row.as_ref();
-                    self.workspaces.get(id).is_some_and(|ws| {
-                        *status == self.workspace_status(id) && plugin_facts::same_workspace(previous, ws)
-                    })
-                })
-            }, |old| {
-                let previous: HashMap<_, _> = old.into_iter().flatten().map(|(id, row)| (id, row)).collect();
-                self.workspaces.iter().map(|(id, ws)| {
-                    let status = self.workspace_status(id);
-                    let row = previous.get(id).copied().filter(|row| {
-                        row.1 == status && plugin_facts::same_workspace(&row.0, ws)
-                    });
-                    (id.clone(), row.cloned().unwrap_or_else(|| Arc::new((ws.clone(), status))))
-                }).collect()
-            });
+            let previous = feed.workspaces.as_ref().map_or(&[][..], |section| section.data.as_slice());
+            changed = previous.len() != self.workspaces.len();
+            // The map keeps its order for field edits. Reuse the original rows in that common case.
+            let rows = self.workspaces.iter().enumerate().map(|(at, (id, ws))| {
+                let status = self.workspace_status_with(id, ws.workspace_status());
+                if let Some(row) = previous.get(at)
+                    && row.0 == *id && row.2 == status && plugin_facts::same_workspace(&row.1, ws)
+                {
+                    return row.clone();
+                }
+                changed = true;
+                Arc::new((id.clone(), ws.clone(), status))
+            }).collect();
+            if changed {
+                feed.workspaces = Some(Arc::new(Section { data: rows, encoded: OnceLock::new() }));
+            }
             feed.workspaces_revision = Some(revision);
         }
         let revision = self.agents.revision();

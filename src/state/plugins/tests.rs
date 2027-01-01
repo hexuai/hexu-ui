@@ -1353,6 +1353,9 @@ fn manager_sync_waits_for_the_current_daemons_plugin_list() {
         std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|command| match command {
                 UiCommand::WatchManager(Some(_)) => Some("watch".to_owned()),
+                UiCommand::ManagerUiState { plugin_id, .. } if plugin_id == "manager" => {
+                    Some("manager.ui_state.update".to_owned())
+                }
                 UiCommand::PluginCall { plugin_id, method, .. }
                 | UiCommand::PluginRpc { plugin_id, method, .. } if plugin_id == "manager" => {
                     Some(method)
