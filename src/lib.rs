@@ -83,6 +83,8 @@ mod perf;
 mod paseo_home;
 mod places;
 mod plugin_aot;
+#[cfg(feature = "wasm-plugins")]
+pub mod plugin_wasm;
 mod plugin_facts;
 mod plugins;
 mod port_forward;
@@ -1568,6 +1570,10 @@ fn start_gpu(
 }
 
 pub fn run_native() -> eframe::Result {
+    #[cfg(feature = "wasm-plugins")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--wasm-plugin")) {
+        return plugin_wasm::preview(std::env::args_os().nth(2));
+    }
     #[cfg(target_os = "macos")]
     macos_appkit::install();
     #[cfg(target_os = "macos")]
