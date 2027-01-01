@@ -53,6 +53,8 @@ make ghostty
 
 Hexu 1.0 connects the UI to the standalone `hexu-server` Tokio gateway. See the [client and backend boundary](docs/architecture.md#client-and-backend-boundary) for the connection path and upstream Paseo interoperability.
 
+Run `hexu-ui --help` for launch options or `hexu-ui --test-daemon` to check the configured connection from a terminal.
+
 ## Documentation
 
 - [Documentation index](docs/README.md)

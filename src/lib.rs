@@ -930,6 +930,31 @@ struct CliArgs {
     aot_plugins: bool,
 }
 
+fn print_cli_info(flag: &std::ffi::OsStr) -> bool {
+    match flag.to_str() {
+        Some("-h" | "--help") => println!(
+            "\
+Usage: hexu-ui [OPTIONS] [HEXU_LINK]
+
+Options:
+  -h, --help                Show this help
+      --version             Show the installed version
+      --url <WS_URL>        Connect to a daemon at this WebSocket URL
+      --password <VALUE>    Use this daemon password
+      --open-url <LINK>     Open a Hexu link
+      --theme <NAME>        Start with the named theme
+      --titlebar <STYLE>    Use a custom or system titlebar
+      --size <WIDTHxHEIGHT> Set the initial window size
+      --renderer <NAME>     Use the wgpu or glow renderer
+      --no-builtin-plugins  Start with built-in plugin interfaces disabled
+      --test-daemon         Check the daemon connection without opening a window"
+        ),
+        Some("--version") => println!("hexu-ui {}", env!("CARGO_PKG_VERSION")),
+        _ => return false,
+    }
+    true
+}
+
 fn parse_args() -> CliArgs {
     parse_args_from(std::env::args().skip(1))
 }
@@ -1041,10 +1066,7 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
             "--test-daemon" => test_daemon = true,
             "--no-builtin-plugins" | "--disable-builtin-plugins" => no_builtin_plugins = true,
             "--aot-plugins" => aot_plugins = true,
-            "--version" => {
-                println!("hexu-ui {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
+            flag if print_cli_info(flag.as_ref()) => std::process::exit(0),
             // Ignored, it would open a window on the user's daemon that alerts and never exits.
             flag if flag.starts_with("--bench") => {
                 eprintln!("This build has no {flag}. Some benchmarks need --features bench.");
@@ -1577,8 +1599,12 @@ fn start_gpu(
 }
 
 pub fn run_native() -> eframe::Result {
+    let first_arg = std::env::args_os().nth(1);
+    if first_arg.as_deref().is_some_and(print_cli_info) {
+        return Ok(());
+    }
     #[cfg(feature = "wasm-plugins")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--wasm-plugin")) {
+    if first_arg.as_deref() == Some(std::ffi::OsStr::new("--wasm-plugin")) {
         return plugin_wasm::preview(std::env::args_os().nth(2));
     }
     if std::env::args().nth(1).as_deref() == Some("--plugin-slot-schema") {
@@ -1633,7 +1659,7 @@ pub fn run_native() -> eframe::Result {
         }
         return Ok(());
     }
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == known_good::GUARD) {
+    if first_arg.is_some_and(|arg| arg == known_good::GUARD) {
         env_logger::init();
         if let Err(err) = known_good::run_guard(std::env::args_os().skip(2)) {
             log::error!("could not go back to an earlier version: {err}");
