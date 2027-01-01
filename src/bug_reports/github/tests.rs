@@ -340,7 +340,7 @@ fn pull_request_references_are_parsed_and_checked() {
     assert_eq!(parse_pull_ref("29", repo), Ok(29));
     assert_eq!(parse_pull_ref(" #29 ", repo), Ok(29));
     assert_eq!(parse_pull_ref("https://github.com/hexuai/hexu/pull/29", repo), Ok(29));
-    assert_eq!(parse_pull_ref("https://github.com/MACI0/hexu/pull/29/files?w=1#diff", repo), Ok(29));
+    assert_eq!(parse_pull_ref("https://github.com/HEXUAI/hexu/pull/29/files?w=1#diff", repo), Ok(29));
     assert_eq!(parse_pull_ref("https://github.com/other/repo/pull/29", repo), Err("That pull request is in another repository".into()));
     for bad in ["", "0", "#0", "abc", "https://github.com/hexuai/hexu/issues/25", "https://example.com/hexuai/hexu/pull/29"] {
         assert_eq!(parse_pull_ref(bad, repo), Err("Enter a pull request number or URL".into()), "{bad}");

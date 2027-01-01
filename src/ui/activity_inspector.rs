@@ -659,7 +659,7 @@ mod tests {
             let ctx = egui::Context::default();
             let p = Palette::for_theme_resolved(ThemeKind::Auto, dark);
             let mut visible = 0;
-            let out = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -675,6 +675,7 @@ mod tests {
                     show_inspector(ui, &p, inspector.sessions.front());
                 },
             );
+            out.textures_delta.clear();
             assert!((1..=20).contains(&visible), "painted {visible} rows");
             assert!(out.shapes.iter().any(|shape| contains_text(
                 &shape.shape,
