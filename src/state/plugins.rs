@@ -805,12 +805,12 @@ impl AppState {
         for (plugin_id, res) in self.aot_plugins.poll_compiles(self.config.experimental_aot_plugins) {
             self.compile_changed(&plugin_id);
             match res {
-                Ok(built) => {
+                Ok(outcome) => {
                     if self.config.experimental_aot_plugins && !self.lists_compiled(&plugin_id) {
                         self.aot_plugins.unload(&plugin_id);
                     }
-                    if built {
-                        self.show_toast(Toast::done(format!("Compiled {}", self.plugin_name(&plugin_id))));
+                    if let Some(outcome) = outcome {
+                        self.show_toast(Toast::done(format!("{outcome} {}", self.plugin_name(&plugin_id))));
                     }
                 }
                 Err(err) => self.show_compile_error(&plugin_id, &err),

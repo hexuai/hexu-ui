@@ -3587,6 +3587,7 @@ struct RunResult {
 struct CompileResult {
     epoch: u64,
     plugin_id: String,
+    automatic: bool,
     result: Result<Option<LoadedPlugin>, String>,
 }
 
@@ -3603,6 +3604,8 @@ pub struct AotPluginHost {
     runner: Option<std::thread::JoinHandle<()>>,
     done_tx: Sender<RunResult>,
     done_rx: Receiver<RunResult>,
+    #[cfg(test)]
+    pub no_compiler: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -3634,6 +3637,8 @@ impl Default for AotPluginHost {
             runner: None,
             done_tx,
             done_rx,
+            #[cfg(test)]
+            no_compiler: false,
         }
     }
 }
@@ -3681,30 +3686,51 @@ fn dsh_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
     (inside && entry.is_file()).then_some(entry)
 }
 
-/// Locates `scripts/build-porffor-plugin-so.mjs`.
+const COMPILER_SCRIPT: &str = "build-porffor-plugin-so.mjs";
+pub const NO_COMPILER: &str =
+    "Plugin UI compiler is not installed on this computer. Install hexu-server or use the built-in UI.";
+
+fn explicit_compiler() -> Option<PathBuf> {
+    std::env::var_os("HEXU_UI_PLUGIN_COMPILER").map(PathBuf::from).filter(|path| path.is_file())
+}
+
+/// Locates the script that compiles plugins: the one of `HEXU_UI_PLUGIN_COMPILER`, of a source tree
+/// or of the installed hexu-server.
 pub fn find_compiler_script() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("HEXU_UI_PLUGIN_COMPILER") {
-        let path = PathBuf::from(explicit);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    compiler_script_in(
-        std::env::current_exe().ok().as_deref(),
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        std::env::current_dir().ok().as_deref(),
-    )
+    find_compiler_script_with(&release_dirs())
+}
+
+/// Whether plugins compile from a source tree. An installed hexu-server does not count.
+pub fn has_source_compiler() -> bool {
+    find_compiler_script_with(&[]).is_some()
+}
+
+fn find_compiler_script_with(releases: &[PathBuf]) -> Option<PathBuf> {
+    explicit_compiler().or_else(|| {
+        compiler_script_in(
+            std::env::current_exe().ok().as_deref(),
+            releases,
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+            std::env::current_dir().ok().as_deref(),
+        )
+    })
 }
 
 /// The tree around the executable comes before the one it was built from: a release can be built
 /// from a copy of the tree, which has no Porffor.
-fn compiler_script_in(exe: Option<&Path>, manifest_dir: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+fn compiler_script_in(
+    exe: Option<&Path>,
+    releases: &[PathBuf],
+    manifest_dir: &Path,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let in_tree = |root: &Path| root.join("scripts").join(COMPILER_SCRIPT);
     let source = manifest_dir.join("../..");
     exe.into_iter()
         .flat_map(Path::ancestors)
-        .chain([source.as_path()])
-        .chain(cwd)
-        .map(|root| root.join("scripts/build-porffor-plugin-so.mjs"))
+        .map(in_tree)
+        .chain(releases.iter().map(|root| root.join("plugin-runtime").join(COMPILER_SCRIPT)))
+        .chain([source.as_path()].into_iter().chain(cwd).map(in_tree))
         .find(|script| script.is_file())
 }
 
@@ -3837,18 +3863,15 @@ fn managed_current_release_dir(opt: &Path) -> Option<PathBuf> {
 
 // Only load release code from trusted hexu release installations carrying `.hexu-tag`,
 // never from an untrusted plugin directory.
-fn release_library_dirs_from(
+fn release_dirs_from(
     exe: Option<&Path>,
     hexu_prefix: Option<&Path>,
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_release = |root: PathBuf| {
-        if root.join(".hexu-tag").is_file() {
-            let candidate = root.join("aot-plugins");
-            if !dirs.contains(&candidate) {
-                dirs.push(candidate);
-            }
+        if root.join(".hexu-tag").is_file() && !dirs.contains(&root) {
+            dirs.push(root);
         }
     };
     if let Some(root) = exe
@@ -3869,7 +3892,7 @@ fn release_library_dirs_from(
     dirs
 }
 
-fn release_library_dirs() -> Vec<PathBuf> {
+fn release_dirs() -> Vec<PathBuf> {
     if cfg!(test) {
         return Vec::new();
     }
@@ -3878,7 +3901,7 @@ fn release_library_dirs() -> Vec<PathBuf> {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
     let home = crate::plugins::real_user_home();
-    release_library_dirs_from(
+    release_dirs_from(
         exe.as_deref(),
         prefix.as_deref(),
         (!home.as_os_str().is_empty()).then_some(home.as_path()),
@@ -3935,6 +3958,32 @@ fn prune_local_libraries(root: &Path, id: &str, keep: &str) {
     }
 }
 
+/// The shipped library for a Manager that hexu-ui installed. Its folder has other server files and
+/// another manifest than the one in the release, so their digests differ. The library depends only on
+/// the client entry, as long as that imports no other file of the plugin, and on `managerActions`.
+fn release_manager_library(id: &str, dir: &Path, entry: &Path, release: &Path) -> Option<String> {
+    const ID: &str = "manager";
+    if crate::plugins::canonical_plugin_id(id) != ID {
+        return None;
+    }
+    let shipped = release.join("plugins").join(ID);
+    let client = std::fs::read_to_string(entry).ok()?;
+    let actions = |dir: &Path| {
+        let manifest = std::fs::read(dir.join("paseo-plugin.json")).ok()?;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).ok()?;
+        Some(manifest["managerActions"].clone())
+    };
+    let same = !["\"./", "'./", "\"../", "'../"].iter().any(|import| client.contains(import))
+        && find_client_entry(&shipped)? == shipped.join(entry.strip_prefix(dir).ok()?)
+        && std::fs::read_to_string(shipped.join(entry.strip_prefix(dir).ok()?)).ok()? == client
+        && actions(dir)? == actions(&shipped)?;
+    same.then(|| crate::manager::plugin_digest(&shipped).ok())
+        .flatten()
+        .map(|digest| library_name(ID, &digest))
+}
+
+/// `releases` are the installed hexu releases. A library that they ship is used even when the user
+/// asks to compile, as it was built from the same source.
 fn resolve_plugin(
     id: &str,
     dir: &Path,
@@ -3963,13 +4012,18 @@ fn resolve_plugin(
     // Symlinks or unreadable inputs prevent reuse, but need not prevent a local build.
     let digest = crate::manager::plugin_digest(dir).ok();
     let name = library_name(id, digest.as_deref().unwrap_or("uncached"));
-    if automatic && digest.is_some() {
-        for root in releases {
-            if let Some(found) = verified_library(root, &name) {
-                return Ok(Some(found));
+    if digest.is_some() {
+        for release in releases {
+            let root = release.join("aot-plugins");
+            let found = verified_library(&root, &name).or_else(|| {
+                verified_library(&root, &release_manager_library(id, dir, &entry, release)?)
+            });
+            if found.is_some() {
+                return Ok(found);
             }
         }
-        if let Some(root) = cache
+        if automatic
+            && let Some(root) = cache
             && !is_so_older_than_compiler(&root.join(&name))
             && let Some(found) = verified_library(root, &name)
         {
@@ -4020,7 +4074,7 @@ fn resolve_plugin(
 }
 
 fn compile_client(entry: &Path, tmp: &Path) -> Result<(), String> {
-    let script = find_compiler_script().ok_or("scripts/build-porffor-plugin-so.mjs was not found")?;
+    let script = find_compiler_script().ok_or(NO_COMPILER)?;
     let mut cmd = Command::new("node");
     cmd.arg(script).arg(entry).arg(tmp);
     #[cfg(target_os = "windows")]
@@ -4028,7 +4082,10 @@ fn compile_client(entry: &Path, tmp: &Path) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd.output().map_err(|e| format!("node did not start: {e}"))?;
+    let out = cmd.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "Compiling a plugin needs Node.js. Install it and try again.".to_owned(),
+        _ => format!("Node.js did not start: {e}"),
+    })?;
     if out.status.success() {
         return Ok(());
     }
@@ -4159,6 +4216,21 @@ impl AotPluginHost {
         })
     }
 
+    /// Whether a compiler is installed. Checked again after a few seconds, as views ask on every frame.
+    pub fn can_compile(&self) -> bool {
+        #[cfg(test)]
+        return !self.no_compiler;
+        #[cfg(not(test))]
+        {
+            static FOUND: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+            let mut found = FOUND.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match *found {
+                Some((at, known)) if at.elapsed() < Duration::from_secs(5) => known,
+                _ => found.insert((Instant::now(), find_compiler_script().is_some())).1,
+            }
+        }
+    }
+
     pub fn compiling(&self) -> usize {
         self.compiling
     }
@@ -4196,7 +4268,9 @@ impl AotPluginHost {
             .name(format!("aot-build-{plugin_id}"))
             .spawn(move || {
                 crate::perf::lower_worker_thread_priority();
-                let releases = release_library_dirs();
+                // Who sets a compiler wants to see what it builds.
+                let releases =
+                    if !automatic && explicit_compiler().is_some() { Vec::new() } else { release_dirs() };
                 let result = resolve_plugin(
                     &id,
                     &plugin_dir,
@@ -4205,9 +4279,15 @@ impl AotPluginHost {
                     automatic,
                     compile_client,
                 );
+                // Nobody asked to compile, and the plugin page tells what is missing.
+                let result = match result {
+                    Err(error) if automatic && error == NO_COMPILER => Ok(None),
+                    result => result,
+                };
                 let _ = tx.send(CompileResult {
                     epoch,
                     plugin_id: id,
+                    automatic,
                     result,
                 });
                 ctx.request_repaint();
@@ -4225,8 +4305,9 @@ impl AotPluginHost {
         }
     }
 
-    /// Reports whether a finished load ran the compiler so cache hits stay silent.
-    pub fn poll_compiles(&mut self, load: bool) -> Vec<(String, Result<bool, String>)> {
+    /// Finished loads, each with what to tell the user about it. Automatic loads that did not run the
+    /// compiler stay silent.
+    pub fn poll_compiles(&mut self, load: bool) -> Vec<(String, Result<Option<&'static str>, String>)> {
         let mut results = Vec::new();
         while let Ok(done) = self.compile_rx.try_recv() {
             self.compiling -= 1;
@@ -4237,11 +4318,11 @@ impl AotPluginHost {
             let result = match done.result {
                 Ok(_) if !load => {
                     self.unload(&done.plugin_id);
-                    Ok(false)
+                    Ok(None)
                 }
                 Ok(None) => {
                     entry.status = AotLoadStatus::Idle;
-                    Ok(false)
+                    Ok(None)
                 }
                 Ok(Some(loaded)) => {
                     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -4251,7 +4332,11 @@ impl AotPluginHost {
                     entry.so_path = Some(loaded.path);
                     entry.status = AotLoadStatus::Loaded;
                     entry.output = None;
-                    Ok(loaded.built)
+                    Ok(if loaded.built {
+                        Some("Compiled")
+                    } else {
+                        (!done.automatic).then_some("Loaded")
+                    })
                 }
                 Err(err) => {
                     entry.status = AotLoadStatus::Failed(err.clone());
@@ -4493,8 +4578,10 @@ mod tests {
         let name = library_name("demo", &digest);
         let expected_tag = format!("v1-{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         assert_eq!(name, format!("demo.{expected_tag}-{digest}.{}", std::env::consts::DLL_EXTENSION));
-        let library = release.join(&name);
-        let checksum = release.join(format!("{name}.sha256"));
+        let libraries = release.join("aot-plugins");
+        fs::create_dir(&libraries).unwrap();
+        let library = libraries.join(&name);
+        let checksum = libraries.join(format!("{name}.sha256"));
         let c = root.join("plugin.c");
         fs::write(&c, "void paseo_plugin_eval(void) {} void paseo_plugin_free(void) {}").unwrap();
         let build = |out: &Path| {
@@ -4509,6 +4596,10 @@ mod tests {
             Err("compile".into())
         });
         assert_eq!(load().unwrap().unwrap().path, library);
+        let asked = resolve_plugin("demo", &dir, &releases, Some(&cache), false, |_, _| {
+            panic!("the release has this library")
+        });
+        assert_eq!(asked.unwrap().unwrap().path, library);
         assert!(!cache.exists());
         fs::write(&helper, "modified").unwrap();
         assert_eq!(load().err().as_deref(), Some("compile"));
@@ -4518,11 +4609,11 @@ mod tests {
                 continue;
             }
             let other = name.replace(&expected_tag, wrong);
-            let sum = release.join(format!("{other}.sha256"));
-            fs::rename(&library, release.join(&other)).unwrap();
+            let sum = libraries.join(format!("{other}.sha256"));
+            fs::rename(&library, libraries.join(&other)).unwrap();
             fs::rename(&checksum, &sum).unwrap();
             assert_eq!(load().err().as_deref(), Some("compile"));
-            fs::rename(release.join(other), &library).unwrap();
+            fs::rename(libraries.join(other), &library).unwrap();
             fs::rename(sum, &checksum).unwrap();
         }
         fs::write(&checksum, "bad").unwrap();
@@ -4545,7 +4636,7 @@ mod tests {
     }
 
     #[test]
-    fn release_library_dirs_discovers_colocated_and_managed_current_releases() {
+    fn release_dirs_discovers_colocated_and_managed_current_releases() {
         use std::fs;
         let root = std::env::temp_dir().join(format!("hexu-ui-rel-dirs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -4561,23 +4652,23 @@ mod tests {
         fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
         fs::write(&app_exe, "").unwrap();
 
-        let found = release_library_dirs_from(Some(&app_exe), Some(&prefix), None);
-        assert_eq!(found, vec![rel.canonicalize().unwrap().join("aot-plugins")]);
+        let found = release_dirs_from(Some(&app_exe), Some(&prefix), None);
+        assert_eq!(found, vec![rel.canonicalize().unwrap()]);
 
         // Co-located exe beside `.hexu-tag` is returned first and deduplicated.
         let colocated_exe = rel.join("hexu-ui");
         fs::write(&colocated_exe, "").unwrap();
-        let colocated = release_library_dirs_from(Some(&colocated_exe), Some(&prefix), None);
-        assert_eq!(colocated, vec![rel.canonicalize().unwrap().join("aot-plugins")]);
+        let colocated = release_dirs_from(Some(&colocated_exe), Some(&prefix), None);
+        assert_eq!(colocated, vec![rel.canonicalize().unwrap()]);
 
         // Reject path traversal inside `current`.
         fs::write(opt.join("current"), "../escape\n").unwrap();
-        assert!(release_library_dirs_from(Some(&app_exe), Some(&prefix), None).is_empty());
+        assert!(release_dirs_from(Some(&app_exe), Some(&prefix), None).is_empty());
 
         // Reject release directories missing `.hexu-tag`.
         fs::write(opt.join("current"), "paseo-0.23.2-porffor-windows-x64\n").unwrap();
         fs::remove_file(rel.join(".hexu-tag")).unwrap();
-        assert!(release_library_dirs_from(Some(&app_exe), Some(&prefix), None).is_empty());
+        assert!(release_dirs_from(Some(&app_exe), Some(&prefix), None).is_empty());
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -4587,7 +4678,7 @@ mod tests {
     #[ignore = "requires HEXU_UI_TEST_RELEASE pointing to the precompiled release"]
     fn load_staged_plugins_without_porffor() {
         let root = PathBuf::from(std::env::var_os("HEXU_UI_TEST_RELEASE").unwrap());
-        let releases = [root.join("aot-plugins")];
+        let releases = [root.clone()];
         let mut plugins = Vec::new();
         for dir in std::fs::read_dir(root.join("plugins")).unwrap() {
             let dir = dir.unwrap().path();
@@ -4658,6 +4749,7 @@ mod tests {
         host.compile_tx.send(CompileResult {
             epoch: 0,
             plugin_id: "demo".into(),
+            automatic: true,
             result: Err("stale build".into()),
         }).unwrap();
         assert!(host.poll_compiles(true).is_empty());
@@ -4679,6 +4771,7 @@ mod tests {
         host.compile_tx.send(CompileResult {
             epoch: 0,
             plugin_id: "demo".into(),
+            automatic: true,
             result: Ok(None),
         }).unwrap();
         let ctx = egui::Context::default();
@@ -4720,7 +4813,7 @@ mod tests {
         }
         let manifest_dir = copy.join("native/hexu-ui");
         let find = |exe: &Path| {
-            let found = compiler_script_in(Some(exe), &manifest_dir, Some(&cwd));
+            let found = compiler_script_in(Some(exe), &[], &manifest_dir, Some(&cwd));
             found.map(|path| path.canonicalize().unwrap())
         };
         let real = |root: &Path| Some(script(root).canonicalize().unwrap());
@@ -4731,6 +4824,128 @@ mod tests {
         std::fs::remove_file(script(&copy)).unwrap();
         assert_eq!(find(Path::new("/usr/bin/hexu-ui")), real(&cwd), "the copy is gone");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_compiler_of_the_installed_hexu_server_is_found() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("hexu-ui-runtime-compiler-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let release = root.join("opt/hexu/release-1");
+        let runtime = release.join("plugin-runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(release.join(".hexu-tag"), "hexu-server-v1.0.4\n").unwrap();
+        fs::write(root.join("opt/hexu/current"), "release-1\n").unwrap();
+        let cwd = root.join("checkout");
+        fs::create_dir_all(cwd.join("scripts")).unwrap();
+        fs::write(cwd.join("scripts").join(COMPILER_SCRIPT), "").unwrap();
+        let none = root.join("none");
+        let find = |exe: &Path, cwd: Option<&Path>| {
+            let releases = release_dirs_from(Some(exe), Some(&root), None);
+            compiler_script_in(Some(exe), &releases, &none, cwd)
+        };
+        let beside = release.join("hexu-ui");
+        fs::write(&beside, "").unwrap();
+        let elsewhere = root.join("bin/hexu-ui");
+        assert_eq!(find(&beside, None), None, "a server without the compiler");
+
+        let script = runtime.join(COMPILER_SCRIPT);
+        fs::write(&script, "").unwrap();
+        let script = script.canonicalize().unwrap();
+        assert_eq!(find(&beside, None), Some(script.clone()));
+        assert_eq!(find(&elsewhere, None), Some(script.clone()), "hexu-ui is not in the release");
+        assert_eq!(find(&beside, Some(&cwd)), Some(script), "the current folder comes last");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    #[test]
+    fn the_manager_that_hexu_ui_installs_uses_the_library_of_the_release() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("hexu-ui-manager-aot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled-plugins/manager");
+        let client = fs::read_to_string(bundled.join("index.client.tsx")).unwrap();
+        let installed = root.join("plugins/.hexu-ui/manager");
+        let release = root.join("release");
+        let shipped = release.join("plugins/manager");
+        for (dir, manifest) in [
+            (&installed, r#"{"id":"manager","bundleVersion":10}"#),
+            (&shipped, r#"{"id":"manager","bundleVersion":9,"media":["assets/a.png"]}"#),
+        ] {
+            fs::create_dir_all(dir.join("server")).unwrap();
+            fs::write(dir.join("index.client.tsx"), &client).unwrap();
+            fs::write(dir.join("paseo-plugin.json"), manifest).unwrap();
+            fs::write(dir.join("server/settings.ts"), manifest).unwrap();
+        }
+        let digest = crate::manager::plugin_digest(&shipped).unwrap();
+        assert_ne!(crate::manager::plugin_digest(&installed).unwrap(), digest);
+        let libraries = release.join("aot-plugins");
+        fs::create_dir(&libraries).unwrap();
+        let name = library_name("manager", &digest);
+        let library = libraries.join(&name);
+        let c = root.join("plugin.c");
+        fs::write(&c, "void paseo_plugin_eval(void) {} void paseo_plugin_free(void) {}").unwrap();
+        let shared = if cfg!(target_os = "macos") { "-dynamiclib" } else { "-shared" };
+        assert!(Command::new("cc").args([shared, "-fPIC", "-o"]).arg(&library).arg(&c)
+            .status().expect("cc is required for the plugin fixture").success());
+        fs::write(libraries.join(format!("{name}.sha256")), library_hash(&library).unwrap()).unwrap();
+
+        let cache = root.join("cache");
+        let load = |id: &str, automatic| {
+            resolve_plugin(id, &installed, std::slice::from_ref(&release), Some(&cache), automatic,
+                |_, _| Err(NO_COMPILER.into())).map(|found| found.unwrap().path)
+        };
+        for automatic in [true, false] {
+            assert_eq!(load("manager", automatic).as_ref(), Ok(&library));
+            assert_eq!(load("paseo-manager", automatic).as_ref(), Ok(&library));
+        }
+        assert!(!cache.exists());
+        assert!(load("other", true).is_err(), "only the Manager has two publishers");
+
+        let manifest = installed.join("paseo-plugin.json");
+        fs::write(&manifest, r#"{"id":"manager","managerActions":{"a":{}}}"#).unwrap();
+        assert!(load("manager", true).is_err(), "other actions");
+        fs::write(&manifest, r#"{"id":"manager"}"#).unwrap();
+        assert!(load("manager", true).is_ok());
+        for source in ["export default () => 1;", "import { a } from \"./shared/a\"; export default a;"] {
+            fs::write(installed.join("index.client.tsx"), source).unwrap();
+            assert!(load("manager", true).is_err(), "another client");
+        }
+        fs::write(shipped.join("index.client.tsx"), "import { a } from \"./shared/a\"; export default a;").unwrap();
+        assert!(load("manager", true).is_err(), "the imported file can differ");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn without_a_compiler_only_a_request_to_compile_fails_and_says_what_to_install() {
+        if find_compiler_script().is_some() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("hexu-ui-no-compiler-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.client.tsx"), "export default () => {};").unwrap();
+        let error = compile_client(&root.join("index.client.tsx"), &root.join("out")).unwrap_err();
+        assert!(error.contains("Install hexu-server"), "{error}");
+        assert!(!error.contains(".mjs"), "{error}");
+        let ctx = egui::Context::default();
+        for automatic in [true, false] {
+            let mut host = AotPluginHost::default();
+            host.start_load("demo".into(), root.clone(), ctx.clone(), automatic).unwrap();
+            let started = Instant::now();
+            let done = loop {
+                let done = host.poll_compiles(true);
+                if !done.is_empty() {
+                    break done;
+                }
+                assert!(started.elapsed() < Duration::from_secs(5), "the load did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let expected = if automatic { Ok(None) } else { Err(NO_COMPILER.to_owned()) };
+            assert_eq!(done, [("demo".to_owned(), expected)]);
+            assert!(!host.needs_load("demo"), "it does not try again on every frame");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

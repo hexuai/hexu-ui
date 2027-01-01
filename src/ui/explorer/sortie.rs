@@ -45,6 +45,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             crate::ui::plugins::compiling_page(ui, p, "Sortie");
             return;
         }
+        AotLoadStatus::Idle if !state.aot_plugins.can_compile() => {
+            empty_state(ui, p, Icon::Server, "Sortie is not loaded", crate::plugin_aot::NO_COMPILER, None);
+            return;
+        }
         AotLoadStatus::Idle => {
             setup(ui, state, p, "Set up Sortie",
                 "Compile Sortie to manage machines for this branch.");

@@ -364,6 +364,7 @@ struct UiProblem {
 /// problem.
 fn compiled_ui_problem(
     compiled_on: bool,
+    can_compile: bool,
     status: Option<&AotPluginStatusView>,
 ) -> Option<UiProblem> {
     let problem = |text: &str, compile| UiProblem { text: text.to_owned(), failed: false, compile };
@@ -374,12 +375,13 @@ fn compiled_ui_problem(
     match &status.status {
         AotLoadStatus::Loaded => None,
         AotLoadStatus::Idle if status.so_path.is_some() => None,
+        AotLoadStatus::Idle if !can_compile => Some(problem(crate::plugin_aot::NO_COMPILER, false)),
         AotLoadStatus::Idle => Some(problem("Its UI is not compiled yet.", true)),
         AotLoadStatus::Compiling => Some(problem("Compiling its UI", false)),
         AotLoadStatus::Failed(error) => Some(UiProblem {
             text: format!("Its UI failed: {}", single_line_summary(error, 600)),
             failed: true,
-            compile: true,
+            compile: can_compile,
         }),
     }
 }
@@ -412,7 +414,11 @@ impl<'a> Shown<'a> {
             }
             PluginUiMode::Plugin if entry.has_code && entry.runs() => {
                 let status = view.aot.status_view(entry.id);
-                let problem = compiled_ui_problem(config.experimental_aot_plugins, status.as_ref());
+                let problem = compiled_ui_problem(
+                    config.experimental_aot_plugins,
+                    view.aot.can_compile(),
+                    status.as_ref(),
+                );
                 let loaded = status
                     .filter(|status| problem.is_none() && status.status == AotLoadStatus::Loaded);
                 let own = || view.aot.output_for(entry.id).into_iter().flat_map(|out| &out.themes);
@@ -1519,7 +1525,7 @@ fn show_buttons(
             let restart = PluginAction::Reload(entry.id.to_owned());
             button(ui, kind(), Icon::RotateCcw, "Restart", restart);
         }
-        if shown.loaded.is_some() {
+        if shown.loaded.is_some() && view.aot.can_compile() {
             let compile = PluginAction::CompileAot(entry.id.to_owned());
             button(ui, kind(), Icon::Wrench, "Recompile", compile);
         }
@@ -1611,14 +1617,16 @@ fn show_compiler(
     );
     card(ui, p, |ui| {
         let on = config.experimental_aot_plugins;
+        let can_compile = view.aot.can_compile();
         let folder = home_relative(&AppConfig::aot_cache_dir());
         let summary = match (on, with_code) {
             (false, _) => "Off. Turn on Compiled plugins in Experimental to build and load them.".to_owned(),
+            (true, _) if !can_compile => crate::plugin_aot::NO_COMPILER.to_owned(),
             (true, 0) => "No enabled plugin has client code.".to_owned(),
             (true, _) => format!("{} with client code. Local builds are in {folder}.", plural(with_code, "plugin")),
         };
         setting_row(ui, p, "Build from source", &summary, |ui| {
-            ui.add_enabled_ui(on && with_code > 0 && view.aot.compiling() == 0, |ui| {
+            ui.add_enabled_ui(on && can_compile && with_code > 0 && view.aot.compiling() == 0, |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Compile all").show(ui, p).clicked() {
                     action.plugin_action = Some(PluginAction::CompileAllAot);
                 }
@@ -1753,7 +1761,7 @@ mod tests {
     #[test]
     fn a_plugin_row_offers_to_compile_only_where_that_helps() {
         let problem = |on, status: Option<AotPluginStatusView>| {
-            compiled_ui_problem(on, status.as_ref()).map(|p| (p.failed, p.compile))
+            compiled_ui_problem(on, true, status.as_ref()).map(|p| (p.failed, p.compile))
         };
         assert_eq!(problem(false, None), Some((false, false)));
         assert_eq!(problem(true, None), None, "the app has not looked for a library yet");
@@ -1762,7 +1770,11 @@ mod tests {
         assert_eq!(problem(true, Some(status(AotLoadStatus::Idle, false))), Some((false, true)));
         assert_eq!(problem(true, Some(status(AotLoadStatus::Compiling, false))), Some((false, false)));
         let failed = AotLoadStatus::Failed("no such file".into());
-        assert_eq!(problem(true, Some(status(failed, true))), Some((true, true)));
+        assert_eq!(problem(true, Some(status(failed.clone(), true))), Some((true, true)));
+        let without = |status| compiled_ui_problem(true, false, Some(&status)).unwrap();
+        let idle = without(status(AotLoadStatus::Idle, false));
+        assert_eq!((idle.text.as_str(), idle.compile), (crate::plugin_aot::NO_COMPILER, false));
+        assert!(!without(status(failed, true)).compile, "no compiler is installed");
     }
 
     #[test]

@@ -1804,6 +1804,9 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
                     return;
                 }
                 AotLoadStatus::Loaded => ("Loading", "The plugin is starting."),
+                AotLoadStatus::Idle if !state.aot_plugins.can_compile() => {
+                    ("Not loaded", crate::plugin_aot::NO_COMPILER)
+                }
                 AotLoadStatus::Idle => ("Not loaded", "The plugin loads once the daemon has listed it."),
             };
             empty_state(ui, &p, Icon::Puzzle, title, detail, None);

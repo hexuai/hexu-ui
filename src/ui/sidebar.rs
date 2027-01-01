@@ -1657,7 +1657,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
 }
 
 fn plugin_recompile_state(state: &AppState, plugin_id: &str) -> Option<bool> {
-    if plugin_id == crate::cua::PLUGIN {
+    if plugin_id == crate::cua::PLUGIN || !state.aot_plugins.can_compile() {
         return None;
     }
     let installed = state
