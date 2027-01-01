@@ -40,7 +40,7 @@ use std::time::Duration;
 pub const PLUGIN_ID: &str = "hexu-ui-bug-reports";
 pub const TRIAGE_SKILL: &str = include_str!("../skills/hexu-ui-bug-triage/SKILL.md");
 pub const FIX_SKILL: &str = include_str!("../skills/hexu-ui-bug-fix/SKILL.md");
-const HOME_REPOSITORY: &str = "maci0/hexu";
+const HOME_REPOSITORY: &str = "maci0/hexu-ui";
 /// The folder in the state folder.
 const FOLDER: &str = "bug-reports";
 const FILE: &str = "cases.json";
@@ -196,7 +196,7 @@ impl Settings {
         if self.fix == Consent::Off {
             self.pull = Consent::Off;
         }
-        if !github::is_repository_name(&self.repository) {
+        if self.repository == "maci0/hexu" || !github::is_repository_name(&self.repository) {
             self.repository = HOME_REPOSITORY.into();
         }
         self.daily = self.daily.clamp(1, 20);
@@ -930,7 +930,7 @@ impl Desk {
     /// build needs is downloaded before. If that fails, the agent finds out and says so.
     fn sandbox(&self, case: &Case, place: &Path) -> Option<Sandbox> {
         let run = case.run.as_ref().filter(|run| run.confined)?;
-        for folder in ["source/native/hexu-ui", "source/native/hexu-ui/mobile"].map(|folder| place.join(folder)) {
+        for folder in ["source", "source/mobile"].map(|folder| place.join(folder)) {
             if folder.join("Cargo.toml").is_file() && !self.cancelled.load(Relaxed) {
                 let fetched = tools::run(tools::cargo().args(["fetch", "--locked", "--quiet"]).current_dir(&folder), DOWNLOAD);
                 let _ = fetched.inspect_err(|error| log::info!("the agent has to do without some crates: {error}"));
