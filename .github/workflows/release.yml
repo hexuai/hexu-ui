@@ -361,6 +361,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Provide GitHub CLI when missing
+        shell: bash
+        run: |
+          if ! command -v gh >/dev/null; then
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz -o gh.tar.gz
+            echo "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  gh.tar.gz" | sha256sum -c -
+            tar -xzf gh.tar.gz gh_2.108.0_linux_amd64/bin/gh
+            echo "$RUNNER_TEMP/gh_2.108.0_linux_amd64/bin" >> "$GITHUB_PATH"
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: hexu-ui-release-required-*
