@@ -19,7 +19,7 @@ flowchart LR
 
 The Paseo backend continues to handle wire protocol, authentication, and pairing in 1.0. The UI's Paseo adapter uses JSON over WebSocket and supports negotiated binary framing on native clients. It can also connect directly to upstream Paseo for interoperability.
 
-Future backends can use the same UI and gateway endpoint by implementing the server's `Backend` trait and honoring the client protocol. See the [server architecture](https://github.com/maci0/hexu-server/blob/main/docs/architecture.md) for the gateway and backend contract and the [Hexu roadmap](https://github.com/maci0/hexu/blob/main/docs/roadmap.md) for planned changes.
+Future backends can use the same UI and gateway endpoint by implementing the server's `Backend` trait and honoring the client protocol. See the [server architecture](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md) for the gateway and backend contract and the [Hexu roadmap](https://github.com/hexuai/hexu/blob/main/docs/roadmap.md) for planned changes.
 
 ## Rendering and hot paths
 
@@ -35,7 +35,7 @@ Future backends can use the same UI and gateway endpoint by implementing the ser
 | WebAssembly | `web/bridge.rs` (`hexu_ui_web`) | [Browser build](../web/README.md) targeting `wasm32-unknown-unknown` (WebGL2/WebGPU) |
 | Mobile core | `mobile/` (`hexu-ui-mobile`) | [iOS and Android](../mobile/README.md) reuse the shared protocol and transport code through FFI |
 
-[`skills/`](../skills/) contains the self-contained UI skills. Desktop packages publish under `hexu-ui-v*` on the [UI release track](https://github.com/maci0/hexu-ui/releases), independently of the CLI and the server's `hexu-server-v1.0.0` release.
+[`skills/`](../skills/) contains the self-contained UI skills. Desktop packages publish under `hexu-ui-v*` on the [UI release track](https://github.com/hexuai/hexu-ui/releases), independently of the CLI and the server's `hexu-server-v1.0.0` release.
 
 ## Compile-time assets (`build.rs`)
 

@@ -671,7 +671,7 @@ mod tests {
             "commit 5993adf0123456789abcdef0123456789abcdef0 in 0.23.0",
             "Bug ID: hexu-ui-0123456789abcdef",
             "ws://127.0.0.1:6767/ws and /new",
-            "https://github.com/maci0/hexu/issues/12",
+            "https://github.com/hexuai/hexu/issues/12",
             "maci0 is not jane2",
         ] {
             assert_eq!(clean(text), text);

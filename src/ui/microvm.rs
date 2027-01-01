@@ -20,9 +20,9 @@ use fastframe_fonts::Weight;
 use std::path::Path;
 
 const CHECKING_SMOLVM: &str = "Checking smolvm";
-const GUIDE: &str = "https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md";
-const LOGIN_GUIDE: &str = "https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md#log-in-inside-the-machine";
-const LOCAL_BUILD: &str = "https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md#build-an-image-with-tools";
+const GUIDE: &str = "https://github.com/hexuai/hexu/blob/main/docs/research/agent-microvms.md";
+const LOGIN_GUIDE: &str = "https://github.com/hexuai/hexu/blob/main/docs/research/agent-microvms.md#log-in-inside-the-machine";
+const LOCAL_BUILD: &str = "https://github.com/hexuai/hexu/blob/main/docs/research/agent-microvms.md#build-an-image-with-tools";
 const ALPINE_NOTICE: &str = "The default image is Alpine Linux. Programs that need glibc do not run there, and Git, curl and ripgrep are missing.";
 
 fn guide_button(ui: &mut Ui, p: &Palette, label: &str, url: &str) {
