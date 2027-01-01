@@ -1,4 +1,5 @@
 mod accounts;
+pub(crate) mod activity_inspector;
 pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;

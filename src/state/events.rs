@@ -1299,6 +1299,7 @@ impl AppState {
                     self.finish_archive(target, result);
                 }
                 DaemonEvent::AgentRemove(id) => {
+                    self.activity_inspector.forget(&id);
                     self.budget_notices.remove(&id);
                     if self.agents.contains_key(&id)
                         && self.pending_archives.contains(&ArchiveTarget::Agent(id.clone()))
@@ -1501,6 +1502,12 @@ impl AppState {
                     self.manager_turn_ended(ctx, &agent_id, outcome);
                 }
                 DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    let step_ms = self.timelines.get(&agent_id).and_then(|timeline| timeline.live_step_duration(&live));
+                    if self.activity_inspector.observe(&agent_id, &live, step_ms)
+                        && !self.timelines.contains_key(&agent_id)
+                    {
+                        self.changes.rows(&agent_id, 0);
+                    }
                     if self.manager.agent_id.as_ref() == Some(&agent_id) {
                         self.manager.log.item(&live.item);
                     }
