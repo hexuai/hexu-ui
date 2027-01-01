@@ -60,12 +60,13 @@ pub enum Ask {
     WithdrawQueued { agent_id: String, message_id: String, edit: bool, fallback_text: Option<String> },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
+    ForkTurn { agent_id: String, message_id: String },
     Commands(CommandTarget),
     /// Files and folders in `cwd` that match `query`.
     Files { cwd: String, query: String },
     /// Where the history of an agent has `query`, from `cursor` on.
     FindInHistory { agent_id: String, query: String, cursor: Option<u64> },
-    SearchConversation { agent_id: String, query: String, generation: u64 },
+    SearchTranscripts { query: String, generation: u64, limit: usize },
     /// What an archive of the workspaces would stop or delete, for a removal that waits for it.
     InspectArchive { removal: Removal, workspace_ids: Vec<String> },
     /// Archives a workspace. The warnings of the daemon stop it unless it is forced.
@@ -76,6 +77,10 @@ pub enum Ask {
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
+    TerminalHandoff {
+        terminal_id: String,
+        owner: Option<crate::protocol::TerminalControlOwner>,
+    },
     Rename { target: RenameTarget, name: String },
     /// Sessions of a provider that Paseo does not list, for the search that `generation` counts.
     ImportableSessions { provider: String, cwd: Option<String>, query: String, limit: u32, generation: u64 },

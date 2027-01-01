@@ -369,6 +369,127 @@ impl LinkOpenTarget {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarSection {
+    Manager,
+    Tasks,
+    Inbox,
+    Working,
+    Tools,
+}
+
+impl SidebarSection {
+    pub const ALL: [Self; 5] = [Self::Manager, Self::Tasks, Self::Inbox, Self::Working, Self::Tools];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolCategory {
+    Work,
+    Skills,
+    Views,
+    System,
+    Safety,
+    Plugins,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarStart {
+    #[default]
+    Remember,
+    Expanded,
+    Collapsed,
+}
+
+impl SidebarStart {
+    pub const ALL: [Self; 3] = [Self::Remember, Self::Expanded, Self::Collapsed];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Remember => "Remember",
+            Self::Expanded => "Expanded",
+            Self::Collapsed => "Collapsed",
+        }
+    }
+
+    pub fn open(self, previous: bool) -> bool {
+        match self {
+            Self::Remember => previous,
+            Self::Expanded => true,
+            Self::Collapsed => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SidebarFold {
+    pub visible: bool,
+    pub start: SidebarStart,
+}
+
+impl Default for SidebarFold {
+    fn default() -> Self {
+        Self { visible: true, start: SidebarStart::Remember }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SidebarConfig {
+    pub order: [SidebarSection; 5],
+    pub inbox: SidebarFold,
+    pub working: SidebarFold,
+    pub tools: SidebarFold,
+    pub show_badges: bool,
+    pub hidden_categories: BTreeSet<ToolCategory>,
+    pub hidden_tools: BTreeSet<String>,
+    pub pinned_tools: BTreeSet<String>,
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        Self {
+            order: SidebarSection::ALL,
+            inbox: SidebarFold::default(),
+            working: SidebarFold::default(),
+            tools: SidebarFold::default(),
+            show_badges: true,
+            hidden_categories: BTreeSet::new(),
+            hidden_tools: BTreeSet::new(),
+            pinned_tools: BTreeSet::new(),
+        }
+    }
+}
+
+impl SidebarConfig {
+    pub fn initial_folds(&self, [inbox, working, tools]: [bool; 3]) -> [bool; 3] {
+        [self.inbox.start.open(inbox), self.working.start.open(working), self.tools.start.open(tools)]
+    }
+
+    /// Hiding a category or tool preserves its pins for the next time it is shown.
+    pub fn tool_visible(&self, category: ToolCategory, key: &str) -> bool {
+        !self.hidden_categories.contains(&category) && !self.hidden_tools.contains(key)
+    }
+
+    pub fn set_tool_visible(&mut self, key: &str, visible: bool) {
+        if visible {
+            self.hidden_tools.remove(key);
+        } else {
+            self.hidden_tools.insert(key.to_owned());
+        }
+    }
+
+    pub fn toggle_pin(&mut self, key: &str) {
+        if !self.pinned_tools.remove(key) {
+            self.set_tool_visible(key, true);
+            self.pinned_tools.insert(key.to_owned());
+        }
+    }
+}
+
 /// Official Paseo workspace sort modes plus Alphabetical A–Z / Z–A.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1261,6 +1382,7 @@ impl TitlebarStyle {
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GraphMode {
+    Unix3d,
     Guild,
     Platinum,
     Sortie,
@@ -1332,6 +1454,8 @@ pub struct AppConfig {
     pub split_pane_gap: u8,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
+    #[serde(default = "default_true")]
+    pub spellcheck: bool,
     #[serde(default = "default_content_font_size")]
     pub content_font_size: f32,
     #[serde(default = "default_code_font_size")]
@@ -1348,6 +1472,8 @@ pub struct AppConfig {
     pub density: DensityPreset,
     #[serde(default = "default_true")]
     pub nested_workspaces: bool,
+    #[serde(default)]
+    pub sidebar: SidebarConfig,
     #[serde(default)]
     pub sidebar_sort: SidebarSort,
     pub sidebar_trailing: SidebarTrailing,
@@ -1420,6 +1546,8 @@ pub struct AppConfig {
     /// mute state when recording ends.
     #[serde(default = "default_true")]
     pub mute_output_while_dictating: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation_input_device: Option<String>,
     /// Keeps Manager Ctrl+Space and chat hold-Space transcripts as drafts.
     #[serde(default)]
     pub review_manager_dictation_before_send: bool,
@@ -1580,6 +1708,7 @@ impl Default for AppConfig {
             terminal_theme: TerminalTheme::Dark,
             split_pane_gap: DEFAULT_SPLIT_PANE_GAP,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
+            spellcheck: true,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
@@ -1590,6 +1719,7 @@ impl Default for AppConfig {
             onboarding_preset: OnboardingPreset::default(),
             density: DensityPreset::Compact,
             nested_workspaces: true,
+            sidebar: SidebarConfig::default(),
             sidebar_sort: SidebarSort::StatusPriority,
             sidebar_trailing: SidebarTrailing::Timestamp,
             workspace_names: WorkspaceNames::Title,
@@ -1620,6 +1750,7 @@ impl Default for AppConfig {
             chat_display: ChatDisplay::Full,
             space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
             mute_output_while_dictating: true,
+            dictation_input_device: None,
             review_manager_dictation_before_send: false,
             instant_manager_commands: true,
             log_manager_requests: true,
@@ -1664,6 +1795,23 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Reset only the controls in Settings > Sidebar. Leave plugin modes and workspace pins alone.
+    pub fn reset_sidebar(&mut self) {
+        let defaults = Self::default();
+        self.sidebar = defaults.sidebar;
+        self.density = defaults.density;
+        self.sidebar_sort = defaults.sidebar_sort;
+        self.workspace_names = defaults.workspace_names;
+        self.sidebar_trailing = defaults.sidebar_trailing;
+        self.manager_pinned = defaults.manager_pinned;
+        self.manager_name = defaults.manager_name;
+        self.better_paseo.sidebar_tasks_card = defaults.better_paseo.sidebar_tasks_card;
+        self.sidebar_show_agents = defaults.sidebar_show_agents;
+        self.list_subagents = defaults.list_subagents;
+        self.show_cpu_use = defaults.show_cpu_use;
+        self.nested_workspaces = defaults.nested_workspaces;
+    }
+
     /// Whether new releases are installed and restarted into without a click.
     pub const fn updates_automatically(&self) -> bool {
         self.download_updates && self.restart_on_update
@@ -1927,6 +2075,9 @@ impl AppConfig {
 
     /// Clamps numeric fields to valid Paseo bounds.
     pub fn clamp(&mut self) {
+        if !SidebarSection::ALL.iter().all(|section| self.sidebar.order.contains(section)) {
+            self.sidebar.order = SidebarSection::ALL;
+        }
         self.max_fps = self.max_fps.map(clamp_max_fps);
         self.split_pane_gap = self.split_pane_gap.min(MAX_SPLIT_PANE_GAP);
         self.ui_font_size = self
@@ -2017,6 +2168,11 @@ impl AppConfig {
         cfg
     }
 
+    /// Whether [`Self::load_fast`] found settings that it could not read, asked once.
+    pub(crate) fn take_unreadable() -> bool {
+        UNREADABLE.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The settings in `path`, or `None` without the file. One that cannot be read gives the
     /// defaults, and with `keep` it stays as `config.json.broken`.
     fn read(path: &std::path::Path, keep: bool) -> Option<Self> {
@@ -2025,6 +2181,7 @@ impl AppConfig {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
             Err(err) => {
                 if keep {
+                    UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                     crate::session::set_aside(path, &err);
                 }
                 return Some(Self::default());
@@ -2033,6 +2190,7 @@ impl AppConfig {
         Some(serde_json::from_slice(&raw).unwrap_or_else(|err| {
             log::warn!("cannot read the settings in {}: {err}", path.display());
             if keep {
+                UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                 keep_unreadable(path, &raw);
             }
             Self::default()
@@ -2412,6 +2570,8 @@ impl AppConfig {
 
 type ConfigWriterSlot = std::sync::Arc<(std::sync::Mutex<ConfigWriter>, std::sync::Condvar)>;
 
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static CONFIG_WRITER: std::sync::OnceLock<Option<ConfigWriterSlot>> = std::sync::OnceLock::new();
 
 #[derive(Default)]
@@ -2675,6 +2835,73 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn sidebar_defaults_preserve_existing_layout_and_restore_session_folds() {
+        let legacy: AppConfig = serde_json::from_value(json!({"managerPinned": false, "sidebarShowAgents": true})).unwrap();
+        assert!(!legacy.manager_pinned && legacy.sidebar_show_agents);
+        assert_eq!(legacy.sidebar, SidebarConfig::default());
+        assert_eq!(legacy.sidebar.initial_folds([true, false, true]), [true, false, true]);
+        assert!(legacy.sidebar.show_badges && legacy.sidebar.tools.visible);
+        let mut config: AppConfig = serde_json::from_value(json!({
+            "sidebar": {"inbox": {"start": "collapsed"}, "tools": {"start": "expanded"}, "working": {"visible": false}}
+        })).unwrap();
+        assert_eq!(config.sidebar.initial_folds([true, true, false]), [false, true, true]);
+        assert!(config.sidebar.inbox.visible && !config.sidebar.working.visible);
+        config.sidebar.order.swap(0, 4);
+        config.sidebar.show_badges = false;
+        config.sidebar.hidden_categories.insert(ToolCategory::Safety);
+        config.sidebar.toggle_pin("hexu-ui-map");
+        config.sidebar.set_tool_visible("screen:4:demo:logs", false);
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["sidebar"]["order"][0], "tools");
+        assert_eq!(serde_json::from_value::<AppConfig>(saved).unwrap(), config);
+        config.sidebar.order = [SidebarSection::Inbox; 5];
+        config.clamp();
+        assert_eq!(config.sidebar.order, SidebarSection::ALL);
+    }
+
+    #[test]
+    fn sidebar_visibility_keeps_pins_and_reset_preserves_non_sidebar_preferences() {
+        let mut config = AppConfig::default();
+        config.better_paseo.tool_icons = false;
+        config.set_plugin_ui_mode("hexu-ui-skills", PluginUiMode::Off);
+        config.settings_level = SettingsLevel::Expert;
+        let before = config.clone();
+        let key = "hexu-ui-map";
+        let category = ToolCategory::Views;
+        let sidebar = &mut config.sidebar;
+        sidebar.toggle_pin(key);
+        sidebar.hidden_categories.insert(category);
+        assert!(!sidebar.tool_visible(category, key));
+        sidebar.hidden_categories.remove(&category);
+        assert!(sidebar.tool_visible(category, key) && sidebar.pinned_tools.contains(key));
+        sidebar.set_tool_visible(key, false);
+        assert!(!sidebar.tool_visible(category, key));
+        sidebar.toggle_pin(key);
+        assert!(!sidebar.pinned_tools.contains(key) && !sidebar.tool_visible(category, key));
+        sidebar.toggle_pin(key);
+        assert!(sidebar.pinned_tools.contains(key) && sidebar.tool_visible(category, key));
+        sidebar.order.reverse();
+        sidebar.inbox.visible = false;
+        sidebar.tools.start = SidebarStart::Expanded;
+        sidebar.show_badges = false;
+        sidebar.hidden_categories.insert(ToolCategory::Work);
+        sidebar.set_tool_visible("cleanup", false);
+        config.manager_name = "Team".to_owned();
+        config.manager_pinned = false;
+        config.better_paseo.sidebar_tasks_card = false;
+        config.density = DensityPreset::Comfortable;
+        config.workspace_names = WorkspaceNames::Branch;
+        config.sidebar_sort = SidebarSort::CreatedAt;
+        config.sidebar_trailing = SidebarTrailing::None;
+        config.sidebar_show_agents = true;
+        config.list_subagents = true;
+        config.nested_workspaces = false;
+        config.show_cpu_use = false;
+        config.reset_sidebar();
+        assert_eq!(config, before);
+    }
+
+    #[test]
     fn microvm_default_image_is_pinned_and_saved_images_only_change_on_reset() {
         use crate::microvm::DEFAULT_IMAGE;
 
@@ -2812,6 +3039,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(AppConfig::read(&path, true).is_some());
         assert!(!path.exists() && dir.join("config.json.broken").is_dir());
+        assert!(AppConfig::take_unreadable(), "startup says that defaults are in use");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3282,6 +3510,15 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spellcheck_defaults_on_and_roundtrips() {
+        let mut cfg: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(cfg.spellcheck && AppConfig::default().spellcheck);
+        cfg.spellcheck = false;
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(!serde_json::from_str::<AppConfig>(&json).unwrap().spellcheck);
     }
 
     #[test]

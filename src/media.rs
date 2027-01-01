@@ -421,6 +421,12 @@ impl InlineRasterState {
 
 enum InlineRasterJob {
     Lightbox(lightbox_prefetch::Job),
+    OpenLightboxFile {
+        ticket: u64,
+        path: PathBuf,
+        ctx: egui::Context,
+        max_side: u32,
+    },
     #[cfg(test)]
     TestBarrier(crossbeam_channel::Sender<()>),
     TabImages {
@@ -669,6 +675,12 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
         #[cfg(test)]
         InlineRasterJob::TestBarrier(done) => { let _ = done.send(()); }
         InlineRasterJob::Lightbox(job) => lightbox_prefetch::run(job),
+        InlineRasterJob::OpenLightboxFile {
+            ticket,
+            path,
+            ctx,
+            max_side,
+        } => run_open_lightbox_file(&ctx, ticket, &path, max_side),
         InlineRasterJob::TabImages { inputs, result, ctx } => {
             if result.send(collect_tab_images(inputs)).is_ok() {
                 wake_tab_prefetch(&ctx);
@@ -1200,20 +1212,252 @@ fn preview_user_images(
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
-/// Opens a local raster or SVG file in the lightbox.
-pub fn open_image_file(ctx: &egui::Context, path: &Path) {
-    let raw = path.to_string_lossy();
-    let uri = resolve_image_uri(&raw, None);
-    if uri.is_empty() {
+const MAX_LIGHTBOX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const LIGHTBOX_OPEN_TICKET_KEY: &str = "hexu_ui_lightbox_open_ticket";
+static NEXT_LIGHTBOX_OPEN_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Loads a local raster or SVG image off the UI thread and opens it in the lightbox.
+/// Shows a crisp toast if the file does not exist or cannot be decoded.
+pub fn open_image_file_async(ctx: &egui::Context, path: PathBuf) {
+    let ticket = NEXT_LIGHTBOX_OPEN_TICKET.fetch_add(1, Relaxed);
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::unique(LIGHTBOX_OPEN_TICKET_KEY), ticket);
+    });
+    let max_side = ctx.input(|i| i.max_texture_side as u32).clamp(1024, 16384);
+    if let Some(worker) = InlineRasterLoader::global().worker()
+        && worker
+            .try_send(InlineRasterJob::OpenLightboxFile {
+                ticket,
+                path: path.clone(),
+                ctx: ctx.clone(),
+                max_side,
+            })
+            .is_ok()
+    {
         return;
     }
-    let title = path
+    crate::browser::request_toast(
+        ctx,
+        crate::toast::Toast::failed("Could not open image")
+            .detail(crate::display::home_relative(&path)),
+    );
+}
+
+fn run_open_lightbox_file(ctx: &egui::Context, ticket: u64, path: &Path, max_side: u32) {
+    use std::io::Read as _;
+
+    let is_current = || {
+        ctx.data(|d| d.get_temp::<u64>(Id::unique(LIGHTBOX_OPEN_TICKET_KEY))) == Some(ticket)
+    };
+    if !is_current() {
+        return;
+    }
+    let display = crate::display::home_relative(path);
+    let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Image")
         .to_owned();
-    let gallery = LightboxState::single(uri, title, None);
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if is_current() {
+                crate::browser::request_toast(
+                    ctx,
+                    crate::toast::Toast::warning("Image not found").detail(display),
+                );
+            }
+            return;
+        }
+        Err(err) => {
+            if is_current() {
+                crate::browser::request_toast(
+                    ctx,
+                    crate::toast::Toast::failed("Could not open image")
+                        .detail(format!("{display}: {err}")),
+                );
+            }
+            return;
+        }
+    };
+    if !meta.is_file() {
+        if is_current() {
+            crate::browser::request_toast(
+                ctx,
+                crate::toast::Toast::warning("Not an image file").detail(display),
+            );
+        }
+        return;
+    }
+    if meta.len() > MAX_LIGHTBOX_FILE_BYTES {
+        if is_current() {
+            crate::browser::request_toast(
+                ctx,
+                crate::toast::Toast::warning("Image is too large to preview").detail(format!(
+                    "{display} ({})",
+                    crate::diff_cache::format_file_size(meta.len())
+                )),
+            );
+        }
+        return;
+    }
+    let mut raw = Vec::new();
+    let read_result = std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_LIGHTBOX_FILE_BYTES + 1).read_to_end(&mut raw));
+    if let Err(err) = read_result {
+        if is_current() {
+            crate::browser::request_toast(
+                ctx,
+                crate::toast::Toast::failed("Could not read image")
+                    .detail(format!("{display}: {err}")),
+            );
+        }
+        return;
+    }
+    if raw.len() as u64 > MAX_LIGHTBOX_FILE_BYTES {
+        if is_current() {
+            crate::browser::request_toast(
+                ctx,
+                crate::toast::Toast::warning("Image is too large to preview").detail(display),
+            );
+        }
+        return;
+    }
+
+    let uri = crate::browser::path_to_file_url_no_io(path);
+    let is_svg = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+
+    if is_svg {
+        if std::str::from_utf8(&raw).is_err() {
+            if is_current() {
+                crate::browser::request_toast(
+                    ctx,
+                    crate::toast::Toast::failed("Could not open image")
+                        .detail(format!("{name}: invalid SVG text")),
+                );
+            }
+            return;
+        }
+        let plain_opts = resvg::usvg::Options::default();
+        let tree = match resvg::usvg::Tree::from_data(&raw, &plain_opts) {
+            Ok(tree) => tree,
+            Err(err) => {
+                if is_current() {
+                    crate::browser::request_toast(
+                        ctx,
+                        crate::toast::Toast::failed("Could not open image")
+                            .detail(format!("{name}: {err}")),
+                    );
+                }
+                return;
+            }
+        };
+        if !is_current() {
+            return;
+        }
+        let size = tree.size();
+        let title = if size.width() > 0.0 && size.height() > 0.0 {
+            format!("{name} · SVG · {} × {}", size.width().round() as u32, size.height().round() as u32)
+        } else {
+            format!("{name} · SVG")
+        };
+        let bytes: Arc<[u8]> = Arc::from(raw);
+        ctx.forget_image(&uri);
+        let gallery = LightboxState::single(uri, title, Some(bytes));
+        ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
+        wake_preview_panes(ctx);
+        return;
+    }
+
+    let reader = match image::ImageReader::new(std::io::Cursor::new(&raw)).with_guessed_format() {
+        Ok(reader) => reader,
+        Err(err) => {
+            if is_current() {
+                crate::browser::request_toast(
+                    ctx,
+                    crate::toast::Toast::failed("Could not open image")
+                        .detail(format!("{name}: {err}")),
+                );
+            }
+            return;
+        }
+    };
+    let Some(format) = reader.format() else {
+        if is_current() {
+            crate::browser::request_toast(
+                ctx,
+                crate::toast::Toast::failed("Unsupported or invalid image").detail(name),
+            );
+        }
+        return;
+    };
+    let mut reader = reader;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = match reader.decode() {
+        Ok(img) => img,
+        Err(err) => {
+            if is_current() {
+                crate::browser::request_toast(
+                    ctx,
+                    crate::toast::Toast::failed("Could not decode image")
+                        .detail(format!("{name}: {err}")),
+                );
+            }
+            return;
+        }
+    };
+    let (w, h) = (decoded.width(), decoded.height());
+    if w == 0 || h == 0 {
+        if is_current() {
+            crate::browser::request_toast(
+                ctx,
+                crate::toast::Toast::failed("Could not open image")
+                    .detail(format!("{name}: empty dimensions")),
+            );
+        }
+        return;
+    }
+    if !is_current() {
+        return;
+    }
+
+    let animated = is_animated_raster(format, &raw);
+    let bytes: Arc<[u8]> = Arc::from(raw);
+    let title = format!("{name} · {w} × {h}");
+    ctx.forget_image(&uri);
+    let mut gallery = LightboxState::single(uri.clone(), title, Some(Arc::clone(&bytes)));
+    if !animated {
+        let rgba = decoded.into_rgba8();
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+            [w as usize, h as usize],
+            rgba.as_raw(),
+        );
+        let handle = ctx.load_texture(
+            format!("hexu-ui-lightbox:{uri}"),
+            color_image,
+            egui::TextureOptions::LINEAR,
+        );
+        lightbox_prefetch::insert_loaded(ctx, &uri, Some(&bytes), handle.clone());
+        gallery.opening_preview = Some((handle, vec2(w as f32, h as f32)));
+    }
+    if !is_current() {
+        return;
+    }
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
+    wake_preview_panes(ctx);
+}
+
+/// Opens a local raster or SVG file in the lightbox (loads off the UI thread).
+#[allow(dead_code)]
+pub fn open_image_file(ctx: &egui::Context, path: &Path) {
+    open_image_file_async(ctx, path.to_path_buf());
 }
 
 /// Thumbnail dimensions for user message images in chat history.
@@ -1604,19 +1848,7 @@ fn format_dimensions(size: Vec2, is_vector: bool) -> String {
 }
 
 fn local_file_path(uri: &str) -> Option<PathBuf> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = uri;
-        None
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let parsed = url::Url::parse(uri).ok()?;
-        if parsed.scheme() != "file" {
-            return None;
-        }
-        parsed.to_file_path().ok()
-    }
+    crate::browser::parse_file_url(uri)
 }
 
 fn apply_lightbox_zoom(view: &mut LightboxView, factor: f32, anchor: Pos2, center: Pos2) {

@@ -51,6 +51,7 @@ impl AppState {
             self.send_cmd(UiCommand::FetchProviderSubagentTimeline {
                 parent_agent_id: parent_agent_id.to_owned(),
                 subagent_id,
+                before: None,
                 limit: TAIL_LIMIT,
             });
         }
@@ -94,8 +95,26 @@ impl AppState {
         self.send_cmd(UiCommand::FetchProviderSubagentTimeline {
             parent_agent_id: parent_agent_id.to_owned(),
             subagent_id: subagent_id.to_owned(),
+            before: None,
             limit: 100,
         });
+    }
+
+    pub(crate) fn fetch_older_provider_subagent(&mut self, parent_agent_id: &str, subagent_id: &str) {
+        let key = (parent_agent_id.to_owned(), subagent_id.to_owned());
+        if let Some(tl) = self.provider_subagent_timelines.get_mut(&key)
+            && !tl.fetching
+            && !tl.fetching_older
+            && let Some(before) = tl.older.clone()
+        {
+            tl.fetching_older = true;
+            self.send_cmd(UiCommand::FetchProviderSubagentTimeline {
+                parent_agent_id: key.0,
+                subagent_id: key.1,
+                before: Some(before),
+                limit: 100,
+            });
+        }
     }
 
     pub fn selected_subagent_count(&self) -> usize {

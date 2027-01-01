@@ -1,4 +1,4 @@
-//! Live, paged views of the same bodies and direct parent links as the galaxy.
+//! Alternate views of the same bodies and links as the galaxy.
 use super::*;
 use crate::pane::{self, Pane};
 use crate::theme::ui_mono;
@@ -6,25 +6,31 @@ use crate::ui::widgets::{self, ScrollKey};
 use egui::{StrokeKind, pos2, vec2};
 use std::hash::{Hash, Hasher};
 
+pub(super) mod guild;
 mod art;
 mod hive;
 pub(super) mod platinum;
+mod sortie;
+pub(super) mod unix3d;
 
-const MODES: [(GraphMode, Icon, &str, &str); 5] = [
+const MODES: [(GraphMode, Icon, &str, &str); 6] = [
     (GraphMode::Classic, Icon::Globe, "Classic", "Galaxy and replay"),
-    (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
+    (GraphMode::Guild, Icon::Swords, "Guild Hall", "Campaign map and replay"),
     (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop and replay"),
-    (GraphMode::Sortie, Icon::Server, "Sortie", "Context and activity"),
+    (GraphMode::Unix3d, Icon::LayoutGrid, "Unix 3D", "Fly through the filesystem"),
+    (GraphMode::Sortie, Icon::Server, "Sortie", "Cluster traffic and replay"),
     (GraphMode::Spydr, Icon::Hive, "Hive", "Colony and replay"),
 ];
 
 #[derive(Default)]
 pub(super) struct Roster {
+    guild: guild::Hall,
     of: Option<(Option<usize>, bool, u64, u64)>,
     pub(super) version: u64,
     order: Vec<usize>,
     nodes: Vec<Node>,
     hive: hive::Hive,
+    sortie: sortie::Deck,
 }
 
 #[derive(Default)]
@@ -170,6 +176,9 @@ impl Scene<'_> {
     }
 
     pub(super) fn show_roster(&mut self, ui: &mut Ui) -> Option<String> {
+        if *self.mode == GraphMode::Sortie {
+            return sortie::show(self, ui);
+        }
         let mut roster = std::mem::take(&mut self.graph.view.roster);
         if *self.mode == GraphMode::Spydr {
             let open = hive::show(self, ui, &mut roster);
@@ -394,7 +403,7 @@ impl Layout {
                 }
                 104.0
             }
-            GraphMode::Classic => unreachable!(),
+            GraphMode::Classic | GraphMode::Unix3d => unreachable!(),
         };
         let rows = ((grid.height() / ui_row(height)) as usize).clamp(1, 16);
         Self { field, grid, rows, columns, gap }
@@ -449,7 +458,7 @@ impl Board<'_> {
                 art::honeycomb(&p, l, palette);
                 self.cables(&p);
             }
-            GraphMode::Classic => unreachable!(),
+            GraphMode::Classic | GraphMode::Unix3d => unreachable!(),
         }
         let hover_pos = self.ui.input(|i| i.pointer.hover_pos());
         for pos in self.first..self.end {
@@ -515,7 +524,7 @@ impl Board<'_> {
                     GraphMode::Platinum => tile.computer(),
                     GraphMode::Sortie => tile.blade(pos),
                     GraphMode::Spydr => tile.port(pos % 2 == 0 || l.columns == 1),
-                    GraphMode::Classic => unreachable!(),
+                    GraphMode::Classic | GraphMode::Unix3d => unreachable!(),
                 }
                 if focus {
                     outline(&pen, r.shrink(2.0), 3, 2.0, palette.foreground);

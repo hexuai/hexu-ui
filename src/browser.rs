@@ -350,6 +350,7 @@ pub fn spawn_browser_engine_with_profile(
 const PENDING_OPEN_IN_BROWSER_KEY: &str = "hexu_ui_pending_open_in_paseo_browser";
 const PENDING_ISOLATED_PROFILE_OPEN_KEY: &str = "hexu_ui_pending_isolated_profile_open";
 const LINK_OPEN_TARGET_KEY: &str = "hexu_ui_link_open_target";
+const REMOTE_HOST_KEY: &str = "hexu_ui_is_remote_host";
 const PENDING_LINK_TOAST_KEY: &str = "hexu_ui_pending_link_toast";
 
 /// Validated request to open an `http://` or `https://` URL inside a dedicated isolated browser profile.
@@ -644,6 +645,156 @@ pub fn link_open_target(ctx: &egui::Context) -> crate::config::LinkOpenTarget {
         .unwrap_or_default()
 }
 
+/// Records whether `ctx` is currently connected to a remote daemon host.
+pub fn set_remote_host(ctx: &egui::Context, remote: bool) {
+    if is_remote_host(ctx) == remote {
+        return;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(REMOTE_HOST_KEY), remote);
+    });
+}
+
+/// Returns whether `ctx` is currently connected to a remote daemon host.
+pub fn is_remote_host(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(REMOTE_HOST_KEY)))
+        .unwrap_or(false)
+}
+
+/// 1-based line (and optional inclusive end line) parsed from a `#L10`, `#L10-L20`, or `:10` link anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineAnchor {
+    pub start: u32,
+    pub end: Option<u32>,
+}
+
+/// Returns whether `raw` starts with a `file://` URL scheme (ASCII case-insensitive).
+pub fn is_file_url(raw: &str) -> bool {
+    raw.trim()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+}
+
+/// Returns whether `path` has an image extension that hexu-ui opens in its native lightbox.
+pub fn is_image_file_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "avif" | "svg"
+            )
+        })
+}
+
+/// Returns whether `path` should open in hexu-ui's embedded browser tab (`html`, `htm`, `pdf`).
+pub fn is_browser_file_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "html" | "htm" | "pdf"))
+}
+
+/// Returns whether `path` is a Markdown document (`md`, `markdown`, `mdx`).
+pub fn is_markdown_file_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
+}
+
+/// Parses a `file://` URL into a local path without touching the filesystem.
+///
+/// Decodes percent-encoding, strips `#fragment` and `?query`, handles both Unix `file:///path`
+/// and Windows `file:///C:/path` forms, and rejects non-local remote hosts on Unix.
+pub fn parse_file_url(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if !is_file_url(trimmed) || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !parsed.scheme().eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let host = parsed.host_str().unwrap_or("");
+    let is_local_host = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+    if !is_local_host {
+        #[cfg(windows)]
+        return parsed.to_file_path().ok();
+        #[cfg(not(windows))]
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(parsed.path())
+        .decode_utf8()
+        .ok()?;
+    let bytes = decoded.as_bytes();
+    let is_windows_drive = bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && matches!(bytes[2], b':' | b'|')
+        && (bytes.len() == 3 || bytes[3] == b'/');
+    if is_windows_drive {
+        let mut drive_path = decoded[1..].to_owned();
+        if drive_path.as_bytes().get(1) == Some(&b'|') {
+            drive_path.replace_range(1..2, ":");
+        }
+        #[cfg(windows)]
+        let drive_path = drive_path.replace('/', "\\");
+        return Some(PathBuf::from(drive_path));
+    }
+    if decoded.is_empty() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        parsed.to_file_path().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        Some(PathBuf::from(decoded.as_ref()))
+    }
+}
+
+/// Extracts a 1-based line (or range) from `#L10`, `#L10-L20`, `#L10-20`, `:10`, or `:10:5`.
+pub fn parse_line_anchor(link: &str) -> Option<LineAnchor> {
+    let trimmed = link.trim();
+    let parse_pos = |text: &str| text.parse::<u32>().ok().filter(|&n| n > 0);
+    if let Some((_, fragment)) = trimmed.rsplit_once('#') {
+        let rest = fragment
+            .strip_prefix('L')
+            .or_else(|| fragment.strip_prefix('l'))?;
+        if let Some((start_raw, end_raw)) = rest.split_once('-') {
+            let start = parse_pos(start_raw)?;
+            let end_digits = end_raw
+                .strip_prefix('L')
+                .or_else(|| end_raw.strip_prefix('l'))
+                .unwrap_or(end_raw);
+            let end_digits = end_digits.split(|c: char| !c.is_ascii_digit()).next()?;
+            let end = parse_pos(end_digits).filter(|&end| end >= start);
+            return Some(LineAnchor { start, end });
+        }
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+        return Some(LineAnchor {
+            start: parse_pos(digits)?,
+            end: None,
+        });
+    }
+    let without_query = trimmed.split('?').next().unwrap_or(trimmed);
+    // Only inspect the final path segment so Windows drive letters like `C:/foo` never match.
+    let tail = without_query
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(without_query);
+    let (rest, last) = tail.rsplit_once(':')?;
+    let last = parse_pos(last)?;
+    let line = rest
+        .rsplit_once(':')
+        .and_then(|(_, line)| parse_pos(line))
+        .unwrap_or(last);
+    Some(LineAnchor {
+        start: line,
+        end: None,
+    })
+}
+
 /// Queues a toast of a link action (such as Copy Link or an open error).
 pub fn request_toast(ctx: &egui::Context, toast: impl Into<Toast>) {
     ctx.data_mut(|d| {
@@ -747,7 +898,83 @@ pub fn open_link_in_built_in_browser(ctx: &egui::Context, raw: &str) -> Result<(
     Ok(())
 }
 
+struct BrowserFileJob {
+    ctx: egui::Context,
+    path: PathBuf,
+    #[cfg(test)]
+    barrier: Option<crossbeam_channel::Sender<()>>,
+}
+
+fn browser_file_worker() -> Option<&'static crossbeam_channel::Sender<BrowserFileJob>> {
+    static WORKER: std::sync::OnceLock<Option<crossbeam_channel::Sender<BrowserFileJob>>> =
+        std::sync::OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::bounded::<BrowserFileJob>(16);
+            std::thread::Builder::new()
+                .name("hexu-ui-browser-file".into())
+                .spawn(move || {
+                    crate::perf::lower_worker_thread_priority();
+                    while let Ok(job) = rx.recv() {
+                        #[cfg(test)]
+                        if let Some(done) = job.barrier {
+                            let _ = done.send(());
+                            continue;
+                        }
+                        match std::fs::metadata(&job.path) {
+                            Ok(meta) if meta.is_file() => {
+                                request_open_in_paseo_browser(&job.ctx, path_to_file_url(&job.path));
+                            }
+                            Ok(meta) if meta.is_dir() => {
+                                crate::markdown::request_file_preview(&job.ctx, job.path);
+                            }
+                            Ok(_) => {
+                                request_toast(
+                                    &job.ctx,
+                                    Toast::warning("Not a regular file")
+                                        .detail(crate::display::home_relative(&job.path)),
+                                );
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                request_toast(
+                                    &job.ctx,
+                                    Toast::warning("File not found")
+                                        .detail(crate::display::home_relative(&job.path)),
+                                );
+                            }
+                            Err(err) => {
+                                request_toast(
+                                    &job.ctx,
+                                    Toast::failed("Could not open the file").detail(format!(
+                                        "{}: {err}",
+                                        crate::display::home_relative(&job.path)
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_browser_file_worker() {
+    if let Some(tx) = browser_file_worker() {
+        let (done, wait) = crossbeam_channel::bounded(0);
+        let _ = tx.send(BrowserFileJob {
+            ctx: egui::Context::default(),
+            path: PathBuf::new(),
+            barrier: Some(done),
+        });
+        let _ = wait.recv();
+    }
+}
+
 /// Opens an existing local file in hexu-ui's embedded Built-in Browser via a `file://` URL.
+#[allow(dead_code)]
 pub fn open_file_in_built_in_browser(ctx: &egui::Context, path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("File does not exist: {}", path.display()));
@@ -756,10 +983,34 @@ pub fn open_file_in_built_in_browser(ctx: &egui::Context, path: &Path) -> Result
     Ok(())
 }
 
-/// Converts a local filesystem path into a `file://` URL.
+/// Verifies `path` off the UI thread and opens it in hexu-ui's embedded Built-in Browser,
+/// or shows a crisp toast if the file is missing.
+pub fn open_file_in_built_in_browser_async(ctx: &egui::Context, path: PathBuf) {
+    if let Some(tx) = browser_file_worker()
+        && tx
+            .try_send(BrowserFileJob {
+                ctx: ctx.clone(),
+                path: path.clone(),
+                #[cfg(test)]
+                barrier: None,
+            })
+            .is_ok()
+    {
+        return;
+    }
+    request_open_in_paseo_browser(ctx, path_to_file_url_no_io(&path));
+}
+
+/// Converts a local filesystem path into a `file://` URL, canonicalizing on disk when possible.
+/// Do not call on the UI thread for uncached paths; use [`path_to_file_url_no_io`] instead.
 pub fn path_to_file_url(path: &Path) -> String {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let raw = canonical.to_string_lossy();
+    path_to_file_url_no_io(&canonical)
+}
+
+/// Converts a local filesystem path into a `file://` URL without touching the filesystem.
+pub fn path_to_file_url_no_io(path: &Path) -> String {
+    let raw = path.to_string_lossy();
     let mut encoded = String::with_capacity(raw.len() + 16);
     #[cfg(windows)]
     {
@@ -771,7 +1022,15 @@ pub fn path_to_file_url(path: &Path) -> String {
     }
     #[cfg(not(windows))]
     {
-        encoded.push_str("file://");
+        let bytes = raw.as_bytes();
+        let is_windows_drive = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':';
+        if is_windows_drive {
+            encoded.push_str("file:///");
+        } else {
+            encoded.push_str("file://");
+        }
         for b in raw.bytes() {
             encode_file_url_byte(b, &mut encoded);
         }
@@ -803,8 +1062,35 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
     spawn_system_opener(&target)
 }
 
-/// Opens a link or `cwd`-relative file. Preview Markdown in the app unless the click requests an external
-/// browser.
+/// Opens a local file directly inside hexu-ui without performing UI-thread filesystem I/O.
+///
+/// - Images open in hexu-ui's native image lightbox (loaded off-thread).
+/// - HTML and PDF files open in hexu-ui's embedded Browser tab (verified off-thread).
+/// - Markdown, code, text, directories, and other files open in hexu-ui's in-app file preview
+///   (loaded off-thread, jumping to `anchor` when present).
+pub fn open_local_file_in_app(ctx: &egui::Context, path: PathBuf, anchor: Option<LineAnchor>) {
+    if is_remote_host(ctx) {
+        request_toast(
+            ctx,
+            Toast::warning("File is on a remote host")
+                .detail(format!("Cannot open {} directly from this machine", path.display())),
+        );
+        return;
+    }
+    if is_image_file_path(&path) {
+        crate::media::open_image_file_async(ctx, path);
+    } else if is_browser_file_path(&path) {
+        open_file_in_built_in_browser_async(ctx, path);
+    } else {
+        crate::markdown::request_file_preview_at(ctx, path, anchor);
+    }
+}
+
+/// Opens a link or `cwd`-relative file.
+///
+/// Local files and `file://` URLs open directly inside hexu-ui on a normal click
+/// (`external == false`), and externally in the OS browser/app when `external == true`
+/// (`Ctrl+Click` on Linux/Windows, `Cmd+Click` on macOS).
 pub fn open_link(
     ctx: &egui::Context,
     link: &str,
@@ -815,40 +1101,45 @@ pub fn open_link(
         crate::board::request_reference(ctx, target);
         return Ok(());
     }
-    match linked_file(link, cwd) {
+    let trimmed = link.trim();
+    let has_file_name = |path: &Path| {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        !trimmed.contains('/')
+            && crate::icons::FileIcon::for_name(name) != crate::icons::FileIcon::File
+    };
+    match linked_file_if(trimmed, cwd, has_file_name) {
         Some(path) if external => {
-            let url = path_to_file_url(&path);
-            if let Some(browser) = find_browser_binary() {
-                crate::host::command(browser, &[])
-                    .arg(&url)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map(|_| ())
-                    .or_else(|_| open_external_url(&url))
-            } else {
-                open_external_url(&url)
+            if is_remote_host(ctx) {
+                request_toast(
+                    ctx,
+                    Toast::warning("File is on a remote host")
+                        .detail(format!("Cannot open {} directly from this machine", path.display())),
+                );
+                return Ok(());
             }
+            let url = path_to_file_url_no_io(&path);
+            open_external_url(&url)
         }
-        Some(path)
-            if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-            }) =>
-        {
-            crate::markdown::request_file_preview(ctx, path);
+        Some(path) => {
+            let anchor = parse_line_anchor(trimmed);
+            open_local_file_in_app(ctx, path, anchor);
             Ok(())
         }
-        Some(path) => open_external_file(&path),
         None => {
+            if is_file_url(trimmed) {
+                return Err(format!("Unsupported file URL: {trimmed}"));
+            }
             if !external
                 && link_open_target(ctx) == crate::config::LinkOpenTarget::BuiltInBrowser
-                && let Some(url) = safe_web_url(link)
+                && let Some(url) = safe_web_url(trimmed)
             {
                 request_open_in_paseo_browser(ctx, url);
                 Ok(())
             } else {
-                open_external_url(link)
+                open_external_url(trimmed)
             }
         }
     }
@@ -856,6 +1147,7 @@ pub fn open_link(
 
 /// The file `link` names, or `None` for a web address. The file may be missing. A name can be
 /// percent-encoded and can end in a position such as `#L12` or `:12:3`.
+#[cfg(test)]
 fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
     linked_file_if(link, cwd, |path| path.exists())
 }
@@ -863,14 +1155,8 @@ fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
 /// Keep preview and click resolution in sync. The caller checks the fallback path too.
 pub(crate) fn linked_file_if(link: &str, cwd: Option<&str>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let link = link.trim();
-    if link
-        .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
-    {
-        #[cfg(not(target_arch = "wasm32"))]
-        return url::Url::parse(link).ok()?.to_file_path().ok();
-        #[cfg(target_arch = "wasm32")]
-        return None;
+    if is_file_url(link) {
+        return parse_file_url(link);
     }
     if link.is_empty() || link.starts_with('#') || is_safe_external_url(link) {
         return None;
@@ -4558,7 +4844,11 @@ mod tests {
         }
         assert_eq!(file("dist/gone.m4a"), Some(root.join("dist/gone.m4a")));
         assert_eq!(file("gone"), Some(root.join("gone")));
-        assert!(open_link(&egui::Context::default(), "dist/gone.m4a", Some(cwd), false).is_err());
+        let ctx = egui::Context::default();
+        let _ = take_test_opened_external();
+        open_link(&ctx, "dist/gone.m4a", Some(cwd), false).unwrap();
+        assert!(crate::markdown::is_file_preview_open(&ctx));
+        assert!(take_test_opened_external().is_empty());
         assert_eq!(
             file(&path_to_file_url(&song)).and_then(|path| path.canonicalize().ok()),
             Some(song.canonicalize().unwrap()),
@@ -4573,6 +4863,171 @@ mod tests {
         ] {
             assert_eq!(file(link), None, "{link}");
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn parse_file_url_handles_unix_windows_percent_encoding_and_fragments() {
+        assert_eq!(
+            parse_file_url("file:///tmp/02-autologin-desktop.png"),
+            Some(PathBuf::from("/tmp/02-autologin-desktop.png")),
+        );
+        assert_eq!(
+            parse_file_url("file://localhost/tmp/my%20shots/screen%20%231.png#L10-L20"),
+            Some(PathBuf::from("/tmp/my shots/screen #1.png")),
+        );
+        assert_eq!(
+            parse_file_url("file:///tmp/notes.md#L10-L20"),
+            Some(PathBuf::from("/tmp/notes.md")),
+        );
+        assert_eq!(
+            parse_file_url("file:///tmp/hexu-onboarding-vms/"),
+            Some(PathBuf::from("/tmp/hexu-onboarding-vms/")),
+        );
+
+        let win_expected = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\Alice\My Pictures\shot.png")
+        } else {
+            PathBuf::from("C:/Users/Alice/My Pictures/shot.png")
+        };
+        assert_eq!(
+            parse_file_url("file:///C:/Users/Alice/My%20Pictures/shot.png"),
+            Some(win_expected.clone()),
+        );
+        assert_eq!(
+            parse_file_url("file:///C%3A/Users/Alice/My%20Pictures/shot.png#L1"),
+            Some(win_expected),
+        );
+
+        #[cfg(not(windows))]
+        assert_eq!(parse_file_url("file://evil.example/etc/passwd"), None);
+        assert_eq!(parse_file_url("file:///tmp/bad\nname.png"), None);
+        assert_eq!(parse_file_url("https://example.com/shot.png"), None);
+    }
+
+    #[test]
+    fn parse_line_anchor_extracts_single_lines_ranges_and_colon_locations() {
+        assert_eq!(
+            parse_line_anchor("file:///tmp/notes.md#L10-L20"),
+            Some(LineAnchor { start: 10, end: Some(20) }),
+        );
+        assert_eq!(
+            parse_line_anchor("file:///tmp/notes.md#L10-20"),
+            Some(LineAnchor { start: 10, end: Some(20) }),
+        );
+        assert_eq!(
+            parse_line_anchor("file:///tmp/notes.md#l42"),
+            Some(LineAnchor { start: 42, end: None }),
+        );
+        assert_eq!(
+            parse_line_anchor("src/main.rs:12:5"),
+            Some(LineAnchor { start: 12, end: None }),
+        );
+        assert_eq!(
+            parse_line_anchor("file:///C:/Users/maci/shot.png"),
+            None,
+        );
+        assert_eq!(parse_line_anchor("README.md#usage"), None);
+    }
+
+    #[test]
+    fn open_link_routes_file_urls_in_app_by_default_and_externally_when_requested() {
+        let root = std::env::temp_dir().join(format!("hexu-ui-file-open-{}", new_uuid_v4()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+
+        let png_path = root.join("02-autologin-desktop.png");
+        image::RgbaImage::from_pixel(16, 12, image::Rgba([20, 140, 220, 255]))
+            .save(&png_path)
+            .unwrap();
+        let notes_path = root.join("notes.md");
+        std::fs::write(&notes_path, (1..=25).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        let html_path = root.join("report.html");
+        std::fs::write(&html_path, "<h1>Report</h1>").unwrap();
+        let pdf_path = root.join("spec.pdf");
+        std::fs::write(&pdf_path, "%PDF-1.4").unwrap();
+        let script_path = root.join("reset.sh");
+        std::fs::write(&script_path, "#!/bin/sh\necho ok\n").unwrap();
+
+        let png_url = path_to_file_url(&png_path);
+        let notes_url = format!("{}#L10-L20", path_to_file_url(&notes_path));
+        let html_url = path_to_file_url(&html_path);
+        let pdf_url = path_to_file_url(&pdf_path);
+        let script_url = path_to_file_url(&script_path);
+        let dir_url = path_to_file_url(&root);
+
+        // 1. Normal click on PNG opens native lightbox off-thread and never external browser.
+        let ctx = egui::Context::default();
+        let _ = take_test_opened_external();
+        open_link(&ctx, &png_url, None, false).unwrap();
+        crate::media::wait_for_tab_image_worker();
+        assert!(crate::media::is_lightbox_open(&ctx));
+        assert!(take_test_opened_external().is_empty());
+
+        // 2. External click (Ctrl/Cmd+Click) on PNG opens externally and never lightbox.
+        let ctx = egui::Context::default();
+        open_link(&ctx, &png_url, None, true).unwrap();
+        crate::media::wait_for_tab_image_worker();
+        assert!(!crate::media::is_lightbox_open(&ctx));
+        assert_eq!(take_test_opened_external(), vec![png_url.clone()]);
+
+        // 3. Normal click on notes.md#L10-L20 opens in-app file viewer at line 10..=20.
+        let ctx = egui::Context::default();
+        open_link(&ctx, &notes_url, None, false).unwrap();
+        crate::markdown::wait_for_file_preview_worker();
+        let preview = crate::markdown::file_preview_state_for_test(&ctx).expect("preview open");
+        assert_eq!(preview.0.canonicalize().unwrap(), notes_path.canonicalize().unwrap());
+        assert_eq!(preview.1, Some(LineAnchor { start: 10, end: Some(20) }));
+        assert!(take_test_opened_external().is_empty());
+
+        // 4. Normal click on script and directory opens in-app file preview.
+        for target_url in [&script_url, &dir_url] {
+            let ctx = egui::Context::default();
+            open_link(&ctx, target_url, None, false).unwrap();
+            crate::markdown::wait_for_file_preview_worker();
+            assert!(crate::markdown::is_file_preview_open(&ctx), "{target_url}");
+            assert!(take_test_opened_external().is_empty(), "{target_url}");
+        }
+
+        // 5. Normal click on HTML and PDF opens in embedded built-in browser (verified off-thread).
+        for (target_url, expected) in [(&html_url, &html_url), (&pdf_url, &pdf_url)] {
+            let ctx = egui::Context::default();
+            open_link(&ctx, target_url, None, false).unwrap();
+            wait_for_browser_file_worker();
+            assert_eq!(
+                take_pending_open_in_paseo_browser(&ctx).as_deref(),
+                Some(expected.as_str()),
+            );
+            assert!(take_test_opened_external().is_empty());
+        }
+
+        // 6. Missing / invalid images show clean error toast without opening lightbox or external.
+        let missing_png = root.join("missing.png");
+        let invalid_png = root.join("corrupt.png");
+        std::fs::write(&invalid_png, b"not a valid png payload").unwrap();
+        for bad in [&missing_png, &invalid_png] {
+            let ctx = egui::Context::default();
+            open_link(&ctx, &path_to_file_url_no_io(bad), None, false).unwrap();
+            crate::media::wait_for_tab_image_worker();
+            assert!(!crate::media::is_lightbox_open(&ctx), "{}", bad.display());
+            assert!(take_test_opened_external().is_empty(), "{}", bad.display());
+            let toast = take_pending_toast(&ctx).expect("error toast for missing/corrupt image");
+            assert!(!toast.text().is_empty());
+        }
+
+        // 7. Remote host awareness: do not blindly read local disk on a remote daemon.
+        let ctx = egui::Context::default();
+        set_remote_host(&ctx, true);
+        open_link(&ctx, &png_url, None, false).unwrap();
+        crate::media::wait_for_tab_image_worker();
+        assert!(!crate::media::is_lightbox_open(&ctx));
+        assert!(take_test_opened_external().is_empty());
+        let remote_toast = take_pending_toast(&ctx).expect("remote host warning toast");
+        assert!(
+            remote_toast.text().starts_with("File is on a remote host"),
+            "unexpected toast: {}",
+            remote_toast.text(),
+        );
+
         std::fs::remove_dir_all(&root).unwrap();
     }
 

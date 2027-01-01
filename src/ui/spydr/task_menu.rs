@@ -8,7 +8,16 @@ pub(super) enum ChatTarget {
     Recorded(usize),
 }
 
-pub(super) fn show(ui: &Ui, response: &egui::Response, state: &AppState, id: TaskId, target: ChatTarget) -> Option<Action> {
+/// The menu of a task. `is_folded` tells whether a picture hides its subtasks, and is `None` where there is
+/// nothing to hide.
+pub(super) fn show(
+    ui: &Ui,
+    response: &egui::Response,
+    state: &AppState,
+    id: TaskId,
+    target: ChatTarget,
+    is_folded: Option<bool>,
+) -> Option<Action> {
     if !response.secondary_clicked() && !has_open_menu(ui, response) {
         return None;
     }
@@ -36,6 +45,12 @@ pub(super) fn show(ui: &Ui, response: &egui::Response, state: &AppState, id: Tas
         if let Some(chat) = chat(state, id, task, target) {
             if row(ui, Icon::MessageSquare, "Open agent chat", false) {
                 action = Some(Action::Open(chat.to_owned()));
+            }
+        }
+        if let Some(is_folded) = is_folded {
+            let (icon, label) = if is_folded { (Icon::ChevronDown, "Show subtasks") } else { (Icon::ChevronUp, "Hide subtasks") };
+            if row(ui, icon, label, false) {
+                action = Some(Action::Fold(id));
             }
         }
         if task.status == Status::AwaitingApproval {
@@ -67,6 +82,12 @@ pub(super) fn show(ui: &Ui, response: &egui::Response, state: &AppState, id: Tas
         }
     });
     action
+}
+
+/// Opens the chat of the agent that a task has now, or had last.
+pub(super) fn open_chat(state: &AppState, id: TaskId, target: ChatTarget) -> Option<Action> {
+    let task = state.spydr.tasks().get(&id)?;
+    chat(state, id, task, target).map(|chat| Action::Open(chat.to_owned()))
 }
 
 fn chat<'a>(state: &'a AppState, id: TaskId, task: &'a Task, target: ChatTarget) -> Option<&'a str> {

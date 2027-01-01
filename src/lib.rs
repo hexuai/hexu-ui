@@ -83,6 +83,8 @@ mod perf;
 mod paseo_home;
 mod places;
 mod plugin_aot;
+#[cfg(feature = "wasm-plugins")]
+pub mod plugin_wasm;
 mod plugin_facts;
 mod plugins;
 mod port_forward;
@@ -90,6 +92,7 @@ mod prefetch;
 mod processes;
 mod protocol;
 mod prompt_image;
+mod prompt_recall;
 mod qr;
 mod queue;
 mod redact;
@@ -129,6 +132,7 @@ mod timeline_cache;
 mod toast;
 mod hexu_cli;
 mod tracked;
+mod transcript_export;
 mod turbopaseo;
 mod ui;
 mod units;
@@ -438,6 +442,12 @@ impl PaseoApp {
             keeper
         });
         startup_perf::mark("after_session_restore");
+        if AppConfig::take_unreadable() {
+            state.show_toast(
+                Toast::warning("Settings could not be read")
+                    .detail("Defaults are in use. The old file is kept as config.json.broken"),
+            );
+        }
         match update::takeover() {
             Some(update::Takeover::Update) => state.show_toast(Toast::done("Updated")),
             Some(update::Takeover::Rollback) => {
@@ -1562,6 +1572,10 @@ fn start_gpu(
 }
 
 pub fn run_native() -> eframe::Result {
+    #[cfg(feature = "wasm-plugins")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--wasm-plugin")) {
+        return plugin_wasm::preview(std::env::args_os().nth(2));
+    }
     #[cfg(target_os = "macos")]
     macos_appkit::install();
     #[cfg(target_os = "macos")]

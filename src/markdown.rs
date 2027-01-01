@@ -3,13 +3,14 @@ use crate::display::{error_text, home_relative};
 use crate::highlight::{LineHighlighter, Tokens, append_line, is_ready, prepare, tokens};
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::theme::{Palette, ui_font};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;
 use crate::ui::widgets::{
-    IconButton, MenuRow, ScrollKey, Tone, copy_button, dialog_backdrop, empty_state, hairline,
-    hover_fill, menu_row, notice, paint_edge_fade, paint_file_icon, paint_icon,
-    paint_truncated_text, scroll_with_key, segmented_control, titled_block,
+    ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, Tone, copy_button, dialog_backdrop,
+    empty_state, hairline, hover_fill, menu_row, notice, paint_edge_fade, paint_file_icon,
+    paint_icon, paint_spinner, paint_truncated_text, scroll_with_key, segmented_control,
+    titled_block,
 };
 use crate::win2k;
 use crate::winxp;
@@ -609,58 +610,209 @@ pub struct MdStyle {
     pub muted: bool,
 }
 
-pub(crate) fn request_file_preview(ctx: &egui::Context, path: PathBuf) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("markdown_preview_request"), path));
-    ctx.request_repaint();
+#[derive(Clone, Debug)]
+struct PreviewDirEntry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    bytes: u64,
 }
 
-type FilePreview = (PathBuf, Result<CachedMarkdown, String>);
+#[derive(Clone)]
+enum FilePreviewContent {
+    Text(CachedMarkdown),
+    Directory {
+        entries: Vec<PreviewDirEntry>,
+        truncated: bool,
+    },
+    Binary {
+        bytes: u64,
+    },
+    Error(String),
+}
+
+#[derive(Clone)]
+enum FilePreviewBody {
+    Loading(Arc<std::sync::OnceLock<FilePreviewContent>>),
+    Loaded(FilePreviewContent),
+}
+
+#[derive(Clone)]
+struct FilePreviewState {
+    path: PathBuf,
+    anchor: Option<crate::browser::LineAnchor>,
+    pending_scroll_line: Option<u32>,
+    body: FilePreviewBody,
+}
+
+struct FilePreviewJob {
+    path: PathBuf,
+    result: Arc<std::sync::OnceLock<FilePreviewContent>>,
+    ctx: egui::Context,
+    #[cfg(test)]
+    barrier: Option<crossbeam_channel::Sender<()>>,
+}
+
+fn file_preview_worker() -> Option<&'static crossbeam_channel::Sender<FilePreviewJob>> {
+    static WORKER: std::sync::OnceLock<Option<crossbeam_channel::Sender<FilePreviewJob>>> =
+        std::sync::OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::bounded::<FilePreviewJob>(16);
+            std::thread::Builder::new()
+                .name("hexu-ui-file-preview".into())
+                .spawn(move || {
+                    crate::perf::lower_worker_thread_priority();
+                    while let Ok(job) = rx.recv() {
+                        #[cfg(test)]
+                        if let Some(done) = job.barrier {
+                            let _ = done.send(());
+                            continue;
+                        }
+                        let content = load_file_preview(&job.path);
+                        let _ = job.result.set(content);
+                        job.ctx.request_repaint();
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_file_preview_worker() {
+    if let Some(tx) = file_preview_worker() {
+        let (done, wait) = crossbeam_channel::bounded(0);
+        let _ = tx.send(FilePreviewJob {
+            path: PathBuf::new(),
+            result: Arc::new(std::sync::OnceLock::new()),
+            ctx: egui::Context::default(),
+            barrier: Some(done),
+        });
+        let _ = wait.recv();
+    }
+}
+
+pub(crate) fn request_file_preview(ctx: &egui::Context, path: PathBuf) {
+    request_file_preview_at(ctx, path, None);
+}
+
+pub(crate) fn request_file_preview_at(
+    ctx: &egui::Context,
+    path: PathBuf,
+    anchor: Option<crate::browser::LineAnchor>,
+) {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let state = FilePreviewState {
+        path: path.clone(),
+        anchor,
+        pending_scroll_line: anchor.map(|a| a.start),
+        body: FilePreviewBody::Loading(Arc::clone(&slot)),
+    };
+    ctx.data_mut(|data| {
+        data.insert_temp(file_preview_id(), Some(state));
+        // Reset explicit Preview/Source toggle whenever a new file or anchor is opened.
+        let panel = file_preview_id().with(&path);
+        data.remove::<bool>(panel.with("source"));
+        data.remove::<String>(panel.with("browser_error"));
+    });
+    if let Some(tx) = file_preview_worker() {
+        if tx
+            .try_send(FilePreviewJob {
+                path,
+                result: Arc::clone(&slot),
+                ctx: ctx.clone(),
+                #[cfg(test)]
+                barrier: None,
+            })
+            .is_err()
+        {
+            let _ = slot.set(FilePreviewContent::Error(
+                "Could not start file preview loader".into(),
+            ));
+        }
+    } else {
+        let _ = slot.set(FilePreviewContent::Error(
+            "Could not start file preview loader".into(),
+        ));
+    }
+    ctx.request_repaint();
+}
 
 fn file_preview_id() -> egui::Id {
     egui::Id::unique("markdown_file_preview")
 }
 
 pub(crate) fn is_file_preview_open(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|data| data.get_temp_mut_or_default::<Option<FilePreview>>(file_preview_id()).is_some())
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Option<FilePreviewState>>(file_preview_id())
+            .is_some()
+    })
 }
 
-/// Shows the document a link led to over the window, until it is closed.
+#[cfg(test)]
+pub(crate) fn file_preview_state_for_test(
+    ctx: &egui::Context,
+) -> Option<(PathBuf, Option<crate::browser::LineAnchor>)> {
+    ctx.data(|data| {
+        data.get_temp::<Option<FilePreviewState>>(file_preview_id())
+            .flatten()
+            .map(|state| (state.path, state.anchor))
+    })
+}
+
+/// Shows the document or directory a link led to over the window, until it is closed.
 pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle) {
     const MAX_WIDTH: f32 = 960.0;
     /// Keeps the last row clear of the rounded corners.
     const BOTTOM: f32 = 12.0;
-    let request = ctx.data_mut(|data| {
-        data.remove_temp::<PathBuf>(egui::Id::unique("markdown_preview_request"))
-    });
-    let previous = ctx
-        .data_mut(|data| data.remove_temp::<Option<FilePreview>>(file_preview_id()))
-        .flatten();
-    let preview = request.map(|path| {
-        let document = read_file_preview(&path).map(CachedMarkdown::from_text);
-        (path, document)
-    });
-    let Some((path, mut document)) = preview.or(previous) else {
+    let Some(mut state) = ctx
+        .data_mut(|data| data.remove_temp::<Option<FilePreviewState>>(file_preview_id()))
+        .flatten()
+    else {
         return;
     };
+    if let FilePreviewBody::Loading(ref slot) = state.body
+        && let Some(loaded) = slot.get()
+    {
+        state.body = FilePreviewBody::Loaded(loaded.clone());
+    }
     // Keys would still go to a text field behind the document.
     if ctx.text_edit_focused() {
         ctx.memory_mut(|m| m.stop_text_input());
     }
-    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-    let is_markdown = matches!(extension.as_str(), "md" | "markdown");
+    let path = state.path.clone();
+    let is_markdown = crate::browser::is_markdown_file_path(&path);
+    let is_directory = matches!(
+        state.body,
+        FilePreviewBody::Loaded(FilePreviewContent::Directory { .. })
+    );
     let panel = file_preview_id().with(&path);
     let mode_id = panel.with("source");
     let error_id = panel.with("browser_error");
-    let mut source = !is_markdown || ctx.data(|data| data.get_temp::<bool>(mode_id)).unwrap_or(false);
+    let default_source = !is_markdown || state.anchor.is_some();
+    let mut source = if is_markdown {
+        ctx.data(|data| data.get_temp::<bool>(mode_id))
+            .unwrap_or(default_source)
+    } else {
+        true
+    };
     let mut close = dialog_backdrop(ctx, p, panel);
     close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     if let Some(key) = ScrollKey::take(ctx) {
         key.set(ctx);
     }
 
+    let mut navigate_to: Option<PathBuf> = None;
+    let mut open_entry_in_app: Option<PathBuf> = None;
+
     let screen = ctx.viewport_rect();
     let margin = (screen.size().min_elem() * 0.05).clamp(12.0, 48.0);
-    let size = vec2((screen.width() - 2.0 * margin).min(MAX_WIDTH), screen.height() - 2.0 * margin);
+    let size = vec2(
+        (screen.width() - 2.0 * margin).min(MAX_WIDTH),
+        screen.height() - 2.0 * margin,
+    );
     let content = |ui: &mut Ui| {
         // The frame adds a 1 pt border on each side.
         ui.set_width((size.x - 2.0).floor());
@@ -668,15 +820,20 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         sub_bar(ui, p, sub_bar_height(), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close |= IconButton::new(Icon::X, "Close").shortcut("Esc").show(ui, p).clicked();
-                let tip = if is_markdown { "Open in browser" } else { "Open externally" };
+                close |= IconButton::new(Icon::X, "Close")
+                    .shortcut("Esc")
+                    .show(ui, p)
+                    .clicked();
+                let tip = if is_directory {
+                    "Open folder externally"
+                } else if is_markdown {
+                    "Open in browser"
+                } else {
+                    "Open externally"
+                };
                 if IconButton::new(Icon::ExternalLink, tip).show(ui, p).clicked() {
-                    let opened = if is_markdown {
-                        let url = crate::browser::path_to_file_url(&path);
-                        crate::browser::open_link(ui.ctx(), &url, None, true)
-                    } else {
-                        crate::browser::open_external_file(&path)
-                    };
+                    let url = crate::browser::path_to_file_url_no_io(&path);
+                    let opened = crate::browser::open_external_url(&url);
                     ui.data_mut(|data| {
                         data.remove::<String>(error_id);
                         if let Err(error) = opened {
@@ -684,7 +841,15 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                         }
                     });
                 }
-                if let Ok(document) = &document {
+                if is_directory
+                    && let Some(parent) = path.parent().filter(|parent| *parent != path.as_path())
+                    && IconButton::new(Icon::ArrowLeft, "Parent folder")
+                        .show(ui, p)
+                        .clicked()
+                {
+                    navigate_to = Some(parent.to_path_buf());
+                }
+                if let FilePreviewBody::Loaded(FilePreviewContent::Text(document)) = &state.body {
                     let tip = if is_markdown { "Copy Markdown" } else { "Copy file" };
                     copy_button(ui, p, tip, &document.source);
                     if is_markdown
@@ -695,68 +860,237 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                         ui.data_mut(|data| data.insert_temp(mode_id, source));
                     }
                 }
-                show_file_name(ui, p, &path);
+                show_file_name(ui, p, &path, is_directory);
             });
         });
         if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)) {
-            egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 0 }).show(ui, |ui| {
-                notice(ui, p, Icon::CircleAlert, Tone::Danger, &error);
-            });
-        }
-        let document = match &mut document {
-            Ok(document) => document,
-            Err(error) => {
-                empty_state(ui, p, Icon::CircleAlert, "No preview", error, None);
-                return;
-            }
-        };
-        scroll_with_key(ui, ui.available_height(), true);
-        let scroll = egui::ScrollArea::vertical().id_salt(("document", source)).auto_shrink(false).show(ui, |ui| {
-            if source {
-                let syntax = if is_markdown { "markdown" } else { extension.as_str() };
-                let job = highlighted_source(ui, p, &document.source, syntax, style.code_font_size);
-                code_area(ui, "source", job.as_ref().clone());
-            } else {
-                let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(16.0, 120.0);
-                egui::Frame::new().inner_margin(Margin::symmetric(gutter.round() as i8, 20)).show(ui, |ui| {
-                    let cwd = path.parent().and_then(|parent| parent.to_str());
-                    document.render(ui, &p.on_card(), style, cwd);
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 12,
+                    right: 12,
+                    top: 12,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    notice(ui, p, Icon::CircleAlert, Tone::Danger, &error);
                 });
+        }
+        match &mut state.body {
+            FilePreviewBody::Loading(_) => {
+                let area = ui.available_rect_before_wrap();
+                ui.allocate_rect(area, Sense::hover());
+                let time = ui.input(|i| i.time);
+                paint_spinner(ui.painter(), area.center(), 10.0, p.foreground_muted, time);
+                ctx.request_repaint();
             }
-        });
-        // How far the reader is, on the rule under the bar.
-        let travel = scroll.content_size.y - scroll.inner_rect.height();
-        if !source && travel > 1.0 {
-            let fraction = (scroll.state.clamped_offset().y / travel).clamp(0.0, 1.0);
-            let view = scroll.inner_rect;
-            let done = Rect::from_min_size(view.left_top() - vec2(0.0, 1.0), vec2(view.width() * fraction, 2.0));
-            ui.painter().with_clip_rect(ui.max_rect()).rect_filled(done, 0.0, p.accent_bright);
+            FilePreviewBody::Loaded(FilePreviewContent::Error(error)) => {
+                empty_state(ui, p, Icon::CircleAlert, "No preview", error, None);
+            }
+            FilePreviewBody::Loaded(FilePreviewContent::Binary { bytes }) => {
+                let detail = format!(
+                    "{} · Binary file cannot be previewed as text",
+                    crate::diff_cache::format_file_size(*bytes)
+                );
+                let action = TextButton::new(ButtonKind::Secondary, "Open externally")
+                    .icon(Icon::ExternalLink);
+                if empty_state(ui, p, Icon::File, "Binary file", &detail, Some(action)) {
+                    let url = crate::browser::path_to_file_url_no_io(&path);
+                    if let Err(error) = crate::browser::open_external_url(&url) {
+                        ui.data_mut(|data| data.insert_temp(error_id, error));
+                    }
+                }
+            }
+            FilePreviewBody::Loaded(FilePreviewContent::Directory { entries, truncated }) => {
+                if entries.is_empty() {
+                    empty_state(ui, p, Icon::Folder, "Empty folder", "No files in this directory", None);
+                    return;
+                }
+                let row_h = ui_row(30.0);
+                scroll_with_key(ui, ui.available_height(), true);
+                egui::ScrollArea::vertical()
+                    .id_salt(("dir_listing", &path))
+                    .auto_shrink(false)
+                    .show_rows(ui, row_h, entries.len(), |ui, row_range| {
+                        ui.set_width(ui.available_width());
+                        for entry in &entries[row_range] {
+                            let width = ui.available_width();
+                            let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    ui.is_enabled(),
+                                    &entry.name,
+                                )
+                            });
+                            if resp.hovered() {
+                                ui.painter().rect_filled(rect, 0.0, hover_fill(p));
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let cy = rect.center().y;
+                            let icon_at = pos2(rect.left() + 18.0, cy);
+                            if entry.is_dir {
+                                paint_icon(ui, Icon::Folder, icon_at, 15.0, p.foreground_muted);
+                            } else {
+                                paint_file_icon(ui, FileIcon::for_name(&entry.name), icon_at, 15.0);
+                            }
+                            let size_text = if entry.is_dir {
+                                String::new()
+                            } else {
+                                crate::diff_cache::format_file_size(entry.bytes)
+                            };
+                            let right_pad = if size_text.is_empty() { 16.0 } else { 88.0 };
+                            let name_left = rect.left() + 34.0;
+                            let name_width = (rect.right() - right_pad - name_left).max(1.0);
+                            paint_truncated_text(
+                                ui.painter(),
+                                name_left,
+                                cy,
+                                name_width,
+                                &entry.name,
+                                ui_font(Weight::Regular, 13.0),
+                                p.foreground,
+                            );
+                            if !size_text.is_empty() {
+                                let galley = ui.painter().layout_no_wrap(
+                                    size_text,
+                                    ui_font(Weight::Regular, 11.5),
+                                    p.foreground_extra_muted,
+                                );
+                                ui.painter().galley(
+                                    pos2(rect.right() - 16.0 - galley.size().x, cy - galley.size().y * 0.5),
+                                    galley,
+                                    p.foreground_extra_muted,
+                                );
+                            }
+                            if resp.clicked() {
+                                if entry.is_dir {
+                                    navigate_to = Some(entry.path.clone());
+                                } else {
+                                    open_entry_in_app = Some(entry.path.clone());
+                                }
+                            }
+                        }
+                        if *truncated {
+                            ui.add_space(6.0);
+                            let msg = format!("Showing first {} items", entries.len());
+                            ui.painter().text(
+                                pos2(ui.min_rect().left() + 16.0, ui.cursor().top() + 8.0),
+                                egui::Align2::LEFT_CENTER,
+                                msg,
+                                ui_font(Weight::Regular, 11.5),
+                                p.foreground_extra_muted,
+                            );
+                            ui.add_space(20.0);
+                        }
+                    });
+            }
+            FilePreviewBody::Loaded(FilePreviewContent::Text(document)) => {
+                if source {
+                    let scroll_line = (!ui.is_sizing_pass())
+                        .then(|| state.pending_scroll_line.take())
+                        .flatten();
+                    let highlight_range = state
+                        .anchor
+                        .map(|a| (a.start, a.end.unwrap_or(a.start)));
+                    let path_str = path.to_string_lossy();
+                    crate::ui::explorer::show_source_range(
+                        ui,
+                        p,
+                        panel.with("source_view"),
+                        &path_str,
+                        &document.source,
+                        style.code_font_size,
+                        scroll_line,
+                        highlight_range,
+                    );
+                } else {
+                    scroll_with_key(ui, ui.available_height(), true);
+                    let scroll = egui::ScrollArea::vertical()
+                        .id_salt(("document", source))
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(16.0, 120.0);
+                            egui::Frame::new()
+                                .inner_margin(Margin::symmetric(gutter.round() as i8, 20))
+                                .show(ui, |ui| {
+                                    let cwd = path.parent().and_then(|parent| parent.to_str());
+                                    document.render(ui, &p.on_card(), style, cwd);
+                                });
+                        });
+                    // How far the reader is, on the rule under the bar.
+                    let travel = scroll.content_size.y - scroll.inner_rect.height();
+                    if travel > 1.0 {
+                        let fraction = (scroll.state.clamped_offset().y / travel).clamp(0.0, 1.0);
+                        let view = scroll.inner_rect;
+                        let done = Rect::from_min_size(
+                            view.left_top() - vec2(0.0, 1.0),
+                            vec2(view.width() * fraction, 2.0),
+                        );
+                        ui.painter()
+                            .with_clip_rect(ui.max_rect())
+                            .rect_filled(done, 0.0, p.accent_bright);
+                    }
+                }
+            }
         }
     };
+    let pos = (screen.center() - size * 0.5).floor();
+    let layer = egui::LayerId::new(egui::Order::Foreground, panel);
+    // The viewport already gives the overlay its size, so it can paint on the opening frame.
+    if egui::AreaState::load(ctx, panel).is_none_or(|state| state.size.is_none()) {
+        ctx.memory_mut(|memory| {
+            memory.areas_mut().set_state(
+                layer,
+                egui::AreaState {
+                    pivot_pos: Some(pos),
+                    size: Some(size),
+                    ..egui::AreaState::default()
+                },
+            );
+        });
+    }
     egui::Area::new(panel)
-        .order(egui::Order::Foreground)
-        .fixed_pos((screen.center() - size * 0.5).floor())
+        .order(layer.order)
+        .fixed_pos(pos)
+        .fade_in(false)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(egui::CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)
-                .inner_margin(Margin { bottom: BOTTOM as i8, ..Margin::ZERO })
+                .inner_margin(Margin {
+                    bottom: BOTTOM as i8,
+                    ..Margin::ZERO
+                })
                 .show(ui, content);
         });
-    if !close {
-        ctx.data_mut(|data| data.insert_temp(file_preview_id(), Some((path, document))));
+    if let Some(next_dir) = navigate_to {
+        request_file_preview(ctx, next_dir);
+    } else if let Some(entry_path) = open_entry_in_app {
+        if crate::browser::is_image_file_path(&entry_path)
+            || crate::browser::is_browser_file_path(&entry_path)
+        {
+            crate::browser::open_local_file_in_app(ctx, entry_path, None);
+        } else {
+            request_file_preview(ctx, entry_path);
+        }
+    } else if !close {
+        ctx.data_mut(|data| data.insert_temp(file_preview_id(), Some(state)));
     }
 }
 
 /// Paints filename followed by parent folder in remaining bar width.
-fn show_file_name(ui: &Ui, p: &Palette, path: &std::path::Path) {
+fn show_file_name(ui: &Ui, p: &Palette, path: &std::path::Path, is_directory: bool) {
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     let folder = path.parent().map(home_relative).unwrap_or_default();
     let rect = ui.available_rect_before_wrap();
     let cy = rect.center().y;
-    paint_file_icon(ui, FileIcon::for_name(&name), pos2(rect.left() + 12.0, cy), 16.0);
+    if is_directory {
+        paint_icon(ui, Icon::Folder, pos2(rect.left() + 12.0, cy), 16.0, p.foreground_muted);
+    } else {
+        paint_file_icon(ui, FileIcon::for_name(&name), pos2(rect.left() + 12.0, cy), 16.0);
+    }
     let left = rect.left() + 28.0;
     let width = (rect.right() - left - 12.0).max(0.0);
     let font = ui_font(Weight::Medium, 13.0);
@@ -764,28 +1098,87 @@ fn show_file_name(ui: &Ui, p: &Palette, path: &std::path::Path) {
     if width > shown + 40.0 {
         let room = width - shown - 8.0;
         let font = ui_font(Weight::Regular, 12.0);
-        paint_truncated_text(ui.painter(), left + shown + 8.0, cy, room, &folder, font, p.foreground_extra_muted);
+        paint_truncated_text(
+            ui.painter(),
+            left + shown + 8.0,
+            cy,
+            room,
+            &folder,
+            font,
+            p.foreground_extra_muted,
+        );
     }
 }
 
-fn read_file_preview(path: &std::path::Path) -> Result<String, String> {
+fn load_file_preview(path: &std::path::Path) -> FilePreviewContent {
     use std::io::Read as _;
     const MAX_BYTES: u64 = 2 * 1024 * 1024;
-    let metadata = std::fs::metadata(path).map_err(|err| error_text(&err))?;
+    const MAX_DIR_ENTRIES: usize = 500;
+    let metadata = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) => return FilePreviewContent::Error(error_text(&err)),
+    };
     if metadata.is_dir() {
-        return Err("It is a folder. The button at the top right opens it".into());
+        let read_dir = match std::fs::read_dir(path) {
+            Ok(rd) => rd,
+            Err(err) => return FilePreviewContent::Error(error_text(&err)),
+        };
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for entry in read_dir.flatten() {
+            if entries.len() >= MAX_DIR_ENTRIES {
+                truncated = true;
+                break;
+            }
+            let entry_path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let meta = entry.metadata().ok();
+            let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+            let bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            entries.push(PreviewDirEntry {
+                name,
+                path: entry_path,
+                is_dir,
+                bytes,
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        return FilePreviewContent::Directory { entries, truncated };
     }
     if !metadata.is_file() {
-        return Err("The link does not lead to a file".into());
+        return FilePreviewContent::Error("The link does not lead to a file".into());
     }
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut text))
-        .map_err(|err| error_text(&err))?;
-    if text.len() as u64 > MAX_BYTES {
-        return Err("It is larger than 2 MiB".into());
+    if metadata.len() > MAX_BYTES {
+        return FilePreviewContent::Error(format!(
+            "It is larger than 2 MiB ({})",
+            crate::diff_cache::format_file_size(metadata.len())
+        ));
     }
-    Ok(text)
+    let mut raw = Vec::new();
+    if let Err(err) = std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut raw))
+    {
+        return FilePreviewContent::Error(error_text(&err));
+    }
+    if raw.len() as u64 > MAX_BYTES {
+        return FilePreviewContent::Error("It is larger than 2 MiB".into());
+    }
+    let sniff_len = raw.len().min(8 * 1024);
+    if raw[..sniff_len].contains(&0) {
+        return FilePreviewContent::Binary {
+            bytes: metadata.len(),
+        };
+    }
+    match String::from_utf8(raw) {
+        Ok(text) => FilePreviewContent::Text(CachedMarkdown::from_text(text)),
+        Err(_) => FilePreviewContent::Binary {
+            bytes: metadata.len(),
+        },
+    }
 }
 
 /// Tracks a top-level column-0 unclosed fenced code block at the end of `source` so streamed
@@ -3282,11 +3675,15 @@ fn doc_inline_text(
     }
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     if resp.clicked() && !doc_ctx.selection_dragged {
-        let external = ui.input(|input| input.modifiers.ctrl || input.modifiers.mac_cmd);
+        let external = ui.input(|input| input.modifiers.command || input.modifiers.ctrl);
         if let Err(err) = crate::browser::open_link(ui.ctx(), url, cwd, external) {
             log::warn!("failed to open markdown link {url}: {err}");
-            // Anything else would open relative to the folder hexu-ui was started in.
-            if crate::browser::is_safe_external_url(url) {
+            if crate::browser::is_file_url(url) {
+                crate::browser::request_toast(
+                    ui.ctx(),
+                    crate::toast::Toast::failed("Could not open the file").detail(err),
+                );
+            } else if crate::browser::is_safe_external_url(url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
         }

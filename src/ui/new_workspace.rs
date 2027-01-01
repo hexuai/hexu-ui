@@ -50,7 +50,10 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
     let composer = egui::Panel::bottom("paseo_new_composer_panel")
         .frame(egui::Frame::new().fill(p.surface0))
         .show_separator_line(false)
-        .show(ui, |ui| create = show_message_box(ui, state, &p));
+        .show(ui, |ui| {
+            super::turn_navigation::show_fork_context(ui, state, &p);
+            create = show_message_box(ui, state, &p);
+        });
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(p.surface0))
@@ -678,14 +681,21 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let switched = segmented_control(ui, p, &actions, draft.worktree_action);
     if let Some(action) = switched {
         draft.worktree_action = action;
+        if action == WorktreeAction::Checkout
+            && draft.ref_name.as_deref().and_then(super::worktree_commit_picker::commit_sha).is_some()
+        {
+            draft.ref_name = None;
+        }
     }
     ui.add_space(6.0);
     if opened && !draft.branches.query.is_empty() {
         draft.branches.query.clear();
         draft.branches.ask_now();
     }
+    let branches_off = draft.worktree_action == WorktreeAction::BranchOff;
     let search = &mut draft.branches;
-    let field = search_field(ui, p, "branches", &mut search.query, "Search branches", width);
+    let hint = if branches_off { "Search branches or paste commit SHA" } else { "Search branches" };
+    let field = search_field(ui, p, "branches", &mut search.query, hint, width);
     if field.changed() {
         search.typed(time);
     }
@@ -695,7 +705,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     }
     ui.add_space(4.0);
 
-    let branches_off = draft.worktree_action == WorktreeAction::BranchOff;
+    let commit = branches_off.then(|| super::worktree_commit_picker::commit_sha(&search.query)).flatten();
     let mut picked = None;
     // Filter cached branches while awaiting daemon reply.
     let query = search.query.trim().to_lowercase();
@@ -703,6 +713,9 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     if entered {
         if let Some(first) = shown.peek() {
             picked = Some(Some(first.name.clone()));
+            ui.close();
+        } else if let Some(sha) = commit {
+            picked = Some(Some(sha.to_owned()));
             ui.close();
         } else {
             field.request_focus();
@@ -724,6 +737,11 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 picked = Some(None);
             }
         }
+        if let Some(sha) = commit
+            && super::worktree_commit_picker::show_candidate(ui, p, sha, draft.ref_name.as_deref())
+        {
+            picked = Some(Some(sha.to_owned()));
+        }
         for branch in shown {
             let row = MenuRow {
                 icon: None,
@@ -738,7 +756,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         }
         if let Some(error) = &search.error {
             menu_message(ui, p, error);
-        } else if is_empty {
+        } else if is_empty && commit.is_none() {
             let text = if search.is_pending() { "Searching" } else { "No branch matches" };
             menu_message(ui, p, text);
         }

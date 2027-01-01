@@ -237,6 +237,13 @@ impl Editor {
             levels.iter().map(|m| (m.id.as_str(), m.label.as_str(), Look::Text)),
         );
         ui.add_space(14.0);
+        let mut cua_enabled = draft.cua_enabled();
+        setting_row(ui, p, "Computer Use", "Allow the configured target for new sessions from this profile.", |ui| {
+            if crate::ui::widgets::toggle_switch(ui, p, &mut cua_enabled, "Computer Use") {
+                draft.extra.insert(crate::protocol::CUA_PROFILE_KEY.into(), json!(cua_enabled));
+            }
+        });
+        ui.add_space(14.0);
         field_label(ui, p, "System prompt");
         growing_field(
             ui,

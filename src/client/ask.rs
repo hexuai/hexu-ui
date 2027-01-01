@@ -36,6 +36,11 @@ impl Ask {
                 "messageId": message_id,
                 "activeTurnBehavior": if *interrupt { "interrupt" } else { "steer" },
             }),
+            Self::ForkTurn { agent_id, message_id } => json!({
+                "type": "agent.fork_context.request",
+                "agentId": agent_id,
+                "boundaryMessageId": message_id,
+            }),
             Self::Commands(CommandTarget::Agent(agent_id)) => json!({
                 "type": "list_commands_request",
                 "agentId": agent_id,
@@ -59,11 +64,10 @@ impl Ask {
                 "query": query,
                 "cursor": cursor,
             }),
-            Self::SearchConversation { agent_id, query, .. } => json!({
-                "type": "agent.timeline.search.request",
-                "agentId": agent_id,
+            Self::SearchTranscripts { query, limit, .. } => json!({
+                "type": "search.transcripts.query.request",
                 "query": query,
-                "pageSize": 1,
+                "limit": limit,
             }),
             Self::InspectArchive { workspace_ids, .. } => json!({
                 "type": "workspace.archive.inspect.request",
@@ -82,6 +86,11 @@ impl Ask {
                 "type": "project.remove.request",
                 "projectId": project_id,
                 "force": force.then_some(true),
+            }),
+            Self::TerminalHandoff { terminal_id, owner } => json!({
+                "type": "terminal.handoff.apply.request",
+                "terminalId": terminal_id,
+                "action": owner.map_or_else(|| json!("promote"), |owner| json!(owner)),
             }),
             Self::BackgroundWork { agent_id } => json!({
                 "type": "agent.background_work.list.request",
@@ -200,6 +209,51 @@ mod tests {
     fn sent(ask: &Ask) -> Value {
         let text = ask.message("r1");
         serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn transcript_search_uses_the_advertised_session_rpc() {
+        let request = Ask::SearchTranscripts { query: "東京".into(), generation: 2, limit: 50 };
+        assert_eq!(sent(&request), json!({
+            "type": "search.transcripts.query.request", "requestId": "r1", "query": "東京", "limit": 50,
+        }));
+        let info: crate::protocol::ServerInfo = serde_json::from_value(json!({
+            "features": { "search": { "transcripts": true } }
+        })).unwrap();
+        assert!(info.features.search.transcripts);
+        let stock: crate::protocol::ServerInfo = serde_json::from_value(json!({
+            "features": { "agentHistorySearch": true }
+        })).unwrap();
+        assert!(!stock.features.search.transcripts);
+        assert!(stock.features.agent_history_search);
+    }
+
+    #[test]
+    fn provider_subagent_backfill_uses_the_existing_cursor() {
+        let cursor = crate::protocol::TimelineCursor { epoch: "e1".into(), seq: 21 };
+        let wire = crate::protocol::build_fetch_provider_subagent_timeline("r1", "a", "sub", Some(&cursor), 100);
+        let message = &serde_json::from_str::<Value>(&wire).unwrap()["message"];
+        assert_eq!(message["direction"], "before");
+        assert_eq!(message["cursor"], json!({ "epoch": "e1", "seq": 21 }));
+    }
+
+    #[test]
+    fn terminal_handoff_preserves_the_selected_action() {
+        use crate::protocol::TerminalControlOwner;
+
+        for (owner, action) in [
+            (Some(TerminalControlOwner::User), "user"),
+            (Some(TerminalControlOwner::Agent), "agent"),
+            (None, "promote"),
+        ] {
+            let ask = Ask::TerminalHandoff { terminal_id: "t1".into(), owner };
+            assert_eq!(sent(&ask), json!({
+                "type": "terminal.handoff.apply.request",
+                "terminalId": "t1",
+                "action": action,
+                "requestId": "r1",
+            }));
+        }
     }
 
     #[test]

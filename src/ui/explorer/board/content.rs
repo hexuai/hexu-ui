@@ -76,6 +76,7 @@ pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root:
     } else if button.clicked()
         && let Some(root) = root
     {
+        let external = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let file = file.clone();
         let root = root.to_owned();
         let ctx = ui.ctx().clone();
@@ -84,7 +85,12 @@ pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root:
             .name("open board attachment".into())
             .spawn(move || {
                 let result = file.resolve(&root).and_then(|path| {
-                    crate::browser::open_external_url(&crate::browser::path_to_file_url(&path))
+                    if external {
+                        crate::browser::open_external_url(&crate::browser::path_to_file_url(&path))
+                    } else {
+                        crate::browser::open_local_file_in_app(&worker_ctx, path, None);
+                        Ok(())
+                    }
                 });
                 if let Err(err) = result {
                     let toast = Toast::failed(format!("Could not open {}", file.name)).detail(err);

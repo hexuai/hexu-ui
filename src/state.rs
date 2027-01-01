@@ -404,6 +404,8 @@ pub struct AppState {
 
     pub timelines: HashMap<String, AgentTimeline>,
     /// Pending `(agent_id, row_id)` jump requested from outside the timeline (e.g. composer pill).
+    pub(crate) pending_turn_fork: Option<(String, String)>,
+    pub(crate) pending_previous_turn: Option<(String, u64)>,
     pub pending_timeline_jump: Option<(String, u64)>,
     /// Agents whose history is loaded before anyone opens it.
     timelines_to_load: VecDeque<String>,
@@ -432,9 +434,10 @@ pub struct AppState {
     pub composer_text: String,
     pub pasted_images: Vec<PastedImage>,
     pub drafts: HashMap<String, ComposerDraft>,
+    pub(crate) transcript_export: Option<crate::transcript_export::PendingExport>,
     /// Per-agent messages sent during this session, for Up/Down history recall.
-    pub sent_history: HashMap<String, Vec<String>>,
-    /// Current Up/Down history index for active agent.
+    pub(crate) sent_history: HashMap<String, crate::prompt_recall::PromptRecall>,
+    /// Current Up/Down history position, counting back from the newest prompt.
     pub history_cursor: Option<usize>,
     /// Draft stashed before Up-arrow history navigation.
     pub history_saved_draft: String,
@@ -736,11 +739,13 @@ impl AppState {
         client: Option<DaemonClientHandle>,
         mut config: AppConfig,
     ) -> Self {
+        let [inbox_open, working_open, tools_open] = config.sidebar.initial_folds([false; 3]);
         let drawn = config.startup_theme(theme);
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
-        let mute_output_while_dictating = config.mute_output_while_dictating;
+        let mut dictation = crate::dictation::DictationController::with_mute_output(config.mute_output_while_dictating);
+        dictation.set_input_device(config.dictation_input_device.clone());
         let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -833,10 +838,12 @@ impl AppState {
             sweep: crate::ui::sweep::Sweep::default(),
             visual_ask: crate::ui::visual_ask::VisualAskState::default(),
             session_import: Default::default(),
-            inbox_open: false,
-            working_open: false,
-            tools_open: false,
+            inbox_open,
+            working_open,
+            tools_open,
             timelines: HashMap::new(),
+            pending_turn_fork: None,
+            pending_previous_turn: None,
             pending_timeline_jump: None,
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,
@@ -856,6 +863,7 @@ impl AppState {
             composer_text: String::new(),
             pasted_images: Vec::new(),
             drafts: HashMap::new(),
+            transcript_export: None,
             sent_history: HashMap::new(),
             history_cursor: None,
             history_saved_draft: String::new(),
@@ -1018,9 +1026,7 @@ impl AppState {
             yolo_approved: HashSet::new(),
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
-            dictation: crate::dictation::DictationController::with_mute_output(
-                mute_output_while_dictating,
-            ),
+            dictation,
             dictation_bias_context: None,
             pending_deep_link: None,
             space_dictation: None,
@@ -1345,6 +1351,7 @@ impl AppState {
     pub fn show_toast(&mut self, toast: impl Into<Toast>) {
         self.toast = Some(toast.into().replacing(self.toast.take()));
         self.toast_undo = None;
+        self.sweep.bulk.offer.clear();
     }
 
     /// The whole message on screen.
@@ -1668,6 +1675,7 @@ impl AppState {
         self.broadcast.clear();
         self.last_connected_hostname = None;
         self.selected_agent_id = None;
+        self.transcript_export = None;
         self.sent_history.clear();
         self.history_cursor = None;
         self.history_saved_draft.clear();

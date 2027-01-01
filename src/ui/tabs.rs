@@ -77,6 +77,7 @@ enum Action {
     CloseRight(String),
     Archive(String),
     CopyDirectory(String),
+    ExportTranscript(String),
     SplitWith(String, SplitAxis),
     OpenInSplit(String),
     MoveToPane(String, u64),
@@ -2300,6 +2301,7 @@ fn paint_tab_preview_card(
 
 fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
     match action {
+        Some(Action::ExportTranscript(id)) => crate::transcript_export::start(state, ui.ctx(), id),
         Some(Action::Archive(id)) => {
             state.ask_to_archive_agent(id);
             state.sidebar_tree.mark_dirty();
@@ -3296,6 +3298,11 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         action = Some(Action::RemoveFromGroup(id.clone()));
     }
 
+    if crate::transcript_export::SUPPORTED
+        && row(ui, Icon::FileText, "Export transcript to Downloads", "", false)
+    {
+        action = Some(Action::ExportTranscript(id.clone()));
+    }
     let cwd = &tab.entry.snapshot.cwd;
     if !cwd.is_empty() {
         menu_separator(ui, p);

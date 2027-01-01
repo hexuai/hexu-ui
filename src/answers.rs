@@ -90,6 +90,9 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::ForkTurn { agent_id, message_id } => {
+                self.finish_turn_fork(agent_id, message_id, output);
+            }
             Ask::PairingOffer(generation) => {
                 if self.pairing.receive(generation, output) {
                     self.changes.pane(crate::pane::Pane::Conversation);
@@ -289,8 +292,8 @@ impl AppState {
                 Ok(answer) => self.find.take_places(&agent_id, &query, &answer),
                 Err(reason) => log::warn!("the history could not be searched: {reason}"),
             },
-            Ask::SearchConversation { agent_id, query, generation } => {
-                self.command_center.conversation_search.answer(agent_id, query, generation, output);
+            Ask::SearchTranscripts { generation, .. } => {
+                self.command_center.conversation_search.answer(generation, output);
             }
             Ask::InspectArchive { removal, workspace_ids } => self.take_inspection(&removal, &workspace_ids, output),
             Ask::ArchiveWorkspace { workspace_id, .. } => match output {
@@ -311,19 +314,34 @@ impl AppState {
                         };
                         if let Some(path) = path {
                             let path = home_relative(Path::new(path));
-                            match reason.filter(|r| !r.is_empty()) {
-                                Some(reason) => self.show_toast(
-                                    Toast::warning(format!("Workspace archived, but its folder is still there: {path}"))
-                                        .detail(reason),
-                                ),
-                                None => self.show_toast(Toast::warning(format!(
-                                    "Workspace archived, but its folder is still there: {path}"
-                                ))),
+                            let reason = reason.filter(|r| !r.is_empty());
+                            if self.sweep.bulk.contains(&workspace_id) {
+                                let warning = format!("Folder left behind: {path}");
+                                self.sweep.bulk.warning.get_or_insert_with(|| match reason {
+                                    Some(reason) => format!("{warning}. {reason}"),
+                                    None => warning,
+                                });
+                            } else {
+                                match reason {
+                                    Some(reason) => self.show_toast(
+                                        Toast::warning(format!("Workspace archived, but its folder is still there: {path}"))
+                                            .detail(reason),
+                                    ),
+                                    None => self.show_toast(Toast::warning(format!(
+                                        "Workspace archived, but its folder is still there: {path}"
+                                    ))),
+                                }
                             }
                         }
                     }
+                    self.take_bulk_archive_reply(&workspace_id, false, Ok(()));
                 }
                 Err(reason) => {
+                    if self.sweep.bulk.contains(&workspace_id)
+                        && self.take_bulk_archive_reply(&workspace_id, false, Err(reason.clone()))
+                    {
+                        return;
+                    }
                     if self.toast_undo.as_deref() == Some(workspace_id.as_str()) {
                         self.toast_undo = None;
                     }
@@ -339,11 +357,19 @@ impl AppState {
             },
             Ask::UndoArchive { workspace_id } => {
                 let accepted = output.as_ref().is_ok_and(|a| a.get("accepted") == Some(&Value::Bool(true)));
+                let result = if accepted { Ok(()) } else {
+                    Err(output.err().unwrap_or_else(|| "The host could not restore it".to_owned()))
+                };
+                if self.sweep.bulk.contains(&workspace_id)
+                    && self.take_bulk_archive_reply(&workspace_id, true, result.clone())
+                {
+                    return;
+                }
                 if accepted {
                     self.open_when_back = Some(workspace_id);
                     self.show_toast(Toast::done("Workspace restored"));
                 } else {
-                    let reason = output.err().unwrap_or_else(|| "it is gone".to_owned());
+                    let reason = result.unwrap_err();
                     self.show_toast(Toast::failed("Workspace not restored").detail(reason));
                 }
             }
@@ -356,6 +382,11 @@ impl AppState {
                 match output {
                     Ok(_) => self.show_toast(Toast::done("Project removed")),
                     Err(reason) => self.show_toast(Toast::failed("Project not removed").detail(reason)),
+                }
+            }
+            Ask::TerminalHandoff { .. } => {
+                if let Err(reason) = output {
+                    self.show_toast(Toast::failed("Terminal action failed").detail(reason));
                 }
             }
             Ask::BackgroundWork { agent_id } => match output {
@@ -557,6 +588,7 @@ impl AppState {
         self.daybreak_in_flight.clear();
         self.pending_project_removals.clear();
         self.toast_undo = None;
+        self.sweep.bulk.offer.clear();
         if self.loss_question.take().is_some_and(|q| q.checking.is_some()) {
             self.show_toast(Toast::failed("Not archived").detail("The connection dropped before the check was done"));
         }
@@ -1618,6 +1650,7 @@ mod tests {
             cwd: "/tmp/proj".into(),
             title: Some("cargo test".into()),
             is_script: None,
+            handoff: None,
         });
         state.active_view = ActiveView::Conversation;
         state.report_presence(true, false);

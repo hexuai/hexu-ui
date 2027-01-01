@@ -47,6 +47,8 @@ pub struct NewWorkspaceDraft {
     pub daybreak: Option<bool>,
     pub prompt: String,
     #[serde(skip)]
+    pub(crate) fork_context: Option<crate::protocol::ForkContext>,
+    #[serde(skip)]
     pub branches: DaemonSearch<BranchItem>,
     /// The folder `branches` belongs to.
     #[serde(skip)]
@@ -523,6 +525,9 @@ impl AppState {
         } else if self.new_workspace.prompt.is_empty() && self.new_workspace_images.is_empty() {
             self.use_project_in_view();
         }
+        if self.new_workspace.workspace_id != workspace_id {
+            self.new_workspace.fork_context = None;
+        }
         self.new_workspace.workspace_id = workspace_id;
         self.active_view = ActiveView::NewWorkspace;
     }
@@ -589,6 +594,7 @@ impl AppState {
             self.config.save();
         }
         if std::mem::take(&mut self.add_project.open) {
+            self.new_workspace.fork_context = None;
             self.new_workspace.workspace_id = None;
             self.new_workspace.set_project(Some(id.clone()), root.clone());
             self.active_view = ActiveView::NewWorkspace;
@@ -616,6 +622,7 @@ impl AppState {
     pub fn open_new_workspace_for_project(&mut self, project_id: Option<String>, dir: String) {
         let project_id =
             project_id.or_else(|| self.project_by_root.get(dir.trim_end_matches('/')).cloned());
+        self.new_workspace.fork_context = None;
         self.new_workspace.workspace_id = None;
         self.new_workspace.set_project(project_id, dir);
         self.active_view = ActiveView::NewWorkspace;

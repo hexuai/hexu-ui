@@ -79,6 +79,8 @@ pub struct TimelineOpts {
 }
 
 enum TimelineAction {
+    PreviousTurn(u64),
+    ForkTurn(String),
     OpenDetails(BlockDetailsTarget),
     OpenProviderSubagent(String),
     OpenAttachedFile(PathBuf),
@@ -120,6 +122,8 @@ pub(super) struct RowContext<'a> {
     anchor: &'a Anchor,
     /// Side-effect emitted by a Better Paseo control (open details, quote, copy toast).
     action: &'a RefCell<Option<TimelineAction>>,
+    turn_navigation: bool,
+    fork_turn: bool,
     remote_images: &'a HashMap<String, RemoteImageState>,
     remote_image_requests: &'a RefCell<Vec<String>>,
     /// True only when the active Find bar has a non-empty query.

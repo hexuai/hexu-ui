@@ -15,6 +15,7 @@ use crate::toast::Toast;
 use crate::ui::better_paseo::{insert_quote_into_composer, thinking_name};
 use crate::ui::composer::conversation_column;
 use crate::ui::find;
+use crate::ui::transcript_search::{Jump, resolve_jump};
 use crate::ui::widgets::{
     ButtonKind, IconButton, ScrollKey, TextButton, empty_state, hairline, paint_spinner,
     paint_status_indicator, paint_truncated_text, scroll_with_key,
@@ -49,15 +50,16 @@ pub fn show_timeline_for(
     pane_id: Option<u64>,
     is_active_pane: bool,
 ) {
-    if opts.quote_actions || state.manager_available() {
-        ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
-    }
+    ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
     if is_active_pane
         && let Some((parent_id, subagent_id)) = state.viewing_provider_subagent.clone()
         && parent_id == agent_id
     {
         show_provider_subagent_timeline(ui, state, opts, &parent_id, &subagent_id);
         return;
+    }
+    if is_active_pane {
+        quote_selection_shortcut(ui, state, &agent_id);
     }
     let p = state.palette;
     let anim_time = state.anim_time();
@@ -77,6 +79,7 @@ pub fn show_timeline_for(
         .flatten();
     let overview_shown =
         pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
+    let fork_turn = crate::ui::turn_navigation::can_fork(state, &agent_id);
     let timeline = state.timelines.get_mut(&agent_id);
     if let Some(tl) = &timeline
         && tl.rows.is_empty()
@@ -99,8 +102,12 @@ pub fn show_timeline_for(
         return;
     };
 
-    let mut pending_jump = None;
-    let mut seek_older = false;
+    let previous = crate::ui::turn_navigation::resolve_previous_turn(
+        &mut state.pending_previous_turn, &agent_id, tl, is_active_pane,
+    );
+    let mut pending_jump = previous.row;
+
+    let mut seek_older = previous.fetch;
     if is_active_pane
         && let Some((target, row_id)) = &state.pending_timeline_jump
         && target == &agent_id
@@ -114,6 +121,22 @@ pub fn show_timeline_for(
                 state.pending_timeline_jump = None;
                 crate::browser::request_toast(ui.ctx(), Toast::warning("This message is no longer there"));
             }
+        }
+    }
+
+    if is_active_pane {
+        match resolve_jump(&mut state.command_center.conversation_search, tl, &agent_id, None) {
+            Some(Jump::Row(row)) => {
+                tl.to_end = false;
+                tl.stick_to_bottom = false;
+                tl.restoring = None;
+                pending_jump = Some(row);
+            }
+            Some(Jump::Backfill) => seek_older = true,
+            Some(Jump::Unavailable) => crate::browser::request_toast(
+                ui.ctx(), Toast::warning("This search result is no longer available"),
+            ),
+            None => {}
         }
     }
 
@@ -137,6 +160,8 @@ pub fn show_timeline_for(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     if let Some(row_id) = pending_jump {
+        tl.restoring = None;
+        tl.stick_to_bottom = false;
         execution_selection.set(Some(row_id));
         execution_jump.set(Some(row_id));
         toggled.set(true);
@@ -153,6 +178,8 @@ pub fn show_timeline_for(
         .get(&agent_id)
         .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
+        turn_navigation: is_active_pane,
+        fork_turn: is_active_pane && fork_turn,
         p: &p,
         agent_id: &agent_id,
         agents: &state.agents,
@@ -462,6 +489,11 @@ pub fn show_timeline_for(
         Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
             apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
+        Some(TimelineAction::PreviousTurn(row)) => {
+            state.jump_to_previous_turn(&agent_id, row);
+            ui.ctx().request_repaint();
+        }
+        Some(TimelineAction::ForkTurn(message_id)) => state.fork_turn(&agent_id, message_id),
         Some(TimelineAction::StopAgent) => {
             state.stop_agent(agent_id);
         }
@@ -525,6 +557,24 @@ fn show_subagent_bar(
     back.clicked()
 }
 
+fn quote_selection_shortcut(ui: &Ui, state: &mut AppState, agent_id: &str) {
+    let shortcut = egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::X,
+    );
+    if !ui.input(|input| input.key_pressed(shortcut.logical_key)) {
+        return;
+    }
+    let matches_agent = |selected: &str| selected == agent_id;
+    let selection = crate::markdown::active_chat_selection(ui.ctx(), matches_agent)
+        .or_else(|| super::quotes::active_label_selection(ui.ctx(), matches_agent));
+    if let Some(text) = selection
+        && ui.input_mut(|input| input.consume_shortcut(&shortcut))
+    {
+        insert_quote_into_composer(state, &text);
+    }
+}
+
 fn show_provider_subagent_timeline(
     ui: &mut Ui,
     state: &mut AppState,
@@ -532,6 +582,8 @@ fn show_provider_subagent_timeline(
     parent_id: &str,
     subagent_id: &str,
 ) {
+    ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
+    quote_selection_shortcut(ui, state, subagent_id);
     let p = state.palette;
     let anim_time = state.anim_time();
     let desc = state
@@ -639,7 +691,13 @@ fn show_provider_subagent_timeline(
         ui.ctx().request_repaint();
         return;
     };
+    let jump = resolve_jump(&mut state.command_center.conversation_search, tl, parent_id, Some(subagent_id));
+    let seek_older = matches!(jump, Some(Jump::Backfill));
     if tl.rows.is_empty() && !running {
+        if seek_older {
+            state.fetch_older_provider_subagent(parent_id, subagent_id);
+            return;
+        }
         empty_state(ui, &p, Icon::Bot, "No messages", "This subagent has not written anything.", None);
         return;
     }
@@ -651,6 +709,20 @@ fn show_provider_subagent_timeline(
     let selected_execution_row = ui.data(|data| data.get_temp(profile_id));
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
+    match jump {
+        Some(Jump::Row(row)) => {
+            tl.to_end = false;
+            tl.stick_to_bottom = false;
+            execution_selection.set(Some(row));
+            execution_jump.set(Some(row));
+            toggled.set(true);
+            super::unfold_turn_of(&tl.rows, row);
+        }
+        Some(Jump::Unavailable) => crate::browser::request_toast(
+            ui.ctx(), Toast::warning("This search result is no longer available"),
+        ),
+        _ => {}
+    }
     let timeline_action = RefCell::new(None);
     let remote_image_requests = RefCell::new(Vec::new());
     let provider_subagents = state
@@ -658,6 +730,8 @@ fn show_provider_subagent_timeline(
         .get(parent_id)
         .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
+        turn_navigation: false,
+        fork_turn: false,
         p: &p,
         agent_id: subagent_id,
         agents: &state.agents,
@@ -750,6 +824,10 @@ fn show_provider_subagent_timeline(
         ui.ctx().request_repaint();
     }
 
+    if seek_older {
+        state.fetch_older_provider_subagent(parent_id, subagent_id);
+    }
+
     for path in remote_image_requests.into_inner() {
         state.request_remote_image(&path);
     }
@@ -772,7 +850,7 @@ fn show_provider_subagent_timeline(
         Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
             apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
-        Some(TimelineAction::StopAgent) => {}
+        Some(TimelineAction::StopAgent | TimelineAction::PreviousTurn(_) | TimelineAction::ForkTurn(_)) => {}
         None => {}
     }
 }

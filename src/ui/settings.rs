@@ -5,6 +5,7 @@ mod keybindings;
 pub(crate) mod pairing;
 mod preview;
 mod search;
+mod sidebar_options;
 pub mod skills;
 pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
@@ -43,7 +44,8 @@ use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState, VoiceView};
 use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, confirm_dialog, hairline,
+    menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text,
     row_galley_top, row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch,
     tooltip, truncated_galley, wrapped_galley,
@@ -343,6 +345,7 @@ pub struct SettingsAction {
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
     pub manager_name_changed: bool,
+    pub sidebar_reset: bool,
     pub restart: bool,
     pub check_updates: bool,
     pub install_hexu_ui_update: bool,
@@ -517,6 +520,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             | "settings.terminal_style"
             | "settings.window_titlebar"
             | "settings.titlebar"
+            | "settings.spellcheck"
             | "settings.zen_mode"
             | "settings.vsync"
             | "settings.max_fps" => SettingsSection::Appearance,
@@ -551,6 +555,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             _ => return false,
         }
     };
+    crate::session::remember_flag(section.category().0, false);
     let min_level = section.minimum();
     if *level < min_level {
         *level = min_level;
@@ -1017,7 +1022,7 @@ fn show_section_body(
         SettingsSection::Chat => show_chat_section(ui, config, p, action),
         SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
-        SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
+        SettingsSection::Sidebar => show_sidebar_section(ui, config, p, plugins_view, action),
         SettingsSection::Keybindings => {
             action.config_changed |= keybindings::show(ui, &mut config.keybindings, p, keybinding_recorder);
         }
@@ -1115,7 +1120,6 @@ fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(Setting
         (Typography, Simple) => Some((Standard, "Show fonts and widths in Standard")),
         (Chat, Simple) => Some((Standard, "Show conversation options in Standard")),
         (Notifications, Simple) => Some((Standard, "Show alert events in Standard")),
-        (Sidebar, Standard) => Some((Expert, "Show workspace details in Expert")),
         (Agents, Standard) => Some((Expert, "Show advanced agent settings in Expert")),
         (Plugins, Standard | Expert) => {
             Some((SettingsLevel::Experimental, "Show compiled plugins in Experimental"))
@@ -1273,6 +1277,7 @@ fn show_appearance_section(
             config.titlebar_style as u8,
             config.density as u8,
             config.terminal_theme as u8,
+            config.spellcheck,
             config.zen_mode,
             config.animate_interface,
         )
@@ -1353,6 +1358,20 @@ fn show_appearance_section(
         ui.spacing_mut().item_spacing = Vec2::ZERO;
     });
     section_gap(ui);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        section_heading(ui, p, "Editor", "Writing messages.");
+        card(ui, p, |ui| {
+            let title = "Spellcheck";
+            let detail = "Underline misspelled English words. Right-click a word for suggestions.";
+            ping_row(ui, "settings.spellcheck", |ui| {
+                setting_row(ui, p, title, detail, |ui| {
+                    action.config_changed |= toggle_switch(ui, p, &mut config.spellcheck, title);
+                });
+            });
+        });
+        section_gap(ui);
+    }
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
         let title = "Zen Mode";
@@ -2212,26 +2231,31 @@ pub(super) fn slider(
     resp
 }
 
-fn microphone_check(ui: &mut Ui, p: &Palette) {
-    type Test = std::sync::Arc<std::sync::OnceLock<Result<f32, String>>>;
-    let id = ui.make_persistent_id("microphone_test");
+fn microphone_check(ui: &mut Ui, p: &Palette, device: Option<&str>) {
+    type Test = std::sync::Arc<crate::dictation::MicrophoneTest>;
+    let id = ui.make_persistent_id(("microphone_test", device));
     let test = ui.data(|d| d.get_temp::<Test>(id));
-    let (hint, tone) = match test.as_ref().map(|t| t.get()) {
-        None => ("Test the system input for 3 seconds. Audio stays on this computer.", Tone::Neutral),
+    let (hint, tone) = match test.as_ref().map(|t| t.result()) {
+        None => ("Test input for 3 seconds. Audio stays on this computer.", Tone::Neutral),
         Some(None) => ("Listening locally. Speak into the microphone.", Tone::Info),
-        Some(Some(Ok(peak))) if *peak > 0.0 => ("Sound detected on the system input.", Tone::Success),
+        Some(Some(Ok(peak))) if *peak > 0.0 => ("Sound detected.", Tone::Success),
         Some(Some(Ok(_))) => ("Only silence detected. Check the input level.", Tone::Warning),
         Some(Some(Err(reason))) => (reason.as_str(), Tone::Danger),
     };
-    let busy = test.as_ref().is_some_and(|t| t.get().is_none());
+    let busy = test.as_ref().is_some_and(|t| t.result().is_none());
     setting_row_with(ui, p, ("Microphone", hint, tone.color(p)), |ui| {
         let button = TextButton::new(ButtonKind::Secondary, "Test input").icon(Icon::MicVocal);
         if ui.add_enabled_ui(!busy, |ui| button.show(ui, p)).inner.clicked() {
-            let test = crate::dictation::test_microphone(ui.ctx().clone());
+            let test = crate::dictation::test_microphone(ui.ctx().clone(), device.map(str::to_owned));
             ui.data_mut(|d| d.insert_temp(id, test));
             ui.ctx().request_repaint();
         }
     });
+    if busy && let Some(test) = test {
+        let level = test.level();
+        ui.add(egui::ProgressBar::new(level).fill(p.accent_bright)
+            .text(format!("Input level {:.0}%", level * 100.0)));
+    }
 }
 
 /// The title of the part of the Voice page that needs no daemon. The search looks for it.
@@ -2258,7 +2282,14 @@ fn show_voice_shortcuts_section(
         "The microphone you speak into and the keys that start dictation.",
     );
     card(ui, p, |ui| {
-        microphone_check(ui, p);
+        #[cfg(target_os = "linux")]
+        {
+            setting_row(ui, p, "Dictation input", "Used the next time the microphone opens.", |ui| {
+                action.config_changed |= super::mic_picker::show(ui, p, &mut config.dictation_input_device);
+            });
+            row_rule(ui, p);
+        }
+        microphone_check(ui, p, config.dictation_input_device.as_deref());
         row_rule(ui, p);
         let shortcut = config.keybindings.display_for(ShortcutAction::ToggleDictation);
         setting_row(ui, p, "Dictation shortcut", "Starts and stops dictation.", |ui| match &*shortcut {
@@ -2915,11 +2946,13 @@ fn show_sidebar_section(
     ui: &mut Ui,
     config: &mut AppConfig,
     p: &Palette,
+    plugins: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
     let mut changed = false;
-    group_heading(ui, p, Icon::PanelLeft, "Workspaces", "Preview how projects, workspaces and agents appear.");
-    preview::sidebar(ui, p, config);
+    let tools = super::sidebar::tools::catalog(config, plugins.plugins, plugins.aot);
+    group_heading(ui, p, Icon::PanelLeft, "Layout & rows", "Preview the sidebar with sample workspaces.");
+    preview::sidebar(ui, p, config, &tools);
     ui.add_space(12.0);
     card(ui, p, |ui| {
         ping_row(ui, "settings.density", |ui| {
@@ -2932,7 +2965,7 @@ fn show_sidebar_section(
             });
         });
         row_rule(ui, p);
-        setting_row(ui, p, "Sort by", "Pinned workspaces stay on top.", |ui| {
+        setting_row(ui, p, "Sort order", "Pinned workspaces stay on top.", |ui| {
             let choices = SidebarSort::ALL.map(|c| (c, c.label()));
             if let Some(next) = segmented_control(ui, p, &choices, config.sidebar_sort) {
                 config.sidebar_sort = next;
@@ -2943,7 +2976,7 @@ fn show_sidebar_section(
         setting_row(
             ui,
             p,
-            "Names",
+            "Workspace names",
             "A workspace without a branch shows its title.",
             |ui| {
                 let choices = WorkspaceNames::ALL.map(|c| (c, c.label()));
@@ -2969,21 +3002,9 @@ fn show_sidebar_section(
         );
     });
     section_gap(ui);
-    group_heading(ui, p, Icon::Pin, "Manager", "Your pinned assistant in the sidebar and side tabs.");
+    group_heading(ui, p, Icon::Pin, "Sections & Manager", "Reorder sections and choose which ones open on startup.");
     card(ui, p, |ui| {
-        let mgr_hint = format!(
-            "Press {} anywhere to dictate to the Manager.",
-            super::manager_dictation::shortcut_label()
-        );
-        ping_row(ui, "settings.manager_pinned", |ui| {
-            setting_row(
-                ui,
-                p,
-                "Pin Manager chat",
-                &mgr_hint,
-                |ui| changed |= toggle_switch(ui, p, &mut config.manager_pinned, "Pin Manager chat"),
-            );
-        });
+        changed |= sidebar_options::sections(ui, config, p);
         row_rule(ui, p);
         ping_row(ui, "settings.manager_name", |ui| {
             setting_row(
@@ -3016,12 +3037,33 @@ fn show_sidebar_section(
             );
         });
     });
-    if config.settings_level < SettingsLevel::Expert {
-        action.config_changed |= changed;
-        return;
+    section_gap(ui);
+    group_heading(ui, p, Icon::LayoutGrid, "Tools & categories", "Pin favorites above the folds. Hiding tools keeps their plugins enabled.");
+    changed |= sidebar_options::tools(ui, config, p, &tools);
+    ui.add_space(12.0);
+    let asking = egui::Id::unique("settings_sidebar_reset");
+    if TextButton::new(ButtonKind::Secondary, "Reset sidebar defaults").icon(Icon::RotateCcw).show(ui, p).clicked() {
+        ui.data_mut(|d| d.insert_temp(asking, true));
+    }
+    if ui.data(|d| d.get_temp::<bool>(asking)).unwrap_or(false) {
+        let content = |ui: &mut Ui| {
+            let lost = "Pins, hidden tools, section order, list options and the Manager chat name go back to their defaults.";
+            ui.label(muted(p, lost));
+        };
+        let confirm = TextButton::new(ButtonKind::Danger, "Reset sidebar");
+        let title = "Reset the sidebar?";
+        if let Some(confirmed) = confirm_dialog(ui.ctx(), p, "reset_sidebar", 420.0, title, content, confirm) {
+            ui.data_mut(|d| d.remove::<bool>(asking));
+            if confirmed {
+                action.manager_name_changed |= !config.manager_name.is_empty();
+                config.reset_sidebar();
+                action.sidebar_reset = true;
+                changed = true;
+            }
+        }
     }
     section_gap(ui);
-    section_heading(ui, p, "Workspace details", "Choose what appears in the workspace list.");
+    group_heading(ui, p, Icon::FolderOpen, "Workspace list details", "Choose what appears in the workspace list.");
     card(ui, p, |ui| {
         setting_row(
             ui,
@@ -4137,6 +4179,7 @@ mod tests {
             out.shapes.iter().any(|c| find(&c.shape, needle))
         };
         assert!(has_text("Terminal style"));
+        assert!(has_text("Spellcheck"));
         for preset in TerminalTheme::ALL {
             assert!(
                 has_text(preset.label()),

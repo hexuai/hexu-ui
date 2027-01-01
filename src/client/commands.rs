@@ -135,6 +135,7 @@ pub enum UiCommand {
     FetchProviderSubagentTimeline {
         parent_agent_id: String,
         subagent_id: String,
+        before: Option<TimelineCursor>,
         limit: u32,
     },
     SendMessage {
@@ -165,6 +166,7 @@ pub enum UiCommand {
         agent_id: String,
     },
     CreateAgent(CreateAgentParams),
+    CreateFork { params: CreateAgentParams, context: crate::protocol::ForkContext },
     ArenaCreate { request_id: String, params: CreateAgentParams },
     ArenaRead { request_id: String, agent_id: String, limit: u32 },
     SetModel {
@@ -460,7 +462,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         },
         UiCommand::Archive(target) => DaemonEvent::ArchiveAnswered { target, result: Err(error()) },
         UiCommand::DetachAgent(agent_id) => DaemonEvent::DetachAnswered { agent_id, result: Err(error()) },
-        UiCommand::CreateAgent(_) | UiCommand::CreateWorkspace(_) => DaemonEvent::CreateFailed(error()),
+        UiCommand::CreateAgent(_) | UiCommand::CreateFork { .. } | UiCommand::CreateWorkspace(_) => DaemonEvent::CreateFailed(error()),
         UiCommand::AddProject { .. }
         | UiCommand::CreateProjectDirectory { .. }
         | UiCommand::CloneGithubProject { .. } => DaemonEvent::ProjectAddFailed(error()),
@@ -678,6 +680,9 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             Some(build_delete_agent(&next_req_id("del"), &agent_id))
         }
         UiCommand::CreateAgent(params) => Some(build_create_agent(&next_req_id("create"), &params)),
+        UiCommand::CreateFork { params, context } => {
+            Some(crate::protocol::build_create_fork(send_id, &params, &context))
+        }
         UiCommand::ArenaCreate { request_id, params } => Some(build_create_agent(&request_id, &params)),
         UiCommand::CreateWorkspace(params) => {
             Some(build_workspace_create(&next_req_id("wscreate"), &params))
@@ -856,11 +861,13 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::FetchProviderSubagentTimeline {
             parent_agent_id,
             subagent_id,
+            before,
             limit,
         } => Some(build_fetch_provider_subagent_timeline(
             &next_req_id("pstl"),
             &parent_agent_id,
             &subagent_id,
+            before.as_ref(),
             limit,
         )),
         UiCommand::DictationStreamStart {

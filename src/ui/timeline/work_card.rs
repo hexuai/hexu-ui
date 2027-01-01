@@ -634,6 +634,8 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let anchor = Anchor::of(ui, egui::Id::unique("work_card_test_anchor"));
                 let row_ctx = RowContext {
+                    turn_navigation: false,
+                    fork_turn: false,
                     p: &p,
                     agent_id: "agent-1",
                     agents: &agents,
@@ -817,6 +819,8 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let anchor = Anchor::of(ui, egui::Id::unique(("stale_card_test", live)));
                 let row_ctx = RowContext {
+                    turn_navigation: false,
+                    fork_turn: false,
                     p: &p,
                     agent_id: "agent-stale",
                     agents: &agents,

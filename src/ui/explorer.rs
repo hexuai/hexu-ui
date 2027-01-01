@@ -863,7 +863,7 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
 
 /// Highlighted line-numbered text preview cached under `id`.
 pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, font_size: f32) {
-    show_source_at(ui, p, id, path, content, font_size, None, None);
+    show_source_range(ui, p, id, path, content, font_size, None, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -876,6 +876,31 @@ fn show_source_at(
     font_size: f32,
     scroll_to_line: Option<u32>,
     highlight_line: Option<u32>,
+) {
+    show_source_range(
+        ui,
+        p,
+        id,
+        path,
+        content,
+        font_size,
+        scroll_to_line,
+        highlight_line.map(|l| (l, l)),
+    );
+}
+
+/// Highlighted line-numbered text preview cached under `id`, optionally scrolling to a 1-based
+/// line and highlighting an inclusive 1-based line range `(start, end)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_source_range(
+    ui: &mut Ui,
+    p: &Palette,
+    id: Id,
+    path: &str,
+    content: &str,
+    font_size: f32,
+    scroll_to_line: Option<u32>,
+    highlight_range: Option<(u32, u32)>,
 ) {
     with_explorer_state(id, |view| {
         let cache = &mut view.preview_cache;
@@ -897,7 +922,7 @@ fn show_source_at(
             cache.lines(),
             cache.max_columns(),
             scroll_to_line,
-            highlight_line,
+            highlight_range,
         );
     });
 }
@@ -1057,7 +1082,7 @@ fn show_code(
     lines: &[PreviewLine],
     max_columns: usize,
     scroll_to_line: Option<u32>,
-    highlight_line: Option<u32>,
+    highlight_range: Option<(u32, u32)>,
 ) {
     let metrics = CodeMetrics::new(ui, font_size, 1.5);
     let gutter = metrics.gutter(lines.len());
@@ -1084,8 +1109,14 @@ fn show_code(
                 }
                 let top = origin.y + top;
                 let row = Rect::from_x_y_ranges(view.x_range(), top..=top + metrics.row_height);
-                if highlight_line == Some((index + 1) as u32) {
+                let line_no = (index + 1) as u32;
+                if let Some((start, end)) = highlight_range
+                    && line_no >= start
+                    && line_no <= end
+                {
                     ui.painter().rect_filled(row, 0.0, p.surface_selected);
+                    let edge = row.with_max_x(row.left() + 2.0);
+                    ui.painter().rect_filled(edge, 0.0, p.accent_text());
                 }
                 let number_right = view.left() + gutter - 4.0;
                 metrics.paint_number(ui.painter(), number_right, row.center().y, index + 1, p);
@@ -1812,7 +1843,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         state.request_local_file_diff(ui.ctx(), &path, old_path.as_deref(), is_new);
     }
 
-    if let Some(reference) = review.0 {
+    if let Some(reference) = review.reference {
         add_to_draft(state, &reference);
     }
     if whitespace_toggled {
@@ -1954,7 +1985,8 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
     const MAX_WIDTH: f32 = 1400.0;
     /// Keeps the last row clear of the rounded corners.
     const BOTTOM: f32 = 12.0;
-    let Some(file_idx) = open_diff(state) else {
+    let turn = super::turn_changes::preview(ctx);
+    let Some(file_idx) = turn.as_ref().map(|_| 0).or_else(|| open_diff(state)) else {
         return;
     };
     // Keys would still go to a text field behind the popup.
@@ -1964,15 +1996,18 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
 
     let p = state.palette;
     let screen = ctx.viewport_rect();
-    let panel = Id::unique("paseo_diff_popup");
+    let historical = turn.is_some();
+    let panel = if historical { Id::new("turn_diff_popup") } else { Id::unique("paseo_diff_popup") };
     let can_scroll_id = panel.with("can_scroll");
     let mut close = dialog_backdrop(ctx, &p, panel);
     let mut open_file = false;
     let mut navigate_idx: Option<usize> = None;
-    let mut review = ReviewLine::default();
-    let diff_version = state.explorer.diff_version;
+    let mut review = ReviewLine { read_only: historical, ..Default::default() };
+    let diff_version = turn.as_ref().map_or(state.explorer.diff_version, |turn| turn.revision);
     let code_font_size = state.config.code_font_size;
-    let files = &state.explorer.diff_files;
+    let files = turn.as_ref().map_or(state.explorer.diff_files.as_slice(), |turn| {
+        std::slice::from_ref(turn.file.as_ref())
+    });
     let file = &files[file_idx];
     let path = file.path.clone();
     let needs_local_load = file.is_loading()
@@ -1980,9 +2015,20 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
             && !file.is_binary
             && file.hunks.is_empty()
             && (file.additions > 0 || file.deletions > 0));
-    let local_load = needs_local_load.then(|| (file.old_path.clone(), file.is_new));
+    let local_load = (!historical && needs_local_load).then(|| (file.old_path.clone(), file.is_new));
 
-    with_explorer_state(view_id(), |view| {
+    let reset_scroll = historical && ctx.data_mut(|data| {
+        let key = panel.with("revision");
+        if data.get_temp::<u64>(key) == Some(diff_version) {
+            return false;
+        }
+        data.insert_temp(key, diff_version);
+        true
+    });
+    with_explorer_state(if historical { panel } else { view_id() }, |view| {
+        if reset_scroll {
+            view.pending_diff_scroll_y = Some(0.0);
+        }
         ctx.input_mut(|i| {
             if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
                 close = true;
@@ -1994,13 +2040,13 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
                 || i.consume_key(egui::Modifiers::ALT, Key::ArrowDown)
             {
                 navigate_idx = (file_idx + 1 < files.len()).then_some(file_idx + 1);
-            } else if i.consume_key(egui::Modifiers::NONE, Key::V) {
+            } else if !historical && i.consume_key(egui::Modifiers::NONE, Key::V) {
                 view.toggle_reviewed(&path);
             } else if i.consume_key(egui::Modifiers::NONE, Key::U) {
                 view.diff_mode = DiffViewMode::Unified;
             } else if i.consume_key(egui::Modifiers::NONE, Key::S) {
                 view.diff_mode = DiffViewMode::Split;
-            } else if FileStatusBadge::from_file(file) != FileStatusBadge::Deleted
+            } else if !historical && FileStatusBadge::from_file(file) != FileStatusBadge::Deleted
                 && i.consume_key(egui::Modifiers::NONE, Key::O)
             {
                 open_file = true;
@@ -2032,6 +2078,7 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
                         let diff_key = {
                             use std::hash::{Hash as _, Hasher as _};
                             let mut h = crate::ui::widgets::FxHasher::default();
+                            historical.hash(&mut h);
                             file_idx.hash(&mut h);
                             diff_version.hash(&mut h);
                             (view.diff_mode as u8).hash(&mut h);
@@ -2048,6 +2095,7 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
                                 diff_version,
                                 view,
                                 code_font_size,
+                                historical,
                                 &mut close,
                                 &mut open_file,
                                 &mut navigate_idx,
@@ -2070,11 +2118,19 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
         }
     });
 
+    if historical {
+        if close {
+            super::turn_changes::close(ctx);
+            ctx.request_repaint();
+        }
+        return;
+    }
+
     if let Some((old_path, is_new)) = local_load {
         state.request_local_file_diff(ctx, &path, old_path.as_deref(), is_new);
     }
     // The message box is behind the popup.
-    close |= review.0.is_some_and(|reference| add_to_draft(state, &reference));
+    close |= review.reference.is_some_and(|reference| add_to_draft(state, &reference));
     if close || open_file {
         with_explorer_state(view_id(), |view| {
             view.selected_diff_file = None;
@@ -2753,6 +2809,7 @@ fn show_single_file_diff(
     diff_version: u64,
     view: &mut crate::diff_cache::ExplorerViewState,
     code_font_size: f32,
+    historical: bool,
     close: &mut bool,
     open_file: &mut bool,
     navigate_idx: &mut Option<usize>,
@@ -2774,35 +2831,37 @@ fn show_single_file_diff(
             if let Some(mode) = segmented_control(ui, p, &modes, view.diff_mode) {
                 view.diff_mode = mode;
             }
-            let review_tip = if is_reviewed {
-                "Mark file as not reviewed"
-            } else {
-                "Mark file as reviewed"
-            };
-            let review_size = Vec2::splat(24.0);
-            let (check_rect, check_resp) = ui.allocate_exact_size(review_size, Sense::click());
-            if is_reviewed {
-                ui.painter().rect_filled(
-                    check_rect,
-                    CornerRadius::same(6),
-                    p.diff_add_text.gamma_multiply(if p.dark { 0.18 } else { 0.14 }),
-                );
-            } else if check_resp.hovered() || check_resp.has_focus() {
-                ui.painter()
-                    .rect_filled(check_rect, CornerRadius::same(6), neutral_fill(p));
-            }
-            let check_color = if is_reviewed {
-                p.diff_add_text
-            } else if check_resp.hovered() {
-                p.foreground
-            } else {
-                p.foreground_muted
-            };
-            paint_icon(ui, Icon::CircleCheck, check_rect.center(), 14.0, check_color);
-            name_button(ui, p, &check_resp, review_tip);
-            tooltip(check_resp.clone(), p, review_tip, Some("V"));
-            if check_resp.clicked() {
-                view.toggle_reviewed(&file.path);
+            if !historical {
+                let review_tip = if is_reviewed {
+                    "Mark file as not reviewed"
+                } else {
+                    "Mark file as reviewed"
+                };
+                let review_size = Vec2::splat(24.0);
+                let (check_rect, check_resp) = ui.allocate_exact_size(review_size, Sense::click());
+                if is_reviewed {
+                    ui.painter().rect_filled(
+                        check_rect,
+                        CornerRadius::same(6),
+                        p.diff_add_text.gamma_multiply(if p.dark { 0.18 } else { 0.14 }),
+                    );
+                } else if check_resp.hovered() || check_resp.has_focus() {
+                    ui.painter()
+                        .rect_filled(check_rect, CornerRadius::same(6), neutral_fill(p));
+                }
+                let check_color = if is_reviewed {
+                    p.diff_add_text
+                } else if check_resp.hovered() {
+                    p.foreground
+                } else {
+                    p.foreground_muted
+                };
+                paint_icon(ui, Icon::CircleCheck, check_rect.center(), 14.0, check_color);
+                name_button(ui, p, &check_resp, review_tip);
+                tooltip(check_resp.clone(), p, review_tip, Some("V"));
+                if check_resp.clicked() {
+                    view.toggle_reviewed(&file.path);
+                }
             }
 
             if files.len() > 1 {
@@ -2889,7 +2948,7 @@ fn show_single_file_diff(
         _ => None,
     };
     if let Some(reason) = hidden {
-        let action = (status != FileStatusBadge::Deleted)
+        let action = (!historical && status != FileStatusBadge::Deleted)
             .then(|| TextButton::new(ButtonKind::Secondary, "Open file").icon(Icon::Eye));
         if empty_state(ui, p, Icon::FileDiff, reason, &file.path, action) {
             *open_file = true;
@@ -2900,13 +2959,13 @@ fn show_single_file_diff(
     view.single_diff_cache
         .ensure_fresh_single_versioned(file, diff_version, view.diff_mode);
     if view.single_diff_cache.rows().is_empty() {
-        let action = (status != FileStatusBadge::Deleted)
+        let action = (!historical && status != FileStatusBadge::Deleted)
             .then(|| TextButton::new(ButtonKind::Secondary, "Open file").icon(Icon::Eye));
         if empty_state(
             ui,
             p,
             Icon::FileDiff,
-            "No line changes",
+            if historical { "No recorded line changes" } else { "No line changes" },
             &file.path,
             action,
         ) {
@@ -2915,7 +2974,11 @@ fn show_single_file_diff(
         return;
     }
 
-    let key = format!("changes/file/{}", file.path);
+    let key = if historical {
+        "turn-diff".to_owned()
+    } else {
+        format!("changes/file/{}", file.path)
+    };
     let _ = show_diff_rows(
         ui,
         p,
@@ -2940,7 +3003,10 @@ struct DiffLayout<'a> {
 }
 
 #[derive(Default)]
-struct ReviewLine(Option<String>);
+struct ReviewLine {
+    reference: Option<String>,
+    read_only: bool,
+}
 
 impl ReviewLine {
     fn target(
@@ -2958,7 +3024,7 @@ impl ReviewLine {
         let id = ui.scope_id().with(("comment", path, side, line));
         let response = ui.interact(rect, id, Sense::click());
         if response.clicked() {
-            self.0 = Some(format!("Review {path}:{line} ({side})\n> {content}\n"));
+            self.reference = Some(format!("Review {path}:{line} ({side})\n> {content}\n"));
         }
         if response.hovered() {
             tooltip(response, p, "Add line to review draft", None);
@@ -3178,7 +3244,7 @@ fn show_diff_rows(
                     super::glass::paint_code_plate(ui.painter(), rect, p);
                 }
                 let row_hovered = !over_pinned && ui.rect_contains_pointer(rect);
-                if row_hovered {
+                if row_hovered && !review.read_only {
                     let target = match row {
                         FlatDiffRow::UnifiedLine { old_line, new_line, line_ref, .. } =>
                             Some((new_line.is_none(), new_line.or(*old_line), *line_ref)),

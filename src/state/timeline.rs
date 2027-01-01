@@ -66,7 +66,12 @@ pub enum TimelineRowKind {
         level: String,
         message: String,
     },
-    /// A note between two rules, such as a compaction or an account switch.
+    Compaction {
+        status: String,
+        trigger: Option<String>,
+        pre_tokens: Option<u64>,
+    },
+    /// A note between two rules, such as an account switch.
     Marker {
         icon: Icon,
         text: String,
@@ -937,6 +942,29 @@ impl AgentTimeline {
         true
     }
 
+    pub(crate) fn transcript_anchor_row(
+        &self, epoch: &str, seq: u64, turn_id: Option<&str>, call_id: Option<&str>,
+    ) -> Option<u64> {
+        if self.end.as_ref().is_some_and(|end| end.epoch != epoch) {
+            return None;
+        }
+        let sequenced = fnv_bytes(self.seed ^ FNV_OFFSET, &seq.to_le_bytes());
+        let tool = call_id.map(|id| fnv_bytes(fnv_bytes(self.seed ^ FNV_OFFSET, b"call"), id.as_bytes()));
+        self.rows.iter().find(|row| row.id == sequenced || Some(row.id) == tool)
+            .or_else(|| {
+                if self.older_than().is_some_and(|before| seq < before) {
+                    return None;
+                }
+                let turn = turn_id?;
+                self.rows.iter().find(|row| row.turn_id.as_deref() == Some(turn))
+            })
+            .map(|row| row.id)
+    }
+
+    pub(crate) fn transcript_anchor_before(&self, epoch: &str, seq: u64) -> Option<u64> {
+        self.older.as_ref().filter(|older| older.epoch == epoch && seq < older.seq).map(|older| older.seq)
+    }
+
     /// An id that is the same each time the history loads, so that what is kept for a row still
     /// finds it. A tool call has an id of its own, and other rows have the number of their first
     /// entry. A message the daemon has not numbered yet is told apart by the row before.
@@ -957,6 +985,7 @@ impl AgentTimeline {
             TimelineRowKind::Error { message } => (previous, "error", message.as_str()),
             TimelineRowKind::Notification { message, .. } => (previous, "note", message.as_str()),
             TimelineRowKind::Marker { .. } => (previous, "marker", ""),
+            TimelineRowKind::Compaction { .. } => (previous, "compaction", ""),
         };
         let hash = fnv_bytes(from ^ FNV_OFFSET, tag.as_bytes());
         fnv_bytes(hash, text.as_bytes())
@@ -1323,25 +1352,21 @@ impl AgentTimeline {
             TimelineItem::Notification { level, message } => {
                 TimelineRowKind::Notification { level, message }
             }
-            TimelineItem::Compaction { status, .. } => {
-                let text = if status == "loading" {
-                    "Compacting context"
-                } else {
-                    "Context compacted"
-                };
+            TimelineItem::Compaction { status, trigger, pre_tokens } => {
                 if let Some(last) = self.rows.last_mut()
-                    && let TimelineRowKind::Marker {
-                        icon: Icon::Scissors,
-                        text: shown,
+                    && let TimelineRowKind::Compaction {
+                        status: shown_status,
+                        trigger: shown_trigger,
+                        pre_tokens: shown_tokens,
                     } = &mut last.kind
+                    && shown_status == "loading"
                 {
-                    text.clone_into(shown);
+                    *shown_status = status;
+                    *shown_trigger = trigger.or(shown_trigger.take());
+                    *shown_tokens = pre_tokens.or(*shown_tokens);
                     return;
                 }
-                TimelineRowKind::Marker {
-                    icon: Icon::Scissors,
-                    text: text.to_owned(),
-                }
+                TimelineRowKind::Compaction { status, trigger, pre_tokens }
             }
             TimelineItem::ProviderSwitch {
                 from_provider,
@@ -1452,9 +1477,12 @@ fn page_fingerprint(page: &TimelinePage) -> u64 {
                 h = fnv_bytes(h, level.as_bytes());
                 h = fnv_bytes(h, message.as_bytes());
             }
-            TimelineItem::Compaction { status, .. } => {
+            TimelineItem::Compaction { status, trigger, pre_tokens } => {
                 h = fnv_bytes(h, &[8]);
                 h = fnv_bytes(h, status.as_bytes());
+                h = fnv_bytes(h, trigger.as_deref().unwrap_or_default().as_bytes());
+                h = fnv_bytes(h, &[u8::from(pre_tokens.is_some())]);
+                h = fnv_bytes(h, &pre_tokens.unwrap_or_default().to_le_bytes());
             }
             TimelineItem::ProviderSwitch { from_provider, to_provider } => {
                 h = fnv_bytes(h, &[9]);

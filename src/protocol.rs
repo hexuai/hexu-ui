@@ -43,6 +43,10 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub agent_history_search: bool,
     #[serde(default)]
+    pub search: SearchFeatures,
+    #[serde(default)]
+    pub agent_fork_context: bool,
+    #[serde(default)]
     pub agent_detach: bool,
     #[serde(default)]
     pub agent_background_work: bool,
@@ -56,6 +60,8 @@ pub struct ServerFeatures {
     pub skill_management: bool,
     #[serde(default)]
     pub terminal_create_with_id: bool,
+    #[serde(default)]
+    pub terminal_handoff: bool,
     #[serde(default, rename = "terminal-palette-ownership")]
     pub terminal_palette_ownership: bool,
     #[serde(default)]
@@ -110,6 +116,12 @@ pub struct ServerFeatures {
     pub turbopaseo: u8,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct SearchFeatures {
+    #[serde(default)]
+    pub transcripts: bool,
+}
+
 fn read_turbopaseo_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     let version = Value::deserialize(deserializer)?;
     Ok(version.as_u64().and_then(|v| u8::try_from(v).ok()).unwrap_or_default())
@@ -161,6 +173,7 @@ impl AgentProfile {
 }
 
 pub const LAUNCH_PROFILE_KEY: &str = "hexu-ui.launchProfile";
+pub const CUA_PROFILE_KEY: &str = "cua-driver.enabled";
 
 /// Daemon settings shown here. Absent fields are omitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -2883,6 +2896,23 @@ pub struct TerminalInfo {
     pub title: Option<String>,
     #[serde(default)]
     pub is_script: Option<bool>,
+    #[serde(default)]
+    pub handoff: Option<TerminalHandoffInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalControlOwner {
+    Agent,
+    User,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHandoffInfo {
+    pub owner: TerminalControlOwner,
+    pub can_promote: bool,
+    pub promoted: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -3879,16 +3909,21 @@ pub fn build_fetch_provider_subagent_timeline(
     request_id: &str,
     parent_agent_id: &str,
     subagent_id: &str,
+    before: Option<&TimelineCursor>,
     limit: u32,
 ) -> String {
-    wrap_session(json!({
+    let mut message = json!({
         "type": "agent.provider_subagents.timeline.get.request",
         "requestId": request_id,
         "parentAgentId": parent_agent_id,
         "subagentId": subagent_id,
-        "direction": "tail",
+        "direction": if before.is_some() { "before" } else { "tail" },
         "limit": limit
-    }))
+    });
+    if let Some(cursor) = before {
+        message["cursor"] = json!(cursor);
+    }
+    wrap_session(message)
 }
 
 pub fn build_archive_provider_subagents(
@@ -4069,7 +4104,7 @@ pub fn build_delete_agent(request_id: &str, agent_id: &str) -> String {
 #[derive(Clone, Debug, Serialize)]
 pub struct CreateAgentParams {
     pub system_prompt: Option<String>,
-    pub profile_name: Option<String>,
+    pub profile_name: Option<LaunchProfileMetadata>,
     pub provider: String,
     pub cwd: String,
     pub workspace_id: Option<String>,
@@ -4104,6 +4139,12 @@ pub struct Sandbox {
 /// Where `paseo-daybreak` keeps in an agent whether it uses Daybreak.
 pub const DAYBREAK_KEY: &str = "paseo-daybreak.enabled";
 
+#[derive(Clone, Debug, Serialize)]
+pub struct LaunchProfileMetadata {
+    pub name: String,
+    pub cua_enabled: bool,
+}
+
 impl CreateAgentParams {
     /// What plugins on the daemon read when the agent starts.
     fn metadata(&self) -> Option<Value> {
@@ -4111,8 +4152,11 @@ impl CreateAgentParams {
         if let Some(account) = self.subscription_account_id.as_ref().filter(|id| !id.trim().is_empty()) {
             metadata.insert("subscriptions.account".into(), json!(account));
         }
-        if let Some(name) = &self.profile_name {
-            metadata.insert(LAUNCH_PROFILE_KEY.into(), json!(name));
+        if let Some(profile) = &self.profile_name {
+            metadata.insert(LAUNCH_PROFILE_KEY.into(), json!(profile.name));
+            if !profile.cua_enabled {
+                metadata.insert(CUA_PROFILE_KEY.into(), json!(false));
+            }
         }
         if let Some(on) = self.daybreak {
             metadata.insert(DAYBREAK_KEY.into(), json!(on));
@@ -4125,10 +4169,47 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     build_create_agent_with_key(request_id, params, None)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkContext {
+    #[serde(rename = "type")]
+    kind: String,
+    mime_type: String,
+    title: Option<String>,
+    text: String,
+}
+
+impl ForkContext {
+    pub(crate) fn from_response(value: &Value) -> Option<Self> {
+        let attachment = Self::deserialize(value.get("attachment")?).ok()?;
+        (attachment.kind == "text"
+            && attachment.mime_type == "text/plain"
+            && !attachment.text.trim().is_empty())
+            .then_some(attachment)
+    }
+}
+
+pub(crate) fn build_create_fork(
+    request_id: &str,
+    params: &CreateAgentParams,
+    context: &ForkContext,
+) -> String {
+    build_agent_creation(request_id, params, None, Some(context))
+}
+
 pub fn build_create_agent_with_key(
     request_id: &str,
     params: &CreateAgentParams,
     idempotency_key: Option<&str>,
+) -> String {
+    build_agent_creation(request_id, params, idempotency_key, None)
+}
+
+fn build_agent_creation(
+    request_id: &str,
+    params: &CreateAgentParams,
+    idempotency_key: Option<&str>,
+    context: Option<&ForkContext>,
 ) -> String {
     let mut config = json!({
         "provider": params.provider,
@@ -4185,6 +4266,11 @@ pub fn build_create_agent_with_key(
     }
     if let Some(sandbox) = params.sandbox.as_ref().filter(|sandbox| !sandbox.env.is_empty()) {
         msg["env"] = json!(sandbox.env);
+    }
+    if let Some(context) = context {
+        let mut attachment = json!(context);
+        attachment["contextKind"] = json!("chat_history");
+        msg["attachments"] = json!([attachment]);
     }
     add_images(&mut msg, &params.images);
     wrap_session(msg)
