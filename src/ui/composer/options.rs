@@ -1197,7 +1197,7 @@ mod tests {
             "Plan toggle row should appear in Options menu"
         );
         assert!(
-            menu_texts.iter().any(|(t, _)| t == "Slower · lower cost"),
+            menu_texts.iter().any(|(t, _)| t == "Slower · API only"),
             "Flex hint should appear in Options menu, got: {:?}",
             menu_texts.iter().map(|(t, _)| t).collect::<Vec<_>>()
         );

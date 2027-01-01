@@ -307,6 +307,16 @@ pub(super) fn option_choice_hint(
         return usage.hint("fast");
     }
     if is_speed_key && (value_key == "flex" || label_key == "flex") {
+        let is_codex = matches!(
+            provider.strip_prefix("acp:").unwrap_or(provider),
+            "codex" | "codex-cloud" | "openai-codex"
+        );
+        if is_codex {
+            return (
+                "Slower · API only",
+                "API key billing only, not ChatGPT subscriptions. Lower-cost, slower processing that may wait for spare capacity.",
+            );
+        }
         return (
             "Slower · lower cost",
             "Lower-cost, slower processing that may wait for spare capacity. Best for background work.",
@@ -392,7 +402,7 @@ mod tests {
         for (provider, model, key, value, label, expected) in [
             ("codex", "gpt-6.2-sol", "service_tier", "priority", "Fast", "2×"),
             ("codex", "gpt-6.2-sol", "service_tier", "priority", "Priority", "2×"),
-            ("codex", "gpt-6.2-sol", "service_tier", "flex", "Flex", "Slower · lower cost"),
+            ("codex", "gpt-6.2-sol", "service_tier", "flex", "Flex", "Slower · API only"),
             ("codex", "gpt-6.2-sol", "service_tier", "ultrafast", "Ultrafast", "6× included"),
             ("codex", "gpt-6.2-sol", "service_tier", "default", "Normal", ""),
             ("claude", "claude-opus-5-5", "fast_mode", "fast_mode", "Fast", "2× · credits only"),
