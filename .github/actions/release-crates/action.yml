@@ -1,0 +1,51 @@
+name: Seed a cold release runner with Cargo dependencies
+description: Share build outputs from successful manual builds on main with release tags.
+inputs:
+  target:
+    required: true
+    description: Rust target triple
+  directory:
+    required: true
+    description: Persistent Cargo target directory
+runs:
+  using: composite
+  steps:
+    - id: crates
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        DIRECTORY: ${{ inputs.directory }}
+      run: |
+        # Cargo 1.101 stores per-crate output, dep-info and fingerprints together.
+        if [[ -d "$DIRECTORY/$TARGET/release/build" ]]; then echo 'local=true' >> "$GITHUB_OUTPUT"; fi
+        hash=$({
+          rustc -vV
+          cc --version
+          printf '%s\n' "$TARGET" "$DIRECTORY" "$GITHUB_WORKSPACE" "$(nproc)"
+          git ls-files --stage -- .github/actions .github/workflows/release.yml Makefile build.rs scripts macos
+          sed '/^version = /d' Cargo.toml
+          sed '/^name = "hexu-ui"$/ { n; /^version = /d; }' Cargo.lock
+        } | sha256sum | cut -d ' ' -f 1)
+        # Include only dependency directories, plus the profile that rustc records in dep-info.
+        {
+          echo "key=hexu-ui-crates-v1-$TARGET-$hash"
+          echo 'paths<<EOF'
+          for dir in "$DIRECTORY/release/build" "$DIRECTORY/$TARGET/release/build"; do
+            echo "$dir/*"
+            echo "!$dir/hexu-ui"
+          done
+          echo "$DIRECTORY/pgo/hexu-ui.profdata"
+          echo EOF
+        } >> "$GITHUB_OUTPUT"
+    - name: Populate the shared cache on main
+      if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.crates.outputs.key }}
+        path: ${{ steps.crates.outputs.paths }}
+    - name: Seed an empty target on a release runner
+      if: github.ref_type == 'tag' && steps.crates.outputs.local != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.crates.outputs.key }}
+        path: ${{ steps.crates.outputs.paths }}
