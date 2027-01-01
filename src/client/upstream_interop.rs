@@ -1,6 +1,6 @@
 use super::{ArchiveTarget, DaemonClientHandle, DaemonEvent, TerminalSlot, TurnOutcome, UiCommand};
 use crate::ask::{Ask, RenameTarget};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, SavedHost};
 use crate::protocol::{
     CreateAgentParams, CreateWorkspaceParams, DiffCompare, PermissionAnswer, TerminalColors,
     TerminalFrame, TimelineItem, WorkspaceDescriptor, WorkspaceSource,
@@ -181,6 +181,33 @@ impl Session {
             client_message_id: message_id.into(),
             active_turn_behavior: "queue".into(),
             images: vec![],
+        });
+    }
+
+    fn switch_host(&mut self, url: &str) -> String {
+        self.pending.clear();
+        self.state.connect_to_saved_host(&SavedHost {
+            ws_url: url.into(),
+            ..SavedHost::default()
+        });
+        self.receive("saved host connected", |event| match event {
+            DaemonEvent::Connected(info) => {
+                assert_eq!(info.wire_protocol_version(), 0);
+                Some(info.server_id.clone())
+            }
+            _ => None,
+        })
+    }
+
+    fn set_auto_archive(&mut self, value: bool) {
+        self.send(UiCommand::SetDaemonConfig(json!({"autoArchiveAfterMerge": value})));
+        self.receive("stock daemon settings save", |event| match event {
+            DaemonEvent::DaemonConfigSaved { config, profiles: false } => {
+                assert_eq!(config.auto_archive_after_merge, Some(value));
+                Some(())
+            }
+            DaemonEvent::DaemonConfigSaveFailed { error, .. } => panic!("{error}"),
+            _ => None,
         });
     }
 }
@@ -674,6 +701,32 @@ fn stock_upstream_paseo() {
         _ => None,
     });
     println!("Missing-plugin error, reconnect/resync and agent archive passed");
+
+    let secondary = std::env::var("UPSTREAM_INTEROP_SECONDARY_URL").unwrap();
+    assert_ne!(secondary, url);
+    session.set_auto_archive(true);
+    assert_ne!(session.switch_host(&secondary), info.server_id);
+    session.send(UiCommand::RefreshAll);
+    session.receive("secondary workspace directory", |event| match event {
+        DaemonEvent::WorkspacesSnapshot { workspaces, .. } => {
+            assert!(workspaces.is_empty());
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(!session.state.workspaces.contains_key(&ws.id));
+    assert!(!session.state.agents.contains_key(&agent));
+    session.set_auto_archive(false);
+    assert_eq!(session.switch_host(&url), info.server_id);
+    session.directory(&ws.id, &agent);
+    session.receive("primary daemon settings after switching back", |event| match event {
+        DaemonEvent::DaemonConfigLoaded(config) => {
+            assert_eq!(config.auto_archive_after_merge, Some(true));
+            Some(())
+        }
+        _ => None,
+    });
+    println!("Saved host switching, workspace isolation and per-host settings passed");
     std::fs::write(
         std::env::var_os("UPSTREAM_INTEROP_SELECTION").unwrap(),
         json!({ "workspace": ws.id, "agent": agent }).to_string(),
