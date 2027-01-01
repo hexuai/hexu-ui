@@ -61,7 +61,7 @@ mod boot {
     use super::app::{HexuUiWebApp, WebPlugins};
     use super::url_util::{
         RendererPreference, is_pairing_input, resolve_initial_theme, resolve_initial_ws_url,
-        resolve_renderer_preference, wants_demo,
+        resolve_renderer_preference, scrubbed_startup_address, wants_demo,
     };
     use crate::theme::ThemeKind;
     use wasm_bindgen::JsCast;
@@ -245,21 +245,11 @@ mod boot {
 
         let fragment = location.hash().unwrap_or_default();
         let initial_url = if is_pairing_input(&fragment) {
-            fragment
+            fragment.clone()
         } else {
             resolve_initial_ws_url(&protocol, &host, &search)
         };
-        if is_pairing_input(&initial_url) {
-            // Keep pairing material only in this tab's connection state.
-            let clean_query: String = url::form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(url::form_urlencoded::parse(search.trim_start_matches('?').as_bytes())
-                    .filter(|(key, _)| key != "url"))
-                .finish();
-            let mut clean = location.pathname()?;
-            if !clean_query.is_empty() {
-                clean.push('?');
-                clean.push_str(&clean_query);
-            }
+        if let Some(clean) = scrubbed_startup_address(&location.pathname()?, &search, &fragment) {
             window.history()?.replace_state_with_url(&JsValue::NULL, "", Some(&clean))?;
         }
         let preference = resolve_renderer_preference(&search);

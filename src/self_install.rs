@@ -21,9 +21,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) fn bin_dir() -> Option<PathBuf> {
-    env::var_os("HEXU_PREFIX")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    crate::hexu_cli::custom_install_prefix()
         .or_else(|| Some(env::home_dir()?.join(".local")))
         .filter(|prefix| prefix.is_absolute())
         .map(|prefix| prefix.join("bin"))
@@ -306,7 +304,7 @@ fn install_cli(bin: &Path, base: &str) -> Result<(), String> {
     let failed = |error: io::Error| format!("{}: {error}", target.display());
     let stage = Stage::new(bin).map_err(failed)?;
     let file = stage.0.join(asset);
-    releases::download(base, &tag, asset, &file)?;
+    releases::download_cli(base, &tag, asset, &file)?;
     #[cfg(unix)]
     executable(&file).map_err(failed)?;
     #[cfg(windows)]
@@ -786,7 +784,11 @@ mod tests {
             fs::write(&target, b"mine").unwrap();
             install_cli(&plan.bin, &base).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"mine");
-            assert_eq!(seen.lock().unwrap().len(), 3);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 3);
+            assert!(seen[0].starts_with("/repos/hexuai/hexu-cli/releases?"));
+            assert_eq!(seen[1], format!("/hexuai/hexu-cli/releases/download/{tag}/{ASSET}.sha256"));
+            assert_eq!(seen[2], format!("/hexuai/hexu-cli/releases/download/{tag}/{ASSET}"));
             assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
         }
 

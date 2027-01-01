@@ -24,6 +24,8 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
   let aliases: Record<string, string> = {};
   let aliasRevision = "revision-1";
   let expanded = false;
+  let receivedSessionQuery = false;
+  let browserPrompt: string | undefined;
   const receive = (reply: Reply, frame: string | ArrayBuffer) => {
     try {
       assert.equal(typeof frame, "string");
@@ -62,10 +64,14 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
           output: { status: "ok", revision: aliasRevision, values: { aliases } },
         });
       }
-      if (aliasEnabled && message.type === "send_agent_message_request") {
+      if (message.type === "send_agent_message_request") {
         assert.equal(message.agentId, agent.id);
-        assert.equal(message.text, "A prompt from browser Wasm");
-        expanded = true;
+        if (aliasEnabled) {
+          assert.equal(message.text, "A prompt from browser Wasm");
+          expanded = true;
+        } else {
+          browserPrompt = message.text;
+        }
         respond("send_agent_message_response", { accepted: true });
       }
       if (["fetch_agents_request", "fetch_workspaces_request", "get_providers_snapshot_request"].includes(message.type)) {
@@ -84,6 +90,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
     fetch(req, server) {
       const url = new URL(req.url);
       assert.equal(url.pathname, "/ws");
+      if (url.searchParams.get("ticket") === "temporary-fixture") receivedSessionQuery = true;
       const relay = url.searchParams.get("role") === "client";
       if (relay) {
         assert.equal(url.searchParams.get("serverId"), "srv_smoke");
@@ -147,15 +154,15 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
     assert.ok(address, "The bundle server did not report a ready URL");
     browser = await chromium.launch({
       channel: "chromium",
-      // SwiftShader's Vulkan compositor needs a display to present WebGPU
-      // frames in Linux Chromium. CI supplies an off-screen X server.
-      headless: false,
+      // Keep Vulkan surfaces enabled so headless Chromium presents WebGPU frames.
+      headless: true,
       args: [
         "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader",
         "--use-gl=angle", "--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader",
-        "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface",
+        "--enable-features=Vulkan", "--use-vulkan=swiftshader",
       ],
     });
+    await checkStartupRecovery(browser, address);
     const relay = `relay://127.0.0.1:${daemon.port}/srv_smoke?key=${encodeURIComponent(exportPublicKey(keyPair.publicKey))}`;
     const cases = [
       { name: "auto", query: "?demo", backend: "WebGL2" },
@@ -164,12 +171,15 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       { name: "auto fallback", query: "?demo", backend: "WebGPU", noWebGl: true },
       { name: "WebGPU unavailable", query: "?renderer=webgpu&demo", backend: "WebGL2", noWebGpu: true },
       { name: "WebGPU adapter fallback", query: "?renderer=webgpu&demo", backend: "WebGL2", noAdapter: true },
-      { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true },
+      { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true, spaceKey: true },
+      { name: "direct URL", query: "?url=" + encodeURIComponent(`ws://127.0.0.1:${daemon.port}/ws`), backend: "WebGL2", live: true, keepUrl: true },
+      { name: "session URL", query: "?theme=dark&url=" + encodeURIComponent(`ws://127.0.0.1:${daemon.port}/ws?ticket=temporary-fixture`), backend: "WebGL2", live: true, sessionUrl: true },
       { name: "protected relay", query: "?url=" + encodeURIComponent(relay), backend: "WebGL2", live: true, relay: true },
       { name: "Alias Wasm", query: "?renderer=webgl2", backend: "WebGL2", live: true, alias: true },
     ].filter((test) => !test.alias || aliasPlugin);
     for (const test of cases) {
       requests.clear();
+      receivedSessionQuery = false;
       aliasEnabled = Boolean(test.alias);
       const page = await browser.newPage({ viewport: { width: 1100, height: 750 }, deviceScaleFactor: 1 });
       const errors: string[] = [];
@@ -213,7 +223,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       }
       try {
         await page.goto(address + test.query);
-        await page.waitForSelector("#hexu-ui-boot[hidden], #hexu-ui-boot-error:not([hidden])", {
+        await page.waitForSelector("#hexu-ui-boot[hidden], #hexu-ui-boot-actions:not([hidden])", {
           state: "attached", timeout: 60_000,
         });
         assert.equal(await page.locator("#hexu-ui-boot").getAttribute("hidden"), "");
@@ -236,6 +246,21 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
             }
           }
         }
+        if (test.spaceKey) {
+          await page.mouse.click(460, 644);
+          // The dictation strip would appear here, above the text box and its caret.
+          const strip = { x: 350, y: 584, width: 145, height: 24 };
+          const before = (await pixels(page, strip)).signature;
+          await page.keyboard.down("Space");
+          await page.waitForTimeout(800);
+          const whileHeld = (await pixels(page, strip)).signature;
+          await page.keyboard.up("Space");
+          assert.equal(whileHeld, before, "Space must not open the desktop dictation strip in the browser");
+          await page.keyboard.insertText("Browser keyboard input");
+          await page.keyboard.press("Enter");
+          await waitFor(() => browserPrompt !== undefined, "Space leaves the browser composer ready to send");
+          assert.equal(browserPrompt, "Browser keyboard input");
+        }
         if (test.alias) {
           await page.waitForTimeout(1000);
           await page.mouse.click(460, 644);
@@ -248,9 +273,14 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
           await page.keyboard.press("Enter");
           await waitFor(() => expanded, "the Wasm command sends the expanded prompt");
         }
-        if (test.relay) {
+        if (test.relay || test.sessionUrl) {
           assert.equal(new URL(page.url()).searchParams.has("url"), false);
         }
+        if (test.sessionUrl) {
+          assert.equal(new URL(page.url()).searchParams.get("theme"), "dark");
+          assert.ok(receivedSessionQuery, "the session-only query must reach the daemon");
+        }
+        if (test.keepUrl) assert.ok(new URL(page.url()).searchParams.has("url"));
         assert.deepEqual(protocolErrors, []);
         assert.deepEqual(errors, []);
         console.log(`${test.name}: ${test.backend}, canvas rendered with no browser errors`);
@@ -268,6 +298,35 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
   }
 }
 
+async function checkStartupRecovery(browser: import("playwright").Browser, address: string) {
+  const page = await browser.newPage({ colorScheme: "dark", viewport: { width: 320, height: 480 } });
+  try {
+    const inventory = "**/wasm-plugins.json";
+    await page.route(inventory, (route) => route.fulfill({ status: 503 }));
+    await page.goto(address + "?renderer=webgl2&demo");
+    const reload = page.getByRole("button", { name: "Reload page" });
+    await reload.waitFor({ timeout: 60_000 });
+    const failure = page.getByRole("status");
+    assert.equal(await failure.textContent(), "Hexu could not start in this browser.");
+    const detail = page.getByText("Could not read the browser plugin inventory.");
+    assert.equal(await detail.isVisible(), false);
+    await page.keyboard.press("Tab");
+    assert.equal(await reload.evaluate((button) => button === document.activeElement), true);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    assert.equal(await detail.isVisible(), true);
+
+    await page.unroute(inventory);
+    await reload.click();
+    await page.locator('#hexu_ui_canvas[data-renderer="WebGL2"]').waitFor({ timeout: 60_000 });
+    assert.equal(await failure.isVisible(), false);
+    assert.equal(await page.locator("#hexu-ui-stage").getAttribute("inert"), null);
+    console.log("Startup failure: technical details and keyboard navigation work, and reload recovers");
+  } finally {
+    await page.close();
+  }
+}
+
 async function waitFor(predicate: () => boolean | Promise<boolean>, description: string) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -279,8 +338,8 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, description:
 
 // Read composited pixels through a separate 2D canvas. This also works with
 // WebGL's default framebuffer clearing and WebGPU swap-chain presentation.
-async function pixels(page: import("playwright").Page) {
-  const screenshot = await page.screenshot({ clip: { x: 0, y: 64, width: 200, height: 440 } });
+async function pixels(page: import("playwright").Page, clip = { x: 0, y: 64, width: 200, height: 440 }) {
+  const screenshot = await page.screenshot({ clip });
   return page.evaluate(async (base64) => {
     const image = new Image();
     image.src = `data:image/png;base64,${base64}`;

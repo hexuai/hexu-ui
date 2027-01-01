@@ -64,6 +64,8 @@ pub struct Finding {
     pub message: String,
     /// The shell command that fixes it.
     pub fix: Option<String>,
+    /// Targets the installation and daemon home inspected by the CLI.
+    pub fix_command: Option<String>,
     /// What a click here can do about it.
     pub action: Option<String>,
 }
@@ -182,11 +184,32 @@ pub struct UpdateOutcome {
     pub changed: bool,
 }
 
+/// The installation override, or the folder of the Windows app started from a managed release.
+pub(crate) fn custom_install_prefix() -> Option<PathBuf> {
+    std::env::var_os("HEXU_PREFIX")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            #[cfg(windows)]
+            {
+                std::env::current_exe().ok().as_deref().and_then(managed_windows_prefix)
+            }
+            #[cfg(not(windows))]
+            None
+        })
+}
+
+#[cfg(any(windows, test))]
+fn managed_windows_prefix(executable: &Path) -> Option<PathBuf> {
+    let prefix = crate::releases::hexu_folder(executable)?.ancestors().nth(2)?;
+    prefix.join("bin/hexu.exe").is_file().then(|| prefix.to_owned())
+}
+
 /// Where `hexu` is, or its name if it can only be on the PATH.
 pub(crate) fn program() -> PathBuf {
     let name = if cfg!(windows) { "hexu.exe" } else { "hexu" };
     let in_folder = |folder: &Path| Some(folder.join("bin").join(name)).filter(|path| path.is_file());
-    if let Some(folder) = std::env::var_os("HEXU_PREFIX").filter(|value| !value.is_empty()).map(PathBuf::from) {
+    if let Some(folder) = custom_install_prefix() {
         return in_folder(&folder).unwrap_or_else(|| name.into());
     }
     let home = std::env::home_dir().unwrap_or_default();
@@ -195,16 +218,14 @@ pub(crate) fn program() -> PathBuf {
 
 /// The `opt/hexu` folder that `hexu` installs its releases into.
 pub(crate) fn releases_folder() -> PathBuf {
-    std::env::var_os("HEXU_PREFIX")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| std::env::home_dir().unwrap_or_default().join(".local"), PathBuf::from)
+    custom_install_prefix()
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local"))
         .join("opt/hexu")
 }
 
 #[cfg(not(test))]
 pub(crate) fn bundled_skills(home: &Path) -> PathBuf {
-    let prefix = std::env::var_os("HEXU_PREFIX").map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local"));
+    let prefix = custom_install_prefix().unwrap_or_else(|| home.join(".local"));
     let opt = prefix.join("opt/hexu");
     let current = opt.join("current");
     #[cfg(windows)]
@@ -217,21 +238,20 @@ pub(crate) fn bundled_skills(home: &Path) -> PathBuf {
     current.join("skills")
 }
 
-/// `hexu` with `words` as the user types it.
-pub fn typed(report: &Report, words: &str) -> String {
-    typed_in(Path::new(&report.prefix), &std::env::home_dir().unwrap_or_default(), words)
+/// Targets the inspected installation for a command the user can copy into a shell.
+pub fn doctor_fix(report: &Report, command: &str) -> String {
+    doctor_fix_in(Path::new(&report.prefix), &std::env::home_dir().unwrap_or_default(), command)
 }
 
-fn typed_in(folder: &Path, home: &Path, words: &str) -> String {
-    if cfg!(windows) || folder == home.join(".local") {
-        return format!("hexu {words}");
+fn doctor_fix_in(folder: &Path, home: &Path, command: &str) -> String {
+    if cfg!(windows) || folder.as_os_str().is_empty() || folder == home.join(".local") || !command.starts_with("hexu ") {
+        return command.to_owned();
     }
-    // An installation elsewhere is seldom on the PATH, and has to be told its folder.
-    let folder = match folder.strip_prefix(home) {
-        Ok(rest) => format!("$HOME/{}", rest.display()),
-        Err(_) => folder.display().to_string(),
-    };
-    format!("HEXU_PREFIX=\"{folder}\" \"{folder}/bin/hexu\" {words}")
+    // Every step must use the inspected executable, even if another Hexu is on PATH.
+    let prefix = crate::clipboard::shell_escape_path(&folder.to_string_lossy());
+    let script = format!(r#"hexu() {{ "$HEXU_PREFIX/bin/hexu" "$@"; }}; {command}"#);
+    let script = crate::clipboard::shell_escape_path(&script);
+    format!("HEXU_PREFIX={prefix} sh -c {script}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +371,8 @@ pub struct DaemonStatus {
     pub pid: Option<u32>,
     #[serde(default)]
     pub listen: Option<String>,
+    #[serde(default)]
+    pub server_id: Option<String>,
     #[serde(default)]
     pub limits: Option<DaemonLimits>,
     #[serde(default)]
@@ -765,7 +787,7 @@ impl RuntimeProbePaths {
         let paseo_names: &[&str] = if cfg!(windows) { &["paseo.cmd", "paseo.exe"] } else { &["paseo"] };
 
         let mut hexu_candidates = Vec::new();
-        if let Some(prefix) = std::env::var_os("HEXU_PREFIX").map(PathBuf::from) {
+        if let Some(prefix) = custom_install_prefix() {
             for name in hexu_names {
                 hexu_candidates.push(prefix.join("bin").join(name));
                 hexu_candidates.push(prefix.join("opt").join("hexu").join("current").join(name));
@@ -1428,7 +1450,7 @@ impl HexuCli {
                 if cfg!(test) {
                     return Err(Trouble::Missing);
                 }
-                (program(), self.prefix.clone())
+                (program(), self.prefix.clone().or_else(custom_install_prefix))
             }
         };
         let label = args.first().map_or("hexu", String::as_str);
@@ -1703,8 +1725,6 @@ pub fn rollback_in(prefix: &str, only: Option<&str>) -> Result<RollbackResult, S
 }
 
 /// Checks whether newer releases of `hexu`, hexu-server, or `hexu-ui` are available.
-/// Falls back to comparing `local.report.tag` against GitHub's latest release tag if the installed
-/// `hexu` predates `hexu update --check`.
 pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
     let mut command = command_in_prefix(&local.report.prefix);
     command.args(["update", "--check", "--json"]);
@@ -1713,8 +1733,7 @@ pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
         Err(error) => {
             let text = crate::display::error_text(&error);
             if text.contains("unknown option --check") || text.contains("takes no --check") {
-                let latest = crate::releases::latest_tag(&crate::releases::github_base())?;
-                Ok(fallback_update_check(local, &latest))
+                Err("Update the Hexu CLI, then check for updates again.".into())
             } else {
                 Err(error_detail(&text))
             }
@@ -1731,24 +1750,6 @@ fn parse_update_check(text: &str) -> Result<UpdateCheck, String> {
     serde_json::from_str(line)
         .map(UpdateCheck::without_skipped)
         .map_err(|error| format!("Could not read hexu update --check output: {error}"))
-}
-
-fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
-    let current = local.report.tag.clone();
-    let paseo_update = !local.report.has_release()
-        || current.as_deref().is_none_or(|tag| crate::releases::is_newer(latest, tag));
-    UpdateCheck {
-        tag: latest.to_owned(),
-        hexu_ui_tag: None,
-        current_tag: current,
-        current_hexu_ui_tag: None,
-        hexu_version: None,
-        hexu_update_available: paseo_update,
-        paseo_update_available: paseo_update,
-        hexu_ui_update_available: paseo_update,
-        update_available: paseo_update,
-        ..Default::default()
-    }
 }
 
 /// Runs `hexu update --json` (or `hexu install --json` when hexu-server is not installed yet),
@@ -2119,14 +2120,44 @@ mod tests {
         assert_eq!(service_from(path, Ok(None)), None, "the unit is that of a terminal");
     }
 
+    #[test]
+    fn windows_apps_find_the_cli_in_their_own_installation() {
+        let prefix = std::env::temp_dir().join(format!("hexu Windows install {}", std::process::id()));
+        let managed = prefix.join("opt/hexu/example-release/hexu-ui.exe");
+        let standalone = prefix.join("Downloads/hexu-ui.exe");
+        assert_eq!(managed_windows_prefix(&managed), None);
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::write(prefix.join("bin/hexu.exe"), "test binary").unwrap();
+        assert_eq!(managed_windows_prefix(&managed), Some(prefix.clone()));
+        assert_eq!(managed_windows_prefix(&standalone), None);
+        std::fs::remove_dir_all(prefix).unwrap();
+    }
+
     #[cfg(not(windows))]
     #[test]
-    fn a_typed_command_names_an_unusual_folder() {
-        let typed = |folder: &str| typed_in(Path::new(folder), Path::new("/home/me"), "stop");
-        assert_eq!(typed("/home/me/.local"), "hexu stop");
-        let apart = r#"HEXU_PREFIX="$HOME/.local/trial" "$HOME/.local/trial/bin/hexu" stop"#;
-        assert_eq!(typed("/home/me/.local/trial"), apart);
-        assert_eq!(typed("/opt/my tools"), r#"HEXU_PREFIX="/opt/my tools" "/opt/my tools/bin/hexu" stop"#);
+    fn a_copied_doctor_fix_preserves_the_prefix_for_every_step() {
+        let home = Path::new("/fixture/home");
+        let typed = |folder: &Path, command| doctor_fix_in(folder, home, command);
+        assert_eq!(typed(&home.join(".local"), "hexu stop"), "hexu stop");
+        assert_eq!(typed(Path::new(""), "hexu stop"), "hexu stop");
+        assert_eq!(typed(Path::new("/opt/hexu"), "cargo install x"), "cargo install x");
+
+        let folder = std::env::temp_dir().join(format!("hexu doctor's files $ - {}", std::process::id()));
+        let bin = folder.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("hexu");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s\\t%s\\n' \"$HEXU_PREFIX\" \"$*\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fix = typed(&folder, "hexu stop; hexu service install && hexu service start");
+        let result = std::process::Command::new("sh").args(["-c", &fix]).output();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let result = result.unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let expected = ["stop", "service install", "service start"]
+            .map(|step| format!("{}\t{step}\n", folder.display()))
+            .concat();
+        assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
     }
 
     #[test]
@@ -2239,13 +2270,6 @@ mod tests {
         )
         .unwrap();
         assert!(installed.paseo_changed && installed.changed);
-
-        let local = Local {
-            report: Report { tag: Some("v0.23.0-hexu-8".into()), ..Report::default() },
-            ..Local::default()
-        };
-        assert!(fallback_update_check(&local, "v0.23.0-hexu-9").update_available);
-        assert!(!fallback_update_check(&local, "v0.23.0-hexu-8").update_available);
     }
 
     #[test]
@@ -2464,8 +2488,9 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("hexu");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("hexu");
         let log_file = dir.join("invocations.log");
         let body = format!(
             r#"#!/bin/sh
@@ -2512,6 +2537,10 @@ case "$1" in
   migrate)
     printf '{{"dry_run":true,"changed":false,"counts":{{"blockers":0,"warnings":1,"info":0,"fixable":1}},"findings":[{{"id":"f1","category":"links","severity":"warning","summary":"stale link","detail":"relink","fixable":true,"action_id":"a1"}}],"actions":[{{"id":"a1","finding_id":"f1","kind":"relink","summary":"relink","interrupts_daemon":false,"reversible":true}}]}}\n'
     ;;
+  update)
+    printf '%s\n' '{{"error":{{"kind":"usage","message":"unknown option --check"}}}}' >&2
+    exit 2
+    ;;
   *)
     printf '{{"error":{{"kind":"usage","message":"unknown command"}}}}\n' >&2
     exit 2
@@ -2548,6 +2577,11 @@ esac
         assert_eq!(cli.rollback(None).unwrap().directory, "rel-1");
         assert_eq!(cli.migrate_check().unwrap().counts.fixable, 1);
         assert!(cli.migrate_fix().is_ok());
+        let local = Local {
+            report: Report { prefix: dir.display().to_string(), ..Report::default() },
+            ..Local::default()
+        };
+        assert_eq!(check_updates(&local).unwrap_err(), "Update the Hexu CLI, then check for updates again.");
 
         let invocations = fs::read_to_string(&log_file).unwrap();
         assert!(invocations.contains("logs --lines 50 --json"), "{invocations}");

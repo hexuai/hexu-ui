@@ -288,8 +288,10 @@ interface ProxySocketData {
 
 function serveBundle(opts: CliOptions): void {
   const rootDir = path.resolve(opts.outDir);
-  if (!existsSync(path.join(rootDir, "index.html"))) {
-    throw new Error(`No built bundle found in ${rootDir}. Run without --skip-build first.`);
+  const required = ["index.html", "hexu_ui_web.js", "hexu_ui_web_bg.wasm", "wasm-plugins.json"];
+  const missing = required.filter((name) => !statSync(path.join(rootDir, name), { throwIfNoEntry: false })?.isFile());
+  if (missing.length > 0) {
+    throw new Error(`Incomplete browser bundle in ${rootDir}. Missing files: ${missing.join(", ")}. Run without --skip-build to rebuild it.`);
   }
 
   const server = Bun.serve<ProxySocketData>({

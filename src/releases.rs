@@ -23,18 +23,18 @@ const TAG: Option<&str> = option_env!("HEXU_UI_RELEASE");
 const STAND_IN: &str = "HEXU_UI_GITHUB";
 const REPO: &str = "hexuai/hexu-ui";
 const PACKAGES: &str = "hexuai/hexu";
+const CLI_REPO: &str = "hexuai/hexu-cli";
 
 fn packaged(asset: &str) -> bool {
     matches!(asset, "hexu-ui-linux-x64.AppImage" | "hexu-ui-linux-x64.flatpak" | "hexu-ui-macos.dmg")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn download_root(base: &str, tag: &str, asset: &str) -> String {
-    if packaged(asset) {
-        let tag = tag.replacen("hexu-ui-v", "hexu-packages-v", 1);
-        format!("{base}/{PACKAGES}/releases/download/{tag}")
+fn download_root(base: &str, repo: &str, tag: &str) -> String {
+    if repo == PACKAGES && let Some(version) = tag.strip_prefix("hexu-ui-v") {
+        format!("{base}/{repo}/releases/download/hexu-packages-v{version}")
     } else {
-        format!("{base}/{REPO}/releases/download/{tag}")
+        format!("{base}/{repo}/releases/download/{tag}")
     }
 }
 
@@ -251,11 +251,11 @@ impl Package {
 
     /// Downloads this package of the release `tag` and puts it in place of the present one.
     /// `keep` runs after the download has proven to start, right before the present one goes.
-    fn install(&self, base: &str, tag: &str, keep: impl FnOnce() -> Result<()>) -> Result<()> {
+    fn install(&self, base: &str, repo: &str, tag: &str, keep: impl FnOnce() -> Result<()>) -> Result<()> {
         match self {
             Self::File { path, asset } => {
                 let new = beside(path)?;
-                let done = download(base, tag, asset, &new).and_then(|_| replace(path, &new, keep));
+                let done = download(base, repo, tag, asset, &new).and_then(|_| replace(path, &new, keep));
                 let _ = std::fs::remove_file(&new);
                 done
             }
@@ -267,7 +267,7 @@ impl Package {
                 let folder = std::env::var_os("XDG_CACHE_HOME").ok_or("the Flatpak has no cache folder")?;
                 std::fs::create_dir_all(&folder).map_err(failed(Path::new(&folder).display()))?;
                 let file = Path::new(&folder).join("hexu-ui-linux-x64.flatpak");
-                let done = download(base, tag, "hexu-ui-linux-x64.flatpak", &file).and_then(|_| {
+                let done = download(base, repo, tag, "hexu-ui-linux-x64.flatpak", &file).and_then(|_| {
                     let mut flatpak = crate::host::command("flatpak", &[]);
                     flatpak.args(["install", "--user", "--noninteractive", "-y", "--or-update"]);
                     run(flatpak.arg(&file))
@@ -282,7 +282,7 @@ impl Package {
                 let stage = beside(bundle)?;
                 let stage = stage.with_extension(crate::client::next_req_id("update"));
                 std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
-                let done = install_app(base, tag, bundle, &stage, keep);
+                let done = install_app(base, repo, tag, bundle, &stage, keep);
                 cleanup_mac_stage(&stage);
                 done
             }
@@ -611,6 +611,7 @@ pub(crate) fn sync_bundle_parents(staged: &Path, target: &Path) -> std::io::Resu
 #[cfg(target_os = "macos")]
 fn install_app(
     base: &str,
+    repo: &str,
     tag: &str,
     bundle: &Path,
     stage: &Path,
@@ -624,7 +625,7 @@ fn install_app(
     }
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&disk).map_err(failed(disk.display()))?;
-    let done = download(base, tag, "hexu-ui-macos.dmg", &image).and_then(|sha256| {
+    let done = download(base, repo, tag, "hexu-ui-macos.dmg", &image).and_then(|sha256| {
         let mut attach = Command::new("hdiutil");
         attach.args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]);
         run(attach.arg(&disk).arg(&image))?;
@@ -746,6 +747,12 @@ struct ApiAsset {
 struct ApiCache {
     etag: Option<String>,
     releases: Vec<ApiRelease>,
+}
+
+#[derive(Default)]
+struct ReleaseCache {
+    ui: ApiCache,
+    packages: ApiCache,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -903,9 +910,9 @@ fn fetch_releases_list_cached<'a>(
     Ok(&cache.releases)
 }
 
-fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
+fn fetch_releases_list(repo: &str, base: &str, count: usize) -> Result<Vec<ApiRelease>> {
     let mut cache = ApiCache::default();
-    fetch_releases_list_cached(REPO, base, count, &mut cache)
+    fetch_releases_list_cached(repo, base, count, &mut cache)
         .map(|list| list.to_vec())
         .map_err(|err| err.message)
 }
@@ -934,7 +941,8 @@ pub fn latest_tag(base: &str) -> Result<String> {
 
 struct AssetLookup {
     tag: String,
-    /// Set when the releases API failed and `/releases/latest` was used as a fallback.
+    repo: &'static str,
+    /// Set when one of the release listings could not be checked.
     degraded: Option<ApiError>,
 }
 
@@ -948,30 +956,39 @@ fn latest_ui_fallback(base: &str) -> Result<String> {
 fn lookup_tag_for_asset(
     base: &str,
     asset: &str,
-    cache: &mut ApiCache,
+    cache: &mut ReleaseCache,
 ) -> std::result::Result<AssetLookup, ApiError> {
     if packaged(asset) {
-        let releases = fetch_releases_list_cached(PACKAGES, base, RELEASES_PER_PAGE, cache)?;
+        let packages = fetch_releases_list_cached(PACKAGES, base, RELEASES_PER_PAGE, &mut cache.packages);
+        let releases = fetch_releases_list_cached(REPO, base, RELEASES_PER_PAGE, &mut cache.ui);
         // Keep the embedded UI tag for version comparisons and rollback records.
-        let tag = releases.iter()
+        let package_tag = packages.as_ref().ok().into_iter().flat_map(|rows| rows.iter())
             .filter(|r| !r.draft && !r.prerelease && is_valid_tag(&r.tag_name))
             .filter(|r| r.assets.iter().any(|entry| entry.name == asset))
             .filter_map(|r| r.tag_name.strip_prefix("hexu-packages-v"))
             .max_by_key(|version| version_numbers(version))
-            .ok_or_else(|| ApiError {
+            .map(|version| format!("hexu-ui-v{version}"));
+        let ui_tag = releases.as_ref().ok().and_then(|rows| select_latest_ui_tag(rows, asset));
+        let degraded = packages.err().or_else(|| releases.err());
+        let (tag, repo) = match (package_tag, ui_tag) {
+            (Some(package), Some(legacy)) if is_newer(&legacy, &package) => (legacy, REPO),
+            (Some(package), _) => (package, PACKAGES),
+            (None, Some(legacy)) => (legacy, REPO),
+            (None, None) => return Err(degraded.unwrap_or_else(|| ApiError {
                 message: format!("No published package for {asset}"),
                 retry_after: None,
                 rate_limited: false,
-            })?;
-        return Ok(AssetLookup { tag: format!("hexu-ui-v{tag}"), degraded: None });
+            })),
+        };
+        return Ok(AssetLookup { tag, repo, degraded });
     }
-    match fetch_releases_list_cached(REPO, base, RELEASES_PER_PAGE, cache) {
+    match fetch_releases_list_cached(REPO, base, RELEASES_PER_PAGE, &mut cache.ui) {
         Ok(releases) => {
             if let Some(tag) = select_latest_ui_tag(releases, asset) {
-                return Ok(AssetLookup { tag, degraded: None });
+                return Ok(AssetLookup { tag, repo: REPO, degraded: None });
             }
             latest_ui_fallback(base)
-                .map(|tag| AssetLookup { tag, degraded: None })
+                .map(|tag| AssetLookup { tag, repo: REPO, degraded: None })
                 .map_err(|message| ApiError {
                     message,
                     retry_after: None,
@@ -981,7 +998,7 @@ fn lookup_tag_for_asset(
         Err(api_err) => {
             log::debug!("releases API lookup failed ({}); falling back to /releases/latest", api_err.message);
             match latest_ui_fallback(base) {
-                Ok(tag) => Ok(AssetLookup { tag, degraded: Some(api_err) }),
+                Ok(tag) => Ok(AssetLookup { tag, repo: REPO, degraded: Some(api_err) }),
                 Err(_) => Err(api_err),
             }
         }
@@ -992,7 +1009,7 @@ fn lookup_tag_for_asset(
 /// `hexu-ui-v*` and `v*-hexu-*` tags), falling back to `/releases/latest` if the API is unavailable.
 #[allow(dead_code)]
 pub fn latest_tag_for_asset(base: &str, asset: &str) -> Result<String> {
-    let mut cache = ApiCache::default();
+    let mut cache = ReleaseCache::default();
     lookup_tag_for_asset(base, asset, &mut cache)
         .map(|found| found.tag)
         .map_err(|err| err.message)
@@ -1000,27 +1017,42 @@ pub fn latest_tag_for_asset(base: &str, asset: &str) -> Result<String> {
 
 /// Prefer the independent CLI track. macOS builds can still be on a combined release.
 pub(crate) fn latest_cli(base: &str, assets: &[&'static str]) -> Result<(String, &'static str)> {
-    let mut best: Option<(String, &'static str)> = None;
-    for release in fetch_releases_list(base, 100)? {
-        let tag = release.tag_name;
-        if release.draft || release.prerelease || !is_valid_tag(&tag) {
-            continue;
+    let mut lookup_error = None;
+    for repo in [CLI_REPO, REPO] {
+        if repo == REPO && !assets.iter().any(|name| name.starts_with("hexu-darwin-")) {
+            break;
         }
-        let Some(&asset) = assets.iter().find(|&&name| release.assets.iter().any(|a| a.name == name)) else {
-            continue;
+        let releases = match fetch_releases_list(repo, base, RELEASES_PER_PAGE) {
+            Ok(releases) => releases,
+            Err(error) => {
+                lookup_error.get_or_insert(error);
+                continue;
+            }
         };
-        let dedicated = tag.starts_with("hexu-v");
-        if !dedicated && !(asset.starts_with("hexu-darwin-") && tag.starts_with('v') && tag.contains("-hexu-")) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(old, _)| {
-            let previous = old.starts_with("hexu-v");
-            if dedicated == previous { is_newer(&tag, old) } else { dedicated }
-        }) {
-            best = Some((tag, asset));
+        let latest = releases.into_iter()
+            .filter(|release| !release.draft && !release.prerelease && is_valid_tag(&release.tag_name))
+            .filter_map(|release| {
+                let tag = release.tag_name;
+                let asset = assets.iter().copied().find(|name| {
+                    (if repo == CLI_REPO {
+                        tag.starts_with("hexu-v")
+                    } else {
+                        name.starts_with("hexu-darwin-") && is_combined_hexu_tag(&tag)
+                    }) && release.assets.iter().any(|asset| asset.name == *name)
+                })?;
+                Some((tag, asset))
+            })
+            .max_by_key(|(tag, _)| version_numbers(tag));
+        if let Some(latest) = latest {
+            return Ok(latest);
         }
     }
-    best.ok_or_else(|| "No compatible hexu release found.".to_owned())
+    Err(lookup_error.unwrap_or_else(|| "No compatible hexu release found.".to_owned()))
+}
+
+pub(crate) fn download_cli(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
+    let repo = if tag.starts_with("hexu-v") { CLI_REPO } else { REPO };
+    download(base, repo, tag, asset, to)
 }
 
 fn version_numbers(tag: &str) -> Vec<u64> {
@@ -1096,18 +1128,18 @@ fn parse_checksum(text: &str, asset: &str, manifest: bool) -> Option<String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn fetch_expected_sha256(_base: &str, _tag: &str, _asset: &str) -> Result<String> {
+fn fetch_expected_sha256(_base: &str, _root: &str, _asset: &str) -> Result<String> {
     Err("Release downloads are unavailable in the browser.".to_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_expected_sha256(base: &str, tag: &str, asset: &str) -> Result<String> {
+fn fetch_expected_sha256(base: &str, root: &str, asset: &str) -> Result<String> {
     let meta = api_agent(base, 10);
-    let url = format!("{}/{asset}.sha256", download_root(base, tag, asset));
+    let url = format!("{root}/{asset}.sha256");
     let response = meta.get(&url).call().map_err(failed(&url))?;
     let status = response.status().as_u16();
     if status == 404 {
-        let sums_url = format!("{}/SHA256SUMS", download_root(base, tag, asset));
+        let sums_url = format!("{root}/SHA256SUMS");
         let sums_resp = meta.get(&sums_url).call().map_err(failed(&sums_url))?;
         let sums_status = sums_resp.status().as_u16();
         if sums_status >= 400 {
@@ -1142,14 +1174,15 @@ fn fetch_expected_sha256(base: &str, tag: &str, asset: &str) -> Result<String> {
 /// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
 /// and returns the verified SHA-256 hex digest.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn download(_base: &str, _tag: &str, _asset: &str, _to: &Path) -> Result<String> {
+fn download(_base: &str, _repo: &str, _tag: &str, _asset: &str, _to: &Path) -> Result<String> {
     Err("Release downloads are unavailable in the browser.".to_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
+fn download(base: &str, repo: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
     // Fetch and validate the expected checksum before creating `to` or downloading the payload.
-    let expected = fetch_expected_sha256(base, tag, asset)?;
+    let root = download_root(base, repo, tag);
+    let expected = fetch_expected_sha256(base, &root, asset)?;
     let _ = std::fs::remove_file(to);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -1159,7 +1192,7 @@ pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<
         win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY,
     );
     let mut out = options.open(to).map_err(failed(to.display()))?;
-    let url = format!("{}/{asset}", download_root(base, tag, asset));
+    let url = format!("{root}/{asset}");
     let done = (|| {
         let response = agent(base, 10).get(&url).call().map_err(failed(&url))?;
         let mut body = response.into_body().into_with_config().limit(MAX_DOWNLOAD).reader();
@@ -1261,7 +1294,7 @@ fn check_with(
     install: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> Result<CheckOutcome> {
-    let mut cache = ApiCache::default();
+    let mut cache = ReleaseCache::default();
     check_with_cache(
         package,
         base,
@@ -1286,7 +1319,7 @@ fn check_with_cache(
     state: &Path,
     versions: Option<&Versions>,
     install: bool,
-    cache: &mut ApiCache,
+    cache: &mut ReleaseCache,
     strict_track_fallback: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> std::result::Result<CheckOutcome, CheckError> {
@@ -1301,8 +1334,8 @@ fn check_with_cache(
         // pointing at a full `v*` tag cannot prove no newer `hexu-ui-v*` exists.
         if strict_track_fallback
             && let Some(api_err) = lookup.degraded
-            && own.starts_with("hexu-ui-v")
-            && !tag.starts_with("hexu-ui-v")
+            && (packaged(package.asset_name())
+                || own.starts_with("hexu-ui-v") && !tag.starts_with("hexu-ui-v"))
         {
             return Err(CheckError {
                 message: api_err.message,
@@ -1347,7 +1380,7 @@ fn check_with_cache(
         let present = if own.is_empty() { release_tag().unwrap_or("") } else { own };
         versions.expect(&tag, present).map_err(failed("the present version could not be kept"))
     };
-    let done = package.install(base, &tag, keep);
+    let done = package.install(base, lookup.repo, &tag, keep);
     if let Err(error) = done {
         if let Some(versions) = versions.filter(|_| is_expected.get()) {
             versions.forget();
@@ -1510,7 +1543,7 @@ impl Releases {
             }
             let mut wait = first_check;
             let mut failures = 0u32;
-            let mut cache = ApiCache::default();
+            let mut cache = ReleaseCache::default();
             let mut last_status = ReleaseStatus::Idle;
             while let Some((trigger, seq)) = hub.wait_next(wait) {
                 #[cfg(windows)]
@@ -1686,7 +1719,7 @@ pub(crate) mod tests {
         serve_custom(tag, Some(api_body), files.into_iter().map(|(n, b)| (tag.to_owned(), n, b)).collect())
     }
 
-    /// Serves custom `/releases/latest`, optional `/repos/{REPO}/releases` JSON (or 403 when None),
+    /// Serves custom `/releases/latest`, optional releases API JSON (or 403 when None),
     /// and downloadable `(tag, asset, bytes)` entries.
     pub(crate) fn serve_custom(
         latest_tag: &str,
@@ -1706,10 +1739,16 @@ pub(crate) mod tests {
                 while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
                 let found = files
                     .iter()
-                    .find(|(tag, name, _)| path == format!("/{REPO}/releases/download/{tag}/{name}"));
+                    .find(|(tag, name, _)| {
+                        let repo = if tag.starts_with("hexu-packages-v") { PACKAGES }
+                            else if tag.starts_with("hexu-v") { CLI_REPO }
+                            else { REPO };
+                        path == format!("/{repo}/releases/download/{tag}/{name}")
+                    });
                 let (head, body) = match found {
                     _ if path.starts_with(&format!("/repos/{REPO}/releases"))
-                        || path.starts_with(&format!("/repos/{PACKAGES}/releases")) => match &api_json {
+                        || path.starts_with(&format!("/repos/{PACKAGES}/releases"))
+                        || path.starts_with(&format!("/repos/{CLI_REPO}/releases")) => match &api_json {
                         Some(json) => ("200 OK\r\nContent-Type: application/json".to_owned(), &json[..]),
                         None => ("403 Forbidden".to_owned(), &[][..]),
                     },
@@ -2283,7 +2322,7 @@ pub(crate) mod tests {
             ],
         );
         let dest_upper = root.join("upper");
-        assert!(download(&base_upper, "hexu-ui-v1.2.0", "hexu-ui", &dest_upper).is_ok());
+        assert!(download(&base_upper, REPO, "hexu-ui-v1.2.0", "hexu-ui", &dest_upper).is_ok());
         assert_eq!(std::fs::read(&dest_upper).unwrap(), NEW);
 
         // SHA256SUMS fallback must work for hexu-ui-v* releases too (including ./ and * prefixes).
@@ -2293,7 +2332,7 @@ pub(crate) mod tests {
             vec![("hexu-ui".into(), NEW.into()), ("SHA256SUMS".into(), sums)],
         );
         let dest_sums = root.join("sums");
-        assert!(download(&base_sums, "hexu-ui-v1.2.1", "hexu-ui", &dest_sums).is_ok());
+        assert!(download(&base_sums, REPO, "hexu-ui-v1.2.1", "hexu-ui", &dest_sums).is_ok());
         assert_eq!(std::fs::read(&dest_sums).unwrap(), NEW);
 
         // Malformed checksum must fail before downloading the binary and leave no partial file.
@@ -2305,7 +2344,7 @@ pub(crate) mod tests {
             ],
         );
         let dest_bad = root.join("bad");
-        assert!(download(&base_bad, "hexu-ui-v1.2.2", "hexu-ui", &dest_bad).is_err());
+        assert!(download(&base_bad, REPO, "hexu-ui-v1.2.2", "hexu-ui", &dest_bad).is_err());
         assert!(!dest_bad.exists(), "failed download must not leave a stray file");
         assert!(
             !seen.lock().unwrap().iter().any(|p| p.ends_with("/hexu-ui")),
@@ -2404,13 +2443,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn packaged_downloads_follow_the_matching_distribution_tag() {
+    fn packaged_downloads_follow_the_latest_release_and_its_checksum() {
         for asset in ["hexu-ui-linux-x64.AppImage", "hexu-ui-linux-x64.flatpak", "hexu-ui-macos.dmg"] {
-            assert_eq!(download_root("https://github.com", "hexu-ui-v1.2.3-2", asset),
-                "https://github.com/hexuai/hexu/releases/download/hexu-packages-v1.2.3-2");
+            for (distribution, expected_tag, expected_repo, asset_tag) in [
+                (None, "hexu-ui-v1.1.17", REPO, "hexu-ui-v1.1.17"),
+                (Some("hexu-packages-v1.1.16"), "hexu-ui-v1.1.17", REPO, "hexu-ui-v1.1.17"),
+                (Some("hexu-packages-v1.1.17"), "hexu-ui-v1.1.17", PACKAGES, "hexu-packages-v1.1.17"),
+                (Some("hexu-packages-v1.1.18"), "hexu-ui-v1.1.18", PACKAGES, "hexu-packages-v1.1.18"),
+            ] {
+                let mut releases = vec![
+                    serde_json::json!({"tag_name": "hexu-ui-v1.1.18", "assets": [{"name": "hexu-ui-linux-x64"}]}),
+                    serde_json::json!({"tag_name": "hexu-ui-v1.1.17", "assets": [{"name": asset}]}),
+                ];
+                if let Some(tag) = distribution {
+                    releases.push(serde_json::json!({"tag_name": tag, "assets": [{"name": asset}]}));
+                }
+                let bytes = b"desktop package fixture";
+                let (base, seen) = serve_custom(
+                    "hexu-ui-v1.1.18",
+                    Some(serde_json::to_vec(&releases).unwrap()),
+                    vec![
+                        (asset_tag.into(), asset.into(), bytes.to_vec()),
+                        (asset_tag.into(), format!("{asset}.sha256"), sum(bytes)),
+                    ],
+                );
+                let found = lookup_tag_for_asset(&base, asset, &mut ReleaseCache::default()).unwrap();
+                assert_eq!((found.tag.as_str(), found.repo), (expected_tag, expected_repo));
+                let (folder, _) = Folder::new("split-package");
+                let written = folder.0.join(asset);
+                download(&base, found.repo, &found.tag, asset, &written).unwrap();
+                assert_eq!(std::fs::read(&written).unwrap(), bytes);
+                let asset_url = format!("/{expected_repo}/releases/download/{asset_tag}/{asset}");
+                let seen = seen.lock().unwrap();
+                assert!(seen.contains(&asset_url), "{seen:?}");
+                assert!(seen.contains(&format!("{asset_url}.sha256")), "{seen:?}");
+            }
         }
-        assert_eq!(download_root("https://github.com", "hexu-ui-v1.2.3", "hexu-ui-linux-x64"),
-            "https://github.com/hexuai/hexu-ui/releases/download/hexu-ui-v1.2.3");
     }
 
     #[test]
@@ -2506,7 +2574,7 @@ pub(crate) mod tests {
                 let _ = write!(stream, "HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             }
         });
-        let mut cache = ApiCache::default();
+        let mut cache = ReleaseCache::default();
         let err = check_with_cache(
             &package,
             &base,

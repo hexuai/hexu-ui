@@ -9,7 +9,7 @@ use egui::Id;
 const MISSING_KEY: &str = "This relay address has no encryption key, so it cannot connect. On the other computer, open \
     Settings, Connection, click “Copy pairing link”, and paste that link here.";
 const INCOMPLETE: &str = "This pairing link is incomplete. Copy it again on the other computer.";
-const WEB_PAGE: &str = "This is the address of a web page. Paste the pairing link of the other computer.";
+const WEB_PAGE: &str = "This is a web page address. Paste a pairing link or enter an address starting with ws:// or wss://.";
 const NOT_A_LINK: &str = "Paste a pairing link, or an address such as ws://192.168.1.20:6767/ws.";
 /// The name of a host whose link does not say which computer it is.
 const UNNAMED: &str = "Another computer";
@@ -64,7 +64,7 @@ impl Preview {
             return Self::Invalid(NOT_A_LINK);
         };
         let host = parsed.url.host_str().unwrap_or_default();
-        if parsed.relay.is_none() && (parsed.keyless_relay_server().is_some() || host.starts_with("relay.")) {
+        if parsed.relay.is_none() && (parsed.keyless_relay_server().is_some() || host.trim_end_matches('.') == "relay.paseo.sh") {
             return Self::MissingKey;
         }
         let address = || match parsed.url.port_or_known_default() {
@@ -84,6 +84,15 @@ impl Preview {
             None => (address(), Route::Plain),
         };
         Self::Ready(Target { place, server_id, route, fingerprint: relay_key_fingerprint(link) })
+    }
+}
+
+pub(in crate::ui) fn check_link(draft: &str) -> Result<(), &'static str> {
+    match Preview::of(draft) {
+        Preview::Ready(_) => Ok(()),
+        Preview::Empty => Err(NOT_A_LINK),
+        Preview::Invalid(reason) => Err(reason),
+        Preview::MissingKey => Err(MISSING_KEY),
     }
 }
 

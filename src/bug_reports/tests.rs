@@ -1048,6 +1048,11 @@ fn a_window_takes_over_once_the_one_before_is_gone() {
     drop(before);
     app.state.bug_reports.next_try = 0;
     wait_until(&mut app, |reports| !reports.is_elsewhere() && reports.working == 0);
+    if let Some(writer) = app.state.bug_reports.writer.take() {
+        let (sender, written) = crossbeam_channel::bounded(1);
+        writer.send(Write::Barrier(sender)).expect("a writer");
+        assert_eq!(written.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+    }
     // Windows keeps a folder with an open file.
     app.state.bug_reports.lock = None;
     std::fs::remove_dir_all(dir).expect("the folder");

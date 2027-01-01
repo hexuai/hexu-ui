@@ -31,7 +31,7 @@ Open `http://127.0.0.1:4173/` in a browser. The default WebSocket URL comes from
 Query parameters:
 
 - `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL. For a direct cross-origin connection, allow the app's HTTP origin in the daemon configuration.
-- Paste a protected relay pairing link in Connection settings, or paste its `#offer=…` fragment after the app URL. An encoded `relay://` address also works as `?url=`. The browser clears pairing material from the address bar after reading it and keeps it in memory for the tab.
+- Paste a protected relay pairing link in Connection settings, or paste its `#offer=…` fragment after the app URL. An encoded `relay://` address also works as `?url=`. After reading the address, the browser removes pairing material and query-bearing endpoint overrides from its address bar. Use Connection settings when an endpoint has credentials so the initial page URL stays clear of them.
 - `?renderer=webgpu` prefers WebGPU and falls back to WebGL2 if initialization fails.
 - `?renderer=webgl2` prefers WebGL2 and falls back to WebGPU if initialization fails.
 - `?renderer=auto` uses the default order, WebGL2 then WebGPU. The canvas reports the active backend in its `data-renderer` attribute.
@@ -44,7 +44,11 @@ Query parameters:
 
 ## Same-origin deployment
 
-Configure your reverse proxy to serve `builds/hexu-ui-web/` (`index.html`, `hexu_ui_web.js`, `hexu_ui_web_bg.wasm`) with `application/wasm` for `.wasm` files. Proxy WebSocket upgrades on the same origin's `/ws` path to `hexu-server`.
+Deploy the entire `builds/hexu-ui-web/` directory. The browser loads `index.html`,
+`hexu_ui_web.js`, `hexu_ui_web_bg.wasm`, and `wasm-plugins.json`. Keep the plugin
+inventory even when it is empty, along with any plugin files it lists.
+Serve `.wasm` files with `application/wasm` and proxy WebSocket upgrades on the
+same origin's `/ws` path to `hexu-server`.
 
 If the static file handler omits the `application/wasm` MIME type, the generated JavaScript loader falls back to `ArrayBuffer` instantiation.
 
@@ -78,14 +82,15 @@ Or directly:
 cargo test --locked web::
 ```
 
-Run the real-browser smoke test on Linux with Chromium dependencies, a virtual
-display, and Mesa Vulkan installed.
+Build the bundle with `make web` before running the smoke test. The test uses
+headless Chromium on Linux with SwiftShader. It checks startup
+recovery, both renderers, fallback, and WebSocket connections.
 
 ```sh
 npm install --no-save --no-package-lock playwright@1.60.0 @getpaseo/relay@0.23.3
 npx playwright install --with-deps --no-shell chromium
 PLAYWRIGHT_MODULE="$PWD/node_modules/playwright/index.mjs" \
-HEXU_RELAY_MODULE="$PWD/node_modules/@getpaseo/relay/dist/e2ee.js" xvfb-run -a bun web/smoke.ts
+HEXU_RELAY_MODULE="$PWD/node_modules/@getpaseo/relay/dist/e2ee.js" bun web/smoke.ts
 ```
 
 ## Current limitations

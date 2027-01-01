@@ -69,6 +69,44 @@ pub(crate) fn is_pairing_input(input: &str) -> bool {
     input.starts_with("relay://") || input.contains("#offer=") || input.contains("#connect=")
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn session_only_endpoint(value: &str) -> bool {
+    is_pairing_input(value)
+        || value.contains('?')
+        || normalize_ws_url(value).ok().and_then(|url| Url::parse(&url).ok())
+            .is_some_and(|url| !url.username().is_empty() || url.password().is_some())
+}
+
+/// Removes session-only endpoint data from browser history while keeping other page options.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn scrubbed_startup_address(path: &str, search: &str, fragment: &str) -> Option<String> {
+    let clear_fragment = is_pairing_input(fragment);
+    let clear_overrides = clear_fragment || query_param(search, "url").as_deref().is_some_and(session_only_endpoint);
+    let mut changed = clear_fragment;
+    let query = url::form_urlencoded::parse(search.trim_start_matches('?').as_bytes());
+    let clean_query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(query.filter(|(key, value)| {
+            if key == "url" && (clear_overrides || session_only_endpoint(value)) {
+                changed = true;
+                return false;
+            }
+            true
+        }))
+        .finish();
+    if !changed {
+        return None;
+    }
+    let mut clean = path.to_owned();
+    if !clean_query.is_empty() {
+        clean.push('?');
+        clean.push_str(&clean_query);
+    }
+    if !clear_fragment {
+        clean.push_str(fragment);
+    }
+    Some(clean)
+}
+
 /// Tells whether `?demo` or `?demo=1` asks for the simulated server. `?demo=0` does not.
 pub fn wants_demo(search: &str) -> bool {
     let query = search.strip_prefix('?').unwrap_or(search);
@@ -194,6 +232,27 @@ mod tests {
         );
         assert!(normalize_ws_url("").is_err());
         assert!(normalize_ws_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn scrubs_only_session_addresses_from_browser_history() {
+        let plain = "?theme=dark&url=wss%3A%2F%2Fhost.example%2Fws";
+        assert_eq!(scrubbed_startup_address("/app/", plain, "#view"), None);
+        assert_eq!(
+            scrubbed_startup_address("/app/", &format!("{plain}&url=wss://host.example/ws%3Fticket%3Dtemporary"), "#view").as_deref(),
+            Some("/app/?theme=dark&url=wss%3A%2F%2Fhost.example%2Fws#view"),
+        );
+        assert_eq!(
+            scrubbed_startup_address("/app/", "?renderer=webgpu&url=wss://host.example/ws%3Fticket%3Dtemporary", "#view").as_deref(),
+            Some("/app/?renderer=webgpu#view"),
+        );
+        assert_eq!(
+            scrubbed_startup_address("/app/", &format!("?url=wss://host.example/ws%3Fticket%3Dtemporary&{}", &plain[1..]), "").as_deref(),
+            Some("/app/?theme=dark"),
+        );
+        assert_eq!(scrubbed_startup_address("/app/", "?url=relay%3A%2F%2Fhost.example%2Ffixture%3Fkey%3Dtemporary", "").as_deref(), Some("/app/"));
+        assert_eq!(scrubbed_startup_address("/app/", "?url=wss%3A%2F%2Fuser%3Atemporary%40host.example%2Fws", "").as_deref(), Some("/app/"));
+        assert_eq!(scrubbed_startup_address("/app/", plain, "#offer=temporary").as_deref(), Some("/app/?theme=dark"));
     }
 
     #[test]
