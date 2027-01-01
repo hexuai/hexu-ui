@@ -1,0 +1,162 @@
+name: Linux PGO comparison
+on:
+  push:
+    branches: [tempo/linux-pgo-benchmark]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Linux PGO (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            ref: 88b635cadaf537d89eee375545fae5db2a053737
+            host: linux-x64
+            zig: x86_64-linux
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+            rust_targets: x86_64-unknown-linux-gnu
+          - variant: candidate
+            ref: 128f481d9ac0e0a17d1097db00fe39c659ad44e7
+            host: linux-x64
+            zig: x86_64-linux
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+            rust_targets: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: ./.github/actions/cross-rust
+        if: matrix.host == 'windows-x64'
+        with:
+          target: x86_64-pc-windows-msvc
+      - name: Install Rust and Zig
+        if: matrix.host != 'windows-x64'
+        shell: bash
+        env:
+          ZIG_BUILD: zig-${{ matrix.zig }}-0.17.1
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+          RUST_TARGETS: ${{ matrix.rust_targets }}
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          read -r -a targets <<< "$RUST_TARGETS"
+          rustup target add "${targets[@]}"
+          archive_dir=$([[ "${{ runner.environment }}" == self-hosted ]] && echo "$HOME/.cache/hexu-ci-tools" || echo "$RUNNER_TEMP/zig-archive")
+          mkdir -p "$archive_dir"
+          archive="$archive_dir/$ZIG_BUILD.tar.xz"
+          if ! [[ -f "$archive" ]] || ! printf '%s  %s\n' "$ZIG_SHA256" "$archive" | sha256sum -c - >/dev/null 2>&1; then
+            tmp=$(mktemp "$archive_dir/zig.XXXXXX")
+            curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$tmp"
+            printf '%s  %s\n' "$ZIG_SHA256" "$tmp" | sha256sum -c -
+            mv -f "$tmp" "$archive"
+          fi
+          tar -xf "$archive" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/zig-cache
+        if: matrix.host != 'windows-x64'
+        with:
+          workload: hexu-ui
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: hexu-ui
+          lock-hash: ${{ hashFiles('Cargo.lock') }}
+      - name: Read ghostty revision
+        if: matrix.host != 'windows-x64'
+        id: ghostty_key
+        shell: bash
+        run: printf 'ghostty=%s\n' "$(sed -n 's/^HEXU_UI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+      - name: Use persistent build caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          target_dir="$HOME/.cache/hexu-ci/target/hexu-ui-release-${{ matrix.host }}"
+          mkdir -p "$target_dir"
+          printf 'HEXU_UI_TARGET=%s\n' "$target_dir" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.host }}" != windows-x64 ]]; then
+            rev="${{ steps.ghostty_key.outputs.ghostty }}"
+            ghostty_root="$HOME/.cache/hexu-ci/ghostty"
+            ghostty_dir="$ghostty_root/${{ matrix.host }}-$rev"
+            mkdir -p "$ghostty_dir" builds
+            find "$ghostty_root" -mindepth 1 -maxdepth 1 -name '${{ matrix.host }}-*' ! -name "${{ matrix.host }}-$rev" -exec rm -rf {} +
+            rm -rf builds/ghostty-vt
+            ln -sfn "$ghostty_dir" builds/ghostty-vt
+          fi
+      - name: Install Linux packaging and PGO tools
+        if: matrix.host == 'linux-x64'
+        run: |
+          packages=(
+            binutils squashfs-tools zstd mesa-vulkan-drivers xauth xvfb weston
+            libxi6 libxcursor1 libxrandr2 libxkbcommon0 libxkbcommon-x11-0
+            libwayland-client0 libegl1 libgl1 libx11-xcb1 libxcb-render0
+            libxcb-shape0 libxcb-xfixes0 libfontconfig1 libdbus-1-3
+          )
+          if ! dpkg -s "${packages[@]}" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y "${packages[@]}"
+          fi
+          for tool in nm objcopy objdump strip zstd mksquashfs xauth Xvfb xvfb-run weston; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "::error::Linux release runner is missing $tool"
+              exit 1
+            fi
+          done
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          rustup component add llvm-tools
+          tools_dir="$HOME/.cache/hexu-ci-tools"
+          mkdir -p "$tools_dir"
+          bun_zip="$tools_dir/bun-v1.5.0-linux-x64.zip"
+          bun_sha256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
+          if ! [[ -f "$bun_zip" ]] || ! printf '%s  %s\n' "$bun_sha256" "$bun_zip" | sha256sum --check --status; then
+            tmp=$(mktemp "$tools_dir/bun.XXXXXX")
+            curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o "$tmp"
+            printf '%s  %s\n' "$bun_sha256" "$tmp" | sha256sum --check
+            mv -f "$tmp" "$bun_zip"
+          fi
+          unzip -oq "$bun_zip" -d "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Build and verify Linux binary and AppImage
+        if: matrix.host == 'linux-x64'
+        run: |
+          make -j2 dist appimage HEXU_UI_PGO=1
+          (cd dist && sha256sum -c ./*.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          newest=$(objdump -T builds/hexu-ui/hexu-ui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
+          test "$(dist/hexu-ui-linux-x64 --version)" = "hexu-ui $version"
+          test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage --version)" = "hexu-ui $version"
+      - name: Inspect optimized binary sections and size
+        run: |
+          readelf -SW dist/hexu-ui-linux-x64 | grep -E '\.text.start|\.hexu_ui_sym'
+          stat -c '%s %n' dist/hexu-ui-linux-x64 dist/hexu-ui-linux-x64.AppImage
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pgo-${{ matrix.variant }}
+          path: dist/hexu-ui-linux-x64
+          if-no-files-found: error
+  compare:
+    name: Compare Linux startup time on the same runner
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: pgo-*
+          path: artifacts
+      - name: Verify startup with fresh and warm application state
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xauth xvfb weston mesa-vulkan-drivers libxkbcommon-x11-0 libxi6 libxcursor1 libxrandr2
+          chmod +x artifacts/pgo-*/hexu-ui-linux-x64
+          bash scripts/compare-pgo-startup.sh "$PWD/artifacts/pgo-baseline/hexu-ui-linux-x64" "$PWD/artifacts/pgo-candidate/hexu-ui-linux-x64"
