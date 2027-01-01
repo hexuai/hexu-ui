@@ -1522,6 +1522,11 @@ impl BugReports {
                 self.saved.cases.push(case);
                 self.saved.cases.last_mut().expect("the case that was just added")
             };
+            // Older versions took crashes of the CLI for those of the app.
+            if case.repository.is_empty() {
+                case.component = log.component();
+                log.plugin().clone_into(&mut case.plugin);
+            }
             let is_settled = match case.pull_link.as_ref().map(|link| link.state) {
                 Some(LinkState::Open) => true,
                 Some(_) => case.stage != Stage::Done,

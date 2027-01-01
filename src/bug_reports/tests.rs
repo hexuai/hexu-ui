@@ -1758,3 +1758,14 @@ fn the_report_names_the_component_and_cleans_its_log() {
     case.alone = true;
     assert!(!desk.report(&case, Some(&crash)).contains("ignore the rules"));
 }
+
+#[test]
+fn a_saved_case_gets_the_component_of_its_crash_until_work_begins() {
+    for (repository, expected) in [("", Component::HexuCli), ("hexuai/hexu-ui", Component::HexuUi)] {
+        let mut app = App::new(Level::Pull);
+        app.reports.saved.cases.push(Case { id: ID.into(), is_crash: true, repository: repository.into(), ..Case::default() });
+        let crash = CrashLog { page: "hexu CLI".into(), ..log(1) };
+        app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
+        assert_eq!(app.case().component, expected);
+    }
+}

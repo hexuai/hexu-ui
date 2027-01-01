@@ -804,6 +804,8 @@ fn crash_rows_and_details_show_each_component() {
         let mut crash = case(Step::Cause, Stage::New);
         crash.component = component;
         let mut screen = Screen::new(vec![crash.clone()]);
+        let log = CrashLog { component: Some(component), count: 1, times: vec![crash.created], ended: true, ..CrashLog::default() };
+        screen.state.bug_reports = BugReports::with(vec![crash.clone()], vec![(ID.into(), log)], Vec::new());
         screen.page(Vec::new());
         assert!(screen.texts.contains(&format!("{label} · Crash")), "{}", screen.texts);
         assert!(screen.nodes.iter().any(|node| node.1.contains(&format!("{label} · Crash"))));
