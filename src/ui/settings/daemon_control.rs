@@ -768,14 +768,13 @@ impl DaemonControlState {
                     self.busy_lifecycle = None;
                     match res {
                         Ok(report) => {
-                            let applied = report.applied.len();
-                            self.lifecycle_notice = Some((
-                                Tone::Success,
-                                format!(
-                                    "Applied {}.",
-                                    plural(applied, "safe migration fix")
-                                ),
-                            ));
+                            let applied = plural(report.applied.len(), "safe migration fix");
+                            let failed = report.skipped.iter().filter(|o| o.failure().is_some()).count();
+                            self.lifecycle_notice = Some(if failed == 0 {
+                                (Tone::Success, format!("Applied {applied}."))
+                            } else {
+                                (Tone::Danger, format!("Applied {applied}, {failed} failed. See the reasons under Migration check."))
+                            });
                             self.migrate = Some(Ok(report));
                             self.refresh_status(ctx);
                         }
@@ -1946,6 +1945,16 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
                     ui.label(RichText::new(&outcome.summary).color(p.foreground));
                 });
             }
+            for (outcome, reason) in report.skipped.iter().filter_map(|o| Some((o, o.failure()?))) {
+                row_rule(ui, p);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                    badge(ui, p, Tone::Danger, "Failed");
+                    ui.label(RichText::new(&outcome.summary).color(p.foreground));
+                });
+                ui.add_space(4.0);
+                ui.label(muted(p, reason));
+            }
         }
     });
 
@@ -2833,6 +2842,31 @@ esac
         let _ = run_frame(&ctx, 760.0, click_at(std_pos), &mut state, AT_WORK);
         assert_eq!(state.pending_confirm, None);
         assert_eq!(state.busy_lifecycle, None);
+    }
+
+    #[test]
+    fn a_failed_migration_fix_is_reported_with_its_reason() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        let report = serde_json::from_value(serde_json::json!({
+            "skipped": [
+                { "id": "a", "summary": "Move the old link", "detail": "failed: permission denied" },
+                { "id": "b", "summary": "Restart the daemon", "detail": "interrupts the daemon" },
+            ],
+        }))
+        .unwrap();
+        state.tx.send(JobResult::MigrateFix(Ok(report))).unwrap();
+        state.poll(&ctx);
+        assert!(matches!(&state.lifecycle_notice,
+            Some((Tone::Danger, text)) if text.starts_with("Applied 0 safe migration fixes, 1 failed.")));
+
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        // The card is below the fold, so read the accessibility tree instead of painted shapes.
+        let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+        let shows = |wanted: &str| nodes.iter().any(|(_, node)| node.value() == Some(wanted));
+        assert!(shows("Move the old link") && shows("permission denied"));
+        assert!(!shows("Restart the daemon"));
     }
 
     #[test]
