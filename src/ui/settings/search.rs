@@ -34,6 +34,8 @@ const GROUPS: &[Destination] = &[
         "Terminal style",
         "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord catppuccin mocha latte rose rosé pine dawn",
     ),
+    #[cfg(not(target_arch = "wasm32"))]
+    group(Appearance, "Editor", "spellcheck spelling autocorrect dictionary suggestions corrections composer"),
     group(Appearance, "Calm", "zen mode grayscale grey distractions effects"),
     group(Animations, "Animations & effects", "motion animate animation reduced motion"),
     group(Animations, "Theme transition", "reveal curtain wipe"),

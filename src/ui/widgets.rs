@@ -1,5 +1,5 @@
 use super::composer::{MarkdownColors, style_editor_markdown};
-use super::mode_rates;
+use super::{mode_rates, spelling};
 use crate::icons::{BrandIcon, FileIcon, Icon, Under};
 use crate::{eink, flow};
 use crate::motion::{self, Effect, Hover};
@@ -2221,7 +2221,7 @@ pub fn put_line_edit(
     let under_caret = ui.painter().add(egui::Shape::Noop);
     restore_focus(ui.ctx(), id);
     let edit_font = font.clone();
-    let resp = show_text_edit(ui, p, id, text, false, password, Some(rect), |ui, text| {
+    let (resp, _) = show_text_edit_inner(ui, p, id, text, false, password, Some(rect), None, |ui, text| {
         let edit = egui::TextEdit::singleline(text)
             .id(id)
             .font(edit_font)
@@ -2230,7 +2230,7 @@ pub fn put_line_edit(
             .margin(egui::Margin::ZERO)
             .desired_width(rect.width());
         // Child UI preserves caller layout cursor.
-        ui.new_child(egui::UiBuilder::new().max_rect(line)).put(line, edit)
+        (ui.new_child(egui::UiBuilder::new().max_rect(line)).put(line, edit), None)
     });
     if text.is_empty() {
         let color = p.foreground_extra_muted;
@@ -2240,8 +2240,8 @@ pub fn put_line_edit(
     resp
 }
 
-#[derive(Clone, Copy)]
 enum TextEditMenuAction {
+    Correct(spelling::Correction),
     Cut,
     Copy,
     Paste,
@@ -2308,19 +2308,20 @@ fn clamped_cursor_range(
     }
 }
 
-/// Shows a `TextEdit` built by `add_edit` with a right-click Cut/Copy/Paste/Delete/Select all menu.
-#[allow(clippy::too_many_arguments)]
-pub fn show_text_edit(
+/// Use the final layout (including scroll and selection) for prose editors only.
+/// Search, password and configuration fields keep the ordinary editing menu.
+pub fn show_message_line(
     ui: &mut Ui,
     p: &Palette,
     id: Id,
     text: &mut String,
-    multiline: bool,
-    password: bool,
-    hit_rect: Option<Rect>,
-    add_edit: impl FnOnce(&mut Ui, &mut String) -> Response,
+    add_edit: impl FnOnce(&mut Ui, &mut String) -> egui::text_edit::TextEditOutput,
 ) -> Response {
-    show_text_edit_inner(ui, p, id, text, multiline, password, hit_rect, None, add_edit).0
+    show_text_edit_inner(ui, p, id, text, false, false, None, None, |ui, text| {
+        let out = add_edit(ui, text);
+        let menu = spelling::paint(ui, p, &out);
+        (out.response.response, menu)
+    }).0
 }
 
 /// Preserves selection across right-click, keeps focus while clicking menu rows, and applies actions.
@@ -2334,7 +2335,7 @@ fn show_text_edit_inner(
     password: bool,
     hit_rect: Option<Rect>,
     next_image_id: Option<u64>,
-    add_edit: impl FnOnce(&mut Ui, &mut String) -> Response,
+    add_edit: impl FnOnce(&mut Ui, &mut String) -> (Response, Option<Arc<spelling::Menu>>),
 ) -> (Response, Vec<crate::clipboard::PastedImage>) {
     // egui tracks one open popup per viewport; opening a context menu inside an existing menu
     // would replace and close the parent menu.
@@ -2343,7 +2344,7 @@ fn show_text_edit_inner(
         .iter()
         .any(|stack| matches!(stack.kind(), Some(egui::UiKind::Popup | egui::UiKind::Menu)));
     if inside_menu {
-        return (add_edit(ui, text), Vec::new());
+        return (add_edit(ui, text).0, Vec::new());
     }
 
     let popup_id = id.with("popup");
@@ -2389,7 +2390,7 @@ fn show_text_edit_inner(
         None
     };
 
-    let mut resp = add_edit(ui, text);
+    let (mut resp, spelling_menu) = add_edit(ui, text);
 
     if let Some(prev) = prev_surrender {
         ui.ctx().options_mut(|o| {
@@ -2454,6 +2455,9 @@ fn show_text_edit_inner(
                 const NARROWEST: f32 = 150.0;
                 ui.set_min_width(NARROWEST);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                if let Some(menu) = &spelling_menu {
+                    action = menu.show(ui, p, text).map(TextEditMenuAction::Correct);
+                }
                 let cut = MenuRow {
                     icon: Some(Icon::Scissors),
                     label: "Cut",
@@ -2571,6 +2575,23 @@ fn apply_text_edit_menu_action(
     };
 
     match action {
+        TextEditMenuAction::Correct(edit) => {
+            let before = text.clone();
+            text.replace_range(edit.bytes, &edit.replacement);
+            let mut after = range;
+            let end = edit.chars.start + edit.replacement.chars().count();
+            for cursor in [&mut after.primary, &mut after.secondary] {
+                let index = &mut cursor.index.0;
+                if *index >= edit.chars.end {
+                    *index = end + (*index - edit.chars.end);
+                } else if *index > edit.chars.start {
+                    *index = end;
+                }
+            }
+            record_undo(&mut state, range, before, after, text);
+            state.cursor.set_char_range(Some(after));
+            resp.mark_changed();
+        }
         TextEditMenuAction::Copy => {
             if !password && !range.is_empty() {
                 write_menu_clipboard_text(ctx, range.slice_str(text));
@@ -4907,17 +4928,18 @@ fn message_editor_inner(
         None,
         next_image_id,
         |ui, text| {
-            ui.add(
-                egui::TextEdit::multiline(text)
-                    .id(id)
-                    .font(edit_font)
-                    .layouter(&mut layouter)
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .desired_rows(1)
-                    .min_size(Vec2::new(0.0, min_height))
-                    .desired_width(f32::INFINITY),
-            )
+            let out = egui::TextEdit::multiline(text)
+                .id(id)
+                .font(edit_font)
+                .layouter(&mut layouter)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .desired_rows(1)
+                .min_size(Vec2::new(0.0, min_height))
+                .desired_width(f32::INFINITY)
+                .show(ui);
+            let menu = spelling::paint(ui, p, &out);
+            (out.response.response, menu)
         },
     );
     if text.is_empty() {
@@ -6435,6 +6457,124 @@ mod tests {
             Some(crate::clipboard::ClipboardPaste::Text(s)) => Some(s.clone()),
             _ => None,
         })
+    }
+
+    fn spellcheck_waves(output: &egui::FullOutput, p: &Palette) -> Vec<Pos2> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Path(path)
+                    if path.stroke.color == egui::epaint::color::ColorMode::Solid(p.status_danger) =>
+                {
+                    let center = path.visual_bounding_rect().center();
+                    assert!(cs.clip_rect.contains(center));
+                    Some(center)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spellcheck_right_click_replaces_exact_occurrence_and_undo_restores_selection() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("spellcheck_chat");
+        let p = Palette::for_theme(ThemeKind::Light);
+        let original = "🌍 speling, `speling`\n**speling** here";
+        let mut text = original.to_owned();
+        let mut time = 0.0;
+        let render = |ui: &mut Ui, text: &mut String| {
+            message_editor_for_chat(ui, &p, text, id, FontId::proportional(15.0), "", 2, 1);
+        };
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        spelling::flush(&ctx);
+        ctx.memory_mut(|m| m.request_focus(id));
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        let count = text.chars().count();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(count - 4),
+            egui::text::CCursor::new(count),
+        )));
+        state.store(&ctx, id);
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        let waves = spellcheck_waves(&out, &p);
+        assert_eq!(waves.len(), 2);
+        right_click_with_wiggle(&ctx, &mut time, waves[1], |ui| render(ui, &mut text));
+        spelling::flush(&ctx);
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        for label in ["Ignore", "Add to dictionary", "Cut", "Copy", "Paste"] {
+            assert!(find_menu_label(&out, label).is_some(), "missing {label}");
+        }
+        let at = find_menu_label(&out, "spelling").expect("first suggestion");
+        left_click(&ctx, &mut time, at, |ui| render(ui, &mut text));
+        assert_eq!(text, "🌍 speling, `speling`\n**spelling** here");
+        let selection = || {
+            egui::TextEdit::load_state(&ctx, id)
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap()
+        };
+        assert_eq!(selection().slice_str(&text), "here");
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        let undo = egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        run_step(&ctx, &mut time, vec![undo], |ui| render(ui, &mut text));
+        assert_eq!(text, original);
+        assert_eq!(selection().slice_str(&text), "here");
+    }
+
+    #[test]
+    fn spellcheck_single_line_toggle_stale_menu_and_session_ignore() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("spellcheck_single");
+        let mut time = 0.0;
+        let mut text = "wrold".to_owned();
+        let render = |ui: &mut Ui, p: &Palette, text: &mut String| {
+            show_message_line(ui, p, id, text, |ui, text| {
+                egui::TextEdit::singleline(text).id(id).show(ui)
+            });
+        };
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        spelling::configure(&ctx, false);
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        assert!(spellcheck_waves(&out, &p).is_empty());
+        spelling::configure(&ctx, true);
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        spelling::flush(&ctx);
+        let classic = Palette::for_theme(ThemeKind::Windows2000);
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &classic, &mut text));
+        assert_eq!(spellcheck_waves(&out, &classic).len(), 1);
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        let at = spellcheck_waves(&out, &p)[0];
+        right_click_with_wiggle(&ctx, &mut time, at, |ui| render(ui, &p, &mut text));
+        text = "hello".to_owned();
+        spelling::flush(&ctx);
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        assert!(find_menu_label(&out, "world").is_none());
+        assert!(find_menu_label(&out, "Ignore").is_none());
+        egui::Popup::close_all(&ctx);
+        text = "wrold".to_owned();
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        spelling::flush(&ctx);
+        right_click_with_wiggle(&ctx, &mut time, at, |ui| render(ui, &p, &mut text));
+        spelling::flush(&ctx);
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        let ignore = find_menu_label(&out, "Ignore").unwrap();
+        left_click(&ctx, &mut time, ignore, |ui| render(ui, &p, &mut text));
+        text = "Wrold wrold".to_owned();
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        spelling::flush(&ctx);
+        let out = run_step(&ctx, &mut time, vec![], |ui| render(ui, &p, &mut text));
+        assert!(spellcheck_waves(&out, &p).is_empty());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use crate::ui::widgets::{self, ScrollKey};
 use egui::{StrokeKind, pos2, vec2};
 use std::hash::{Hash, Hasher};
 
+pub(super) mod guild;
 mod art;
 mod hive;
 pub(super) mod platinum;
@@ -14,7 +15,7 @@ pub(super) mod unix3d;
 
 const MODES: [(GraphMode, Icon, &str, &str); 6] = [
     (GraphMode::Classic, Icon::Globe, "Classic", "Galaxy and replay"),
-    (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
+    (GraphMode::Guild, Icon::Swords, "Guild Hall", "Campaign map and replay"),
     (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop and replay"),
     (GraphMode::Unix3d, Icon::LayoutGrid, "Unix 3D", "Fly through the filesystem"),
     (GraphMode::Sortie, Icon::Server, "Sortie", "Cluster traffic and replay"),
@@ -23,6 +24,7 @@ const MODES: [(GraphMode, Icon, &str, &str); 6] = [
 
 #[derive(Default)]
 pub(super) struct Roster {
+    guild: guild::Hall,
     of: Option<(Option<usize>, bool, u64, u64)>,
     pub(super) version: u64,
     order: Vec<usize>,

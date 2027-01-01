@@ -9,7 +9,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("General", "settingsLevel onboardingPreset"),
     (
         "Appearance",
-        "theme activePluginTheme autoLightTheme autoDarkTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
+        "theme activePluginTheme autoLightTheme autoDarkTheme titlebarStyle spellcheck zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
     ),
     ("Animations & effects", "animationEffects.*"),
     (

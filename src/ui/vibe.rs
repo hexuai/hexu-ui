@@ -28,7 +28,7 @@ use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, TextButton, dialog_buttons, has_open_menu, menu_row,
-    menu_separator, name_button, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_text_edit,
+    menu_separator, name_button, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_message_line,
     toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
@@ -2358,14 +2358,11 @@ fn show_typing(ui: &mut Ui, state: &mut AppState, screen: Rect, c: &Colors, now:
                 .show(ui, |ui| {
                     let field_id = Id::unique("vibe_typing_field");
                     let p = state.palette;
-                    let resp = show_text_edit(
+                    let resp = show_message_line(
                         ui,
                         &p,
                         field_id,
                         &mut state.vibe.typed,
-                        false,
-                        false,
-                        None,
                         |ui, text| {
                             let hint = RichText::new("Message to the chosen agent").color(c.muted);
                             let field = egui::TextEdit::singleline(text)
@@ -2375,7 +2372,7 @@ fn show_typing(ui: &mut Ui, state: &mut AppState, screen: Rect, c: &Colors, now:
                                 .font(ui_font(Weight::Regular, 15.0))
                                 .text_color(c.text)
                                 .hint_text(hint);
-                            ui.add(field)
+                            field.show(ui)
                         },
                     );
                     if std::mem::take(&mut state.vibe.focus_typing) {
