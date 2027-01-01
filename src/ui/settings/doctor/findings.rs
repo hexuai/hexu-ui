@@ -152,24 +152,38 @@ fn older(issue: &str) -> Item {
     }
 }
 
-/// Counts the recent crashes in `state` by component. Only reads files, unlike [`crate::crash::load`].
+/// Counts the recent crashes by component: those in `state` of the app, and those that other programs
+/// leave in the folder above it. Only reads files, unlike [`crate::crash::load`].
 pub(super) fn crashes(state: &Path, now: i64) -> Vec<(&'static str, usize)> {
     let dir = state.join(crate::crash::FOLDER);
     let mut counts = BTreeMap::new();
-    let files = [dir.clone(), dir.join("hexu")].into_iter().filter_map(|dir| std::fs::read_dir(dir).ok());
+    let shared = state.parent().map(|home| home.join(crate::crash::FOLDER));
+    let dirs = [Some(dir.clone()), Some(dir.join("hexu")), shared];
+    let files = dirs.into_iter().flatten().filter_map(|dir| std::fs::read_dir(dir).ok());
     for file in files.flatten().flatten() {
         let path = file.path();
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Some(log) = std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<CrashLog>(&text).ok()) else {
+        let Some(text) = std::fs::read(path).ok() else {
             continue;
         };
+        let Ok(log) = serde_json::from_slice::<CrashLog>(&text) else {
+            continue;
+        };
+        #[derive(Default, serde::Deserialize)]
+        struct Named {
+            #[serde(default)]
+            component: String,
+        }
+        let named = serde_json::from_slice::<Named>(&text).unwrap_or_default();
         let count = log.times.iter().filter(|time| now - **time < RECENT).count();
         if count == 0 || log.is_test() {
             continue;
         }
         let component = match log.kind {
+            _ if matches!(named.component.as_str(), "hexu-server" | "hexu-paseo" | "hexud") => "hexu-server",
+            _ if named.component == "hexu-cli" => "The hexu command",
             Kind::Daemon => "hexu-server",
             Kind::Cli => "The hexu command",
             // hexu 1.1.12 and older write their panics like those of the app.
@@ -295,7 +309,8 @@ pub(super) mod tests {
 
     #[test]
     fn recent_crashes_are_counted_by_component() {
-        let state = std::env::temp_dir().join(format!("hexu-ui-doctor-crashes-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("hexu-ui-doctor-crashes-{}", std::process::id()));
+        let state = home.join("ui");
         let now = 100 * 86400;
         let write = |name: &str, kind: Kind, message: &str, times: &[i64]| {
             let path = state.join("crashes").join(name);
@@ -310,8 +325,11 @@ pub(super) mod tests {
         write("hexu/5.json", Kind::Cli, "", &[now]);
         std::fs::write(state.join("crashes/native-1-2.log"), "{}").unwrap();
         std::fs::write(state.join("crashes/hexu-ui-6.json"), "no json").unwrap();
-        assert_eq!(crashes(&state, now), [("The hexu command", 2), ("hexu-server", 1), ("hexu-ui", 2)]);
-        std::fs::remove_dir_all(&state).unwrap();
+        let shared = serde_json::json!({"component": "hexu-server", "kind": "panic", "times": [now]});
+        std::fs::create_dir_all(home.join("crashes")).unwrap();
+        std::fs::write(home.join("crashes/one.json"), shared.to_string()).unwrap();
+        assert_eq!(crashes(&state, now), [("The hexu command", 2), ("hexu-server", 2), ("hexu-ui", 2)]);
+        std::fs::remove_dir_all(&home).unwrap();
         assert!(crashes(&state, now).is_empty());
     }
 
