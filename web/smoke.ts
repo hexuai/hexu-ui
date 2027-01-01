@@ -25,6 +25,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
   let aliasRevision = "revision-1";
   let expanded = false;
   let receivedSessionQuery = false;
+  let browserPrompt: string | undefined;
   const receive = (reply: Reply, frame: string | ArrayBuffer) => {
     try {
       assert.equal(typeof frame, "string");
@@ -63,10 +64,14 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
           output: { status: "ok", revision: aliasRevision, values: { aliases } },
         });
       }
-      if (aliasEnabled && message.type === "send_agent_message_request") {
+      if (message.type === "send_agent_message_request") {
         assert.equal(message.agentId, agent.id);
-        assert.equal(message.text, "A prompt from browser Wasm");
-        expanded = true;
+        if (aliasEnabled) {
+          assert.equal(message.text, "A prompt from browser Wasm");
+          expanded = true;
+        } else {
+          browserPrompt = message.text;
+        }
         respond("send_agent_message_response", { accepted: true });
       }
       if (["fetch_agents_request", "fetch_workspaces_request", "get_providers_snapshot_request"].includes(message.type)) {
@@ -166,7 +171,7 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
       { name: "auto fallback", query: "?demo", backend: "WebGPU", noWebGl: true },
       { name: "WebGPU unavailable", query: "?renderer=webgpu&demo", backend: "WebGL2", noWebGpu: true },
       { name: "WebGPU adapter fallback", query: "?renderer=webgpu&demo", backend: "WebGL2", noAdapter: true },
-      { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true },
+      { name: "live /ws", query: "?renderer=webgl2", backend: "WebGL2", live: true, spaceKey: true },
       { name: "direct URL", query: "?url=" + encodeURIComponent(`ws://127.0.0.1:${daemon.port}/ws`), backend: "WebGL2", live: true, keepUrl: true },
       { name: "session URL", query: "?theme=dark&url=" + encodeURIComponent(`ws://127.0.0.1:${daemon.port}/ws?ticket=temporary-fixture`), backend: "WebGL2", live: true, sessionUrl: true },
       { name: "protected relay", query: "?url=" + encodeURIComponent(relay), backend: "WebGL2", live: true, relay: true },
@@ -240,6 +245,21 @@ export async function smoke(buildScript = path.join(import.meta.dir, "build.ts")
               await waitFor(async () => (await pixels(page)).signature !== before, kind + " changes the sidebar");
             }
           }
+        }
+        if (test.spaceKey) {
+          await page.mouse.click(460, 644);
+          // The dictation strip would appear here, above the text box and its caret.
+          const strip = { x: 350, y: 584, width: 145, height: 24 };
+          const before = (await pixels(page, strip)).signature;
+          await page.keyboard.down("Space");
+          await page.waitForTimeout(800);
+          const whileHeld = (await pixels(page, strip)).signature;
+          await page.keyboard.up("Space");
+          assert.equal(whileHeld, before, "Space must not open the desktop dictation strip in the browser");
+          await page.keyboard.insertText("Browser keyboard input");
+          await page.keyboard.press("Enter");
+          await waitFor(() => browserPrompt !== undefined, "Space leaves the browser composer ready to send");
+          assert.equal(browserPrompt, "Browser keyboard input");
         }
         if (test.alias) {
           await page.waitForTimeout(1000);
@@ -318,8 +338,8 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, description:
 
 // Read composited pixels through a separate 2D canvas. This also works with
 // WebGL's default framebuffer clearing and WebGPU swap-chain presentation.
-async function pixels(page: import("playwright").Page) {
-  const screenshot = await page.screenshot({ clip: { x: 0, y: 64, width: 200, height: 440 } });
+async function pixels(page: import("playwright").Page, clip = { x: 0, y: 64, width: 200, height: 440 }) {
+  const screenshot = await page.screenshot({ clip });
   return page.evaluate(async (base64) => {
     const image = new Image();
     image.src = `data:image/png;base64,${base64}`;
