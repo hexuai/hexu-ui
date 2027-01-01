@@ -56,13 +56,17 @@ runs:
         gust_bin="$gust_dir/gust"
         mkdir -p "$gust_dir" "$RUNNER_TEMP/gust-zig-bin" "$HOME/.cache/gust"
         if ! [[ -x "$gust_bin" ]] || ! printf '%s  %s\n' "$GUST_SHA256" "$gust_bin" | sha256sum --check --status; then
-          tmp=$(mktemp "$gust_dir/gust.XXXXXX")
-          curl -fsSL --retry 3 \
-            "https://github.com/ywy50/gust/releases/download/v$GUST_VERSION/gust_${GUST_VERSION}_linux_amd64" \
-            -o "$tmp"
-          printf '%s  %s\n' "$GUST_SHA256" "$tmp" | sha256sum --check
-          chmod +x "$tmp"
-          mv -f "$tmp" "$gust_bin"
+          (
+            tmp=$(mktemp "$gust_dir/gust.XXXXXX")
+            trap 'rm -f -- "$tmp"' EXIT
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+              --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+              "https://github.com/ywy50/gust/releases/download/v$GUST_VERSION/gust_${GUST_VERSION}_linux_amd64" \
+              -o "$tmp"
+            printf '%s  %s\n' "$GUST_SHA256" "$tmp" | sha256sum --check
+            chmod +x "$tmp"
+            mv -f "$tmp" "$gust_bin"
+          )
         fi
         real_zig="${GUST_ZIG:-$(command -v zig)}"
         ln -sf "$gust_bin" "$RUNNER_TEMP/gust-zig-bin/gust"
