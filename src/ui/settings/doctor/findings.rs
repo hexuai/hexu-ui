@@ -354,7 +354,7 @@ pub(super) mod tests {
 
         /// Draws the page. Returns its texts and where they are.
         fn draw(&mut self, events: Vec<Event>) -> Vec<(String, Pos2)> {
-            let p = Palette::for_theme(ThemeKind::PaseoDark);
+            let p = Palette::for_theme(ThemeKind::HexuDark);
             let mut action = SettingsAction::default();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 2000.0))),
