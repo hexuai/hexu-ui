@@ -189,8 +189,9 @@ const GROUPS: &[Destination] = &[
     ),
     group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
-    group(Connection, "Connection", "daemon websocket ws wss url host port address pairing link password save reconnect status fingerprint default 6767"),
-    group(Connection, "Pair another device", "show pairing qr code copy link phone scan relay"),
+    group(Connection, "Connection", "daemon status reconnect fingerprint key offline"),
+    group(Connection, "Saved remotes", "hosts switch relay remove needs pairing link repair"),
+    group(Connection, "Connect another computer", "add a remote host save name address password daemon"),
     group(Connection, "Paired devices", "revoke access credential"),
     group(
         Connection,
@@ -202,8 +203,12 @@ const GROUPS: &[Destination] = &[
         "On this network",
         "lan discovery pairing pin encrypted connect through relay network scan refresh",
     ),
-    group(Connection, "Saved remotes", "hosts switch relay remove"),
-    group(Connection, "Add a remote", "save name address pairing link password host"),
+    group(
+        Connection,
+        "From anywhere",
+        "paste pairing link relay daemon websocket ws wss url host port address password default 6767",
+    ),
+    group(Connection, super::pairing::HEADING, "pair another device show pairing qr code copy link phone scan relay turn on off share this computer"),
     group(LocalDaemon, "Local daemon", "hexu status start stop restart reload install refresh home endpoint listen port"),
     group(
         LocalDaemon,
@@ -316,6 +321,13 @@ fn target_id() -> Id {
 
 pub(super) fn targeting(ui: &Ui, heading: &str) -> bool {
     Target::get(ui).is_some_and(|target| target.heading == heading)
+}
+
+/// Scrolls to the heading or row called `heading` and outlines it, as picking its search result does.
+pub(super) fn point_at(ctx: &egui::Context, heading: &'static str) {
+    let target = Target { heading, picked_on: Some(ctx.cumulative_pass_nr()), is_missing: false };
+    ctx.data_mut(|d| d.insert_temp(target_id(), target));
+    ctx.request_repaint();
 }
 
 /// Whether a search result is outlined now. A part of a page that is painted from a cache has to be live then.
@@ -470,9 +482,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
         *level = (*level).max(item.level);
         crate::session::remember_flag(section.category().0, false);
         field.surrender_focus();
-        let picked_on = Some(ui.ctx().cumulative_pass_nr());
-        ui.data_mut(|d| d.insert_temp(target_id(), Target { heading: item.heading, picked_on, is_missing: false }));
-        ui.ctx().request_repaint();
+        point_at(ui.ctx(), item.heading);
     } else {
         ui.data_mut(|d| d.insert_temp(id, state));
     }
@@ -591,8 +601,11 @@ mod tests {
             ("concurrent processes", "Git", Expert),
             ("git concurrency", "Git", Expert),
             ("starts per second", "Git", Expert),
-            ("websocket port", "Connection", Standard),
-            ("pairing qr", "Pair another device", Standard),
+            ("websocket port", "From anywhere", Standard),
+            ("add remote", "Connect another computer", Standard),
+            ("turn on relay", "Access from anywhere", Standard),
+            ("needs pairing", "Saved remotes", Standard),
+            ("pairing qr", "Access from anywhere", Standard),
             ("revoke device", "Paired devices", Standard),
             ("network scan", "On this network", Standard),
             ("leave out credentials", "Clipboard sync", Standard),

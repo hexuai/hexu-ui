@@ -115,7 +115,7 @@ fn host_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, bottom: f32) {
     let mut switch_to = None;
     if !state.config.hosts.is_empty() {
         // The other rows take up to this much.
-        let room = (bottom - screen.top() - ui_row(300.0)).max(ui_row(84.0));
+        let room = (bottom - screen.top() - ui_row(356.0)).max(ui_row(84.0));
         menu_scroll(ui, p, room, |ui| {
             for host in &state.config.hosts {
                 if show_host_row(ui, state, p, host) {
@@ -126,6 +126,15 @@ fn host_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, bottom: f32) {
         menu_separator(ui, p);
     }
     let is_connected = matches!(state.connection, ConnectionState::Connected(_));
+    if row(ui, p, Icon::Plus, "Add host…") {
+        state.lan.repair_host = None;
+        settings::open_add_host(&ctx);
+        show_settings(&ctx, state);
+    }
+    if is_connected && row(ui, p, Icon::Smartphone, "Access from anywhere…") {
+        settings::open_relay_access(&ctx);
+        show_settings(&ctx, state);
+    }
     if !is_connected && row(ui, p, Icon::RefreshCw, "Reconnect") {
         state.refresh();
         state.changes.everything();
@@ -149,6 +158,10 @@ fn host_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, bottom: f32) {
     }
     if row(ui, p, Icon::Plug, "Connection settings") {
         open_connections(&ctx, state);
+    }
+    if let Some(host) = switch_to.take_if(|host| settings::connect::needs_pairing_link(host)) {
+        settings::open_host_repair(&ctx, state, &host.id);
+        show_settings(&ctx, state);
     }
     if let Some(host) = switch_to {
         state.connect_to_saved_host(&host);

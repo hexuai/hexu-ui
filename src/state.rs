@@ -257,9 +257,8 @@ pub struct LanPairingState {
     pub adding_relay_hosts: HashSet<String>,
     pub relay_errors: HashMap<String, String>,
     pub manual_label: String,
-    pub manual_url: String,
-    pub manual_password: String,
-    pub manual_error: Option<String>,
+    /// The saved host that the pasted pairing link repairs.
+    pub repair_host: Option<String>,
     pub confirm_remove_host: Option<(String, String)>,
 }
 
@@ -279,9 +278,7 @@ impl Default for LanPairingState {
             adding_relay_hosts: HashSet::new(),
             relay_errors: HashMap::new(),
             manual_label: String::new(),
-            manual_url: String::new(),
-            manual_password: String::new(),
-            manual_error: None,
+            repair_host: None,
             confirm_remove_host: None,
         }
     }
@@ -767,8 +764,8 @@ impl AppState {
         Self {
             client,
             setup: config.setup_pending.then(|| Box::new(crate::ui::setup::Wizard::new(&config))),
-            settings_url_draft: daemon_url.clone(),
-            settings_password_draft: daemon_password.clone().unwrap_or_default(),
+            settings_url_draft: String::new(),
+            settings_password_draft: String::new(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
             steer_queue: Default::default(),
             last_connected_hostname: None,
@@ -1169,9 +1166,10 @@ impl AppState {
                 self.pending_deep_link = None;
                 self.settings_url_draft = link;
                 self.settings_password_draft.clear();
-                crate::ui::settings::open_connection_section();
+                self.lan.repair_host = None;
+                crate::ui::settings::open_add_host(ctx);
                 self.open_view(ActiveView::Settings);
-                self.show_toast(Toast::note("Pairing link loaded").detail("Check it, then click “Save and reconnect”"));
+                self.show_toast(Toast::note("Pairing link loaded").detail("Check it, then click “Connect”"));
             }
             DeepLink::Host { host } => {
                 self.pending_deep_link = None;
@@ -1376,7 +1374,9 @@ impl AppState {
         self.swap_draft(None, shown.as_deref());
         self.moving_to = self.client.is_some().then(|| url.clone());
         self.daemon_password.clone_from(&password);
-        self.settings_url_draft.clone_from(&url);
+        self.settings_url_draft.clear();
+        self.settings_password_draft.clear();
+        self.lan.repair_host = None;
         if crate::client::check_address(&url) == Ok(crate::client::Address::Plain) {
             self.config.daemon_url.clone_from(&url);
             self.config.save();
@@ -1624,7 +1624,7 @@ impl AppState {
     }
 
     pub fn clear_host_state(&mut self) {
-        self.pairing.hide();
+        self.pairing.disconnected();
         self.remote_devices.reset();
         self.daemon_status = None;
         self.arena.disconnected();

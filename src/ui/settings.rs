@@ -4,6 +4,7 @@ mod doctor;
 mod keybindings;
 mod manager;
 mod new_chat;
+pub(crate) mod connect;
 pub(crate) mod pairing;
 mod performance;
 mod preview;
@@ -20,7 +21,7 @@ use crate::arena::ModelChoice;
 use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
-    DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, LinkOpenTarget, SavedHost, SendBehavior,
+    DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, LinkOpenTarget, SavedHost, SendBehavior,
     SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle,
     UI_FONT_RANGE,
     USER_BUBBLE_RANGE, WorkspaceNames,
@@ -544,6 +545,10 @@ impl LocalAgents {
 
 pub struct LanConnectionView<'a> {
     pub standard_paseo: bool,
+    /// "this computer", or the name of a remote host.
+    pub computer: String,
+    /// Whether the daemon lets a client turn its relay on and off.
+    pub relay_controls: bool,
     pub supported: bool,
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
@@ -621,6 +626,25 @@ pub fn open_plugins_section() {
 /// Makes the Connection section the one the Settings screen opens on.
 pub fn open_connection_section() {
     open_section(SettingsSection::Connection);
+}
+
+/// Opens the Connection section at the field for a pairing link.
+pub fn open_add_host(ctx: &egui::Context) {
+    open_connection_section();
+    connect::focus_link(ctx);
+}
+
+/// Opens the Connection section to ask for the pairing link of a saved host without its key.
+pub fn open_host_repair(ctx: &egui::Context, state: &mut crate::state::AppState, host_id: &str) {
+    open_connection_section();
+    state.settings_password_draft.clear();
+    connect::start_repair(ctx, &mut state.lan, &mut state.settings_url_draft, host_id);
+}
+
+/// Opens the Connection section at the relay, the pairing link and the QR code of the connected host.
+pub fn open_relay_access(ctx: &egui::Context) {
+    open_connection_section();
+    search::point_at(ctx, pairing::HEADING);
 }
 
 /// Makes the Local daemon (`hexu`) section the one the Settings screen opens on.
@@ -3141,15 +3165,6 @@ fn show_sidebar_section(
     action.config_changed |= changed;
 }
 
-fn connection_target(draft: &str) -> Result<&str, &'static str> {
-    let url = match draft.trim() {
-        "" => DEFAULT_DAEMON_URL,
-        url => url,
-    };
-    check_connection(url)?;
-    Ok(url)
-}
-
 fn check_connection(url: &str) -> Result<(), &'static str> {
     crate::client::check_address(url)?;
     if crate::connection::Connection::parse(url).is_ok_and(|parsed| parsed.url.port() == Some(0)) {
@@ -3159,11 +3174,10 @@ fn check_connection(url: &str) -> Result<(), &'static str> {
 }
 
 #[test]
-fn connection_target_checks_the_address_before_switching_hosts() {
-    assert_eq!(connection_target("  "), Ok(DEFAULT_DAEMON_URL));
-    assert_eq!(connection_target(" ws://[::1]:1234/ws "), Ok("ws://[::1]:1234/ws"));
+fn the_address_of_a_daemon_is_checked_before_switching_hosts() {
+    assert!(check_connection("ws://[::1]:1234/ws").is_ok());
     for invalid in ["localhost", "ws://localhost:0", "ws://localhost:65536", "https://host/#offer=bad"] {
-        assert!(connection_target(invalid).is_err());
+        assert!(check_connection(invalid).is_err());
     }
 }
 
@@ -3181,6 +3195,7 @@ fn show_connection_section(
     group_heading(ui, p, Icon::Plug, "Connection", "Connect this window to a daemon.");
     let (tone, status) = connection;
     let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
+    let is_keyless = connect::is_keyless(lan_view.current_daemon_url);
     card(ui, p, |ui| {
         let (title, color) = match tone {
             ConnectionTone::Connected => ("Connected", p.dot_success),
@@ -3200,6 +3215,20 @@ fn show_connection_section(
             }
         }
         status_row(ui, p, (title, &detail, color), |ui| {
+            if is_keyless {
+                if TextButton::new(ButtonKind::Primary, "Paste pairing link").icon(Icon::ClipboardPaste).show(ui, p).clicked() {
+                    match config.hosts.iter().find(|host| host.is_at(lan_view.current_daemon_url)) {
+                        Some(host) => connect::start_repair(ui.ctx(), lan_view.state, url_draft, &host.id),
+                        None => connect::focus_link(ui.ctx()),
+                    }
+                }
+            } else if tone == ConnectionTone::Offline
+                && TextButton::new(ButtonKind::Secondary, "Change address").show(ui, p).clicked()
+            {
+                lan_view.state.repair_host = None;
+                lan_view.current_daemon_url.clone_into(url_draft);
+                connect::focus_link(ui.ctx());
+            }
             if is_local
                 && TextButton::new(ButtonKind::Secondary, "Local daemon")
                     .icon(Icon::SquareTerminal)
@@ -3209,72 +3238,139 @@ fn show_connection_section(
                 go_to(active_section, SettingsSection::LocalDaemon);
             }
         });
-        row_rule(ui, p);
 
         if lan_view.standard_paseo {
-            notice(ui, p, Icon::Info, Tone::Info, crate::hexu_cli::standard_paseo_notice());
             ui.add_space(14.0);
+            notice(ui, p, Icon::Info, Tone::Info, crate::hexu_cli::standard_paseo_notice());
         }
-
-        let width = ui.available_width();
-        field_label(ui, p, "WebSocket URL or pairing link");
-        let mono = FieldStyle {
-            mono: true,
-            ..Default::default()
-        };
-        let error_id = ui.make_persistent_id("daemon_url_error");
-        if text_field(ui, p, "daemon_url", url_draft, DEFAULT_DAEMON_URL, width, mono).changed() {
-            ui.data_mut(|d| d.remove::<String>(error_id));
+        if is_keyless {
+            ui.add_space(12.0);
+            let missing = "This computer is saved without its encryption key, so the relay refuses the connection. \
+                Paste its pairing link to fix it.";
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, missing);
         }
-        if let Some(message) = ui.data(|d| d.get_temp::<String>(error_id)) {
-            ui.add_space(8.0);
-            notice(ui, p, Icon::CircleAlert, Tone::Danger, &message);
-        }
-        ui.add_space(14.0);
-        field_label(ui, p, "Password");
-        let masked = FieldStyle {
-            password: true,
-            ..Default::default()
-        };
-        let hint = "Leave empty if the daemon has none";
-        text_field(ui, p, "daemon_password", password_draft, hint, width, masked);
-        ui.add_space(16.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-            let connect = TextButton::new(ButtonKind::Primary, "Save and reconnect").icon(Icon::Plug);
-            if connect.show(ui, p).clicked() {
-                match connection_target(url_draft) {
-                    Ok(url) => {
-                        let password = (!password_draft.is_empty()).then(|| password_draft.clone());
-                        action.reconnect = Some((url.to_owned(), password));
-                    }
-                    Err(message) => {
-                        ui.data_mut(|d| d.insert_temp(error_id, message.to_owned()));
-                        ui.ctx().request_repaint();
-                    }
-                }
-            }
-            if url_draft.trim() != DEFAULT_DAEMON_URL
-                && TextButton::new(ButtonKind::Secondary, "Use the default URL")
-                    .show(ui, p)
-                    .clicked()
-            {
-                *url_draft = DEFAULT_DAEMON_URL.to_owned();
-                ui.data_mut(|d| d.remove::<String>(error_id));
-            }
-        });
-        ui.add_space(2.0);
     });
 
     section_gap(ui);
-    action.pairing = lan_view.pairing.show(
+    section_heading(
         ui,
         p,
-        tone,
-        lan_view.pairing_supported,
-        lan_view.relay_status,
-        lan_view.standard_paseo,
+        "Saved remotes",
+        "Switch between computers, or reach one through the encrypted relay.",
     );
+    card(ui, p, |ui| {
+        let hosts = config.hosts.clone();
+        for (idx, host) in hosts.iter().enumerate() {
+            if idx > 0 {
+                row_rule(ui, p);
+            }
+            let is_local = host.id == "local";
+            let is_active = host.ws_url == lan_view.current_daemon_url
+                || host.relay_url.as_deref() == Some(lan_view.current_daemon_url);
+            let is_encrypted_lan =
+                !host.is_relay && host.ws_url.starts_with("relay://") && host.ws_url.contains("ssl=false");
+            // A pairing link holds a key, so only the address of a plain connection is shown.
+            let address = (!host.is_relay && !is_encrypted_lan)
+                .then(|| crate::connection::Connection::parse(&host.ws_url).ok())
+                .flatten()
+                .and_then(|parsed| {
+                    let port = parsed.url.port_or_known_default()?;
+                    Some(format!("{}:{port}", parsed.url.host_str()?))
+                });
+            let needs_link = connect::needs_pairing_link(host);
+            let mut route_desc = match address {
+                _ if needs_link => "Needs pairing link: the encryption key is missing".to_owned(),
+                Some(address) => address,
+                None if host.is_relay => "Encrypted relay".to_owned(),
+                None if is_encrypted_lan => "Encrypted local network".to_owned(),
+                None => "Direct".to_owned(),
+            };
+            if !host.is_relay && host.relay_url.is_some() {
+                route_desc.push_str(" · relay set up");
+            }
+            let subtitle = match host.key_fingerprint.as_deref() {
+                Some(fp) if !fp.is_empty() => format!("{route_desc} · key {fp}"),
+                _ => route_desc,
+            };
+            let adding_relay = lan_view.state.adding_relay_hosts.contains(&host.id);
+            // The row is laid out from its right edge.
+            setting_row(ui, p, &host.label, &subtitle, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if !is_local
+                    && TextButton::new(ButtonKind::Danger, "Remove")
+                        .show(ui, p)
+                        .clicked()
+                {
+                    lan_view.state.confirm_remove_host = Some((host.id.clone(), host.label.clone()));
+                }
+                if !is_local && !host.is_relay && host.relay_url.is_none() && !needs_link {
+                    ui.add_enabled_ui(!adding_relay, |ui| {
+                        let button = TextButton::new(ButtonKind::Secondary, "Add relay");
+                        let button = if adding_relay { button.busy() } else { button };
+                        if button.show(ui, p).clicked() {
+                            lan_view.state.adding_relay_hosts.insert(host.id.clone());
+                            lan_view.state.relay_errors.remove(&host.id);
+                            action.lan_action = Some(LanSettingsAction::AddRelayToRemote {
+                                host_id: host.id.clone(),
+                            });
+                        }
+                    });
+                }
+                if let Some(relay_url) = host.relay_url.as_ref()
+                    && !host.is_relay
+                    && lan_view.current_daemon_url != relay_url.as_str()
+                    && TextButton::new(ButtonKind::Secondary, "Use relay")
+                        .show(ui, p)
+                        .clicked()
+                {
+                    action.reconnect = Some((relay_url.clone(), host.password.clone()));
+                }
+                if needs_link {
+                    let paste = TextButton::new(ButtonKind::Secondary, "Paste pairing link").icon(Icon::ClipboardPaste);
+                    if paste.show(ui, p).clicked() {
+                        connect::start_repair(ui.ctx(), lan_view.state, url_draft, &host.id);
+                    }
+                    badge(ui, p, Tone::Warning, "Needs pairing link");
+                } else if is_active {
+                    badge(ui, p, Tone::Success, "In use");
+                } else if TextButton::new(ButtonKind::Secondary, "Connect")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    action.connect_host = Some(host.clone());
+                }
+            });
+            if let Some(err) = lan_view.state.relay_errors.get(&host.id) {
+                ui.add_space(4.0);
+                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
+                ui.add_space(4.0);
+            }
+        }
+
+    });
+
+    section_gap(ui);
+    connect::show(
+        ui,
+        config,
+        p,
+        tone,
+        (url_draft, password_draft),
+        lan_view.supported,
+        lan_view.state,
+        action,
+    );
+
+    section_gap(ui);
+    let share = pairing::Share {
+        tone,
+        supported: lan_view.pairing_supported,
+        can_switch: lan_view.relay_controls,
+        relay: lan_view.relay_status,
+        standard_paseo: lan_view.standard_paseo,
+        computer: &lan_view.computer,
+    };
+    action.pairing = lan_view.pairing.show(ui, p, &share);
 
     section_gap(ui);
     action.remote_devices = lan_view.remote_devices.show(ui, p, tone, lan_view.remote_devices_supported);
@@ -3368,380 +3464,6 @@ fn show_connection_section(
                 action.config_changed = true;
             }
         }
-    });
-
-    // 2. Local network discovery & encrypted PIN pairing
-    section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "On this network",
-        "Pair with other daemons on your local network. The connection is encrypted.",
-    );
-    card(ui, p, |ui| {
-        if tone != ConnectionTone::Connected {
-            ui.label(muted(p, "Connect to your local daemon to discover other daemons on this network."));
-            return;
-        }
-        if !lan_view.supported {
-            ui.label(muted(p, "This daemon does not offer LAN pairing. Connect with a WebSocket URL or pairing link."));
-            return;
-        }
-
-        setting_row(
-            ui,
-            p,
-            "Network scan",
-            if lan_view.state.peers.is_empty() {
-                "No other daemons found yet. New ones appear here by themselves."
-            } else {
-                "The other computer shows a PIN with 6 digits, which you enter here."
-            },
-            |ui| {
-                if TextButton::new(ButtonKind::Secondary, "Refresh")
-                    .icon(Icon::RefreshCw)
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action.lan_action = Some(LanSettingsAction::RefreshDiscovery);
-                }
-            },
-        );
-
-        let peers = lan_view.state.peers.clone();
-        let starting_id = lan_view.state.starting_discovery_id.clone();
-        {
-            for peer in &peers {
-                row_rule(ui, p);
-                let already_paired = peer.paired_host_id.is_some()
-                    || config.hosts.iter().any(|h| {
-                        h.key_fingerprint.as_deref() == Some(peer.key_fingerprint.as_str())
-                    });
-                let relay_tag = if peer.relay_enabled {
-                    "relay on"
-                } else {
-                    "local network only"
-                };
-                let subtitle = match peer.version.as_deref() {
-                    Some(v) if !v.is_empty() => {
-                        format!("{} · key {} · {} · v{}", peer.address, peer.key_fingerprint, relay_tag, v)
-                    }
-                    _ => format!("{} · key {} · {}", peer.address, peer.key_fingerprint, relay_tag),
-                };
-                let is_starting = starting_id.as_deref() == Some(peer.discovery_id.as_str());
-                let btn_label = if is_starting {
-                    "Requesting a PIN"
-                } else if already_paired {
-                    "Pair again"
-                } else {
-                    "Pair"
-                };
-                // The row is laid out from its right edge.
-                setting_row(ui, p, &peer.label, &subtitle, |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let is_free = starting_id.is_none() && lan_view.state.active_outbound.is_none();
-                    ui.add_enabled_ui(is_free, |ui| {
-                        let button = TextButton::new(ButtonKind::Secondary, btn_label);
-                        let button = if is_starting { button.busy() } else { button };
-                        if button.show(ui, p).clicked() {
-                            lan_view.state.error = None;
-                            lan_view.state.starting_discovery_id = Some(peer.discovery_id.clone());
-                            action.lan_action = Some(LanSettingsAction::StartPairing {
-                                discovery_id: peer.discovery_id.clone(),
-                                include_relay: lan_view.state.include_relay,
-                            });
-                        }
-                    });
-                    if already_paired {
-                        badge(ui, p, Tone::Success, "Paired");
-                    }
-                });
-            }
-        }
-
-        // Inline PIN verification card for an active outbound pairing session.
-        if let Some(started) = lan_view.state.active_outbound.clone() {
-            row_rule(ui, p);
-            field_label(ui, p, &format!("PIN shown on {}", started.peer_label));
-            let pin_resp = text_field(
-                ui,
-                p,
-                "lan_pairing_pin",
-                &mut lan_view.state.pin_draft,
-                "123 456",
-                220.0_f32.min(ui.available_width()),
-                FieldStyle {
-                    mono: true,
-                    ..Default::default()
-                },
-            );
-            let is_new = ui.data_mut(|d| {
-                let asked = d.get_temp_mut_or_default::<String>(egui::Id::unique("lan-pin-asked"));
-                let is_new = *asked != started.pairing_id;
-                asked.clone_from(&started.pairing_id);
-                is_new
-            });
-            if is_new {
-                pin_resp.request_focus();
-                pin_resp.scroll_to_me(None);
-            }
-            ui.add_space(16.0);
-            setting_row(
-                ui,
-                p,
-                "Connect through the relay too",
-                "Reaches the daemon from outside this network. The relay cannot read the traffic.",
-                |ui| {
-                    toggle_switch(ui, p, &mut lan_view.state.include_relay, "Connect through the relay too");
-                },
-            );
-            if let Some(err) = lan_view.state.error.as_deref() {
-                ui.add_space(8.0);
-                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
-            }
-            ui.add_space(16.0);
-            let submit_enter = pin_resp.lost_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                && !lan_view.state.submitting_pin;
-            let digits_count = lan_view
-                .state
-                .pin_draft
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .count();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let can_submit = digits_count >= 6 && !lan_view.state.submitting_pin;
-                let verify_label = if lan_view.state.submitting_pin {
-                    "Pairing"
-                } else {
-                    "Pair"
-                };
-                let clicked = ui
-                    .add_enabled_ui(can_submit, |ui| {
-                        let button = TextButton::new(ButtonKind::Primary, verify_label);
-                        let button = if lan_view.state.submitting_pin { button.busy() } else { button };
-                        button.show(ui, p).clicked()
-                    })
-                    .inner;
-                if (clicked || (submit_enter && can_submit)) && !lan_view.state.submitting_pin {
-                    lan_view.state.submitting_pin = true;
-                    lan_view.state.error = None;
-                    action.lan_action = Some(LanSettingsAction::SubmitPin {
-                        pairing_id: started.pairing_id.clone(),
-                        pin: lan_view.state.pin_draft.clone(),
-                        include_relay: lan_view.state.include_relay,
-                    });
-                }
-                if TextButton::new(ButtonKind::Secondary, "Cancel")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    let pid = started.pairing_id.clone();
-                    lan_view.state.active_outbound = None;
-                    lan_view.state.pin_draft.clear();
-                    lan_view.state.submitting_pin = false;
-                    lan_view.state.error = None;
-                    action.lan_action = Some(LanSettingsAction::CancelPairing { pairing_id: pid });
-                }
-            });
-        } else if let Some(err) = lan_view.state.error.as_deref() {
-            row_rule(ui, p);
-            crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
-        }
-    });
-
-    // 3. Saved remotes (with one-click "Add relay" for any existing remote!)
-    section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "Saved remotes",
-        "Switch between daemons, or reach one through the encrypted relay.",
-    );
-    card(ui, p, |ui| {
-        let hosts = config.hosts.clone();
-        for (idx, host) in hosts.iter().enumerate() {
-            if idx > 0 {
-                row_rule(ui, p);
-            }
-            let is_local = host.id == "local";
-            let is_active = host.ws_url == lan_view.current_daemon_url
-                || host.relay_url.as_deref() == Some(lan_view.current_daemon_url);
-            let is_encrypted_lan =
-                !host.is_relay && host.ws_url.starts_with("relay://") && host.ws_url.contains("ssl=false");
-            // A pairing link holds a key, so only the address of a plain connection is shown.
-            let address = (!host.is_relay && !is_encrypted_lan)
-                .then(|| crate::connection::Connection::parse(&host.ws_url).ok())
-                .flatten()
-                .and_then(|parsed| {
-                    let port = parsed.url.port_or_known_default()?;
-                    Some(format!("{}:{port}", parsed.url.host_str()?))
-                });
-            let mut route_desc = match address {
-                Some(address) => address,
-                None if host.is_relay => "Encrypted relay".to_owned(),
-                None if is_encrypted_lan => "Encrypted local network".to_owned(),
-                None => "Direct".to_owned(),
-            };
-            if !host.is_relay && host.relay_url.is_some() {
-                route_desc.push_str(" · relay set up");
-            }
-            let subtitle = match host.key_fingerprint.as_deref() {
-                Some(fp) if !fp.is_empty() => format!("{route_desc} · key {fp}"),
-                _ => route_desc,
-            };
-            let adding_relay = lan_view.state.adding_relay_hosts.contains(&host.id);
-            // The row is laid out from its right edge.
-            setting_row(ui, p, &host.label, &subtitle, |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if !is_local
-                    && TextButton::new(ButtonKind::Danger, "Remove")
-                        .show(ui, p)
-                        .clicked()
-                {
-                    lan_view.state.confirm_remove_host = Some((host.id.clone(), host.label.clone()));
-                }
-                if !is_local && !host.is_relay && host.relay_url.is_none() {
-                    ui.add_enabled_ui(!adding_relay, |ui| {
-                        let button = TextButton::new(ButtonKind::Secondary, "Add relay");
-                        let button = if adding_relay { button.busy() } else { button };
-                        if button.show(ui, p).clicked() {
-                            lan_view.state.adding_relay_hosts.insert(host.id.clone());
-                            lan_view.state.relay_errors.remove(&host.id);
-                            action.lan_action = Some(LanSettingsAction::AddRelayToRemote {
-                                host_id: host.id.clone(),
-                            });
-                        }
-                    });
-                }
-                if let Some(relay_url) = host.relay_url.as_ref()
-                    && !host.is_relay
-                    && lan_view.current_daemon_url != relay_url.as_str()
-                    && TextButton::new(ButtonKind::Secondary, "Use relay")
-                        .show(ui, p)
-                        .clicked()
-                {
-                    action.reconnect = Some((relay_url.clone(), host.password.clone()));
-                }
-                if is_active {
-                    badge(ui, p, Tone::Success, "In use");
-                } else if TextButton::new(ButtonKind::Secondary, "Connect")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action.connect_host = Some(host.clone());
-                }
-            });
-            if let Some(err) = lan_view.state.relay_errors.get(&host.id) {
-                ui.add_space(4.0);
-                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
-                ui.add_space(4.0);
-            }
-        }
-
-    });
-
-    section_gap(ui);
-    section_heading(ui, p, "Add a remote", "Save a daemon by its address or its pairing link.");
-    card(ui, p, |ui| {
-        let width = ui.available_width();
-        field_label(ui, p, "Name");
-        text_field(
-            ui,
-            p,
-            "manual_remote_label",
-            &mut lan_view.state.manual_label,
-            "Such as Studio Mac",
-            width,
-            FieldStyle::default(),
-        );
-        ui.add_space(14.0);
-        field_label(ui, p, "WebSocket URL or pairing link");
-        text_field(
-            ui,
-            p,
-            "manual_remote_url",
-            &mut lan_view.state.manual_url,
-            "ws://192.168.1.20:6767/ws",
-            width,
-            FieldStyle {
-                mono: true,
-                ..Default::default()
-            },
-        );
-        ui.add_space(14.0);
-        field_label(ui, p, "Password");
-        text_field(
-            ui,
-            p,
-            "manual_remote_password",
-            &mut lan_view.state.manual_password,
-            "Leave empty if the daemon has none",
-            width,
-            FieldStyle {
-                password: true,
-                ..Default::default()
-            },
-        );
-        if let Some(err) = lan_view.state.manual_error.as_deref() {
-            ui.add_space(8.0);
-            crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
-        }
-        ui.add_space(16.0);
-        if TextButton::new(ButtonKind::Secondary, "Add remote")
-            .show(ui, p)
-            .clicked()
-        {
-            let url = lan_view.state.manual_url.trim().to_owned();
-            match check_connection(&url) {
-                Ok(()) => {
-                    let parsed = crate::connection::Connection::parse(&url).ok();
-                    let is_relay = parsed.as_ref().is_some_and(|parsed| parsed.relay.is_some())
-                        && !(url.starts_with("relay://") && url.contains("ssl=false"));
-                    let label = {
-                        let trimmed = lan_view.state.manual_label.trim();
-                        if trimmed.is_empty() {
-                            parsed
-                                .as_ref()
-                                .and_then(|parsed| parsed.url.host_str())
-                                .unwrap_or("Remote daemon")
-                                .to_owned()
-                        } else {
-                            trimmed.to_owned()
-                        }
-                    };
-                    let password = (!lan_view.state.manual_password.is_empty())
-                        .then(|| lan_view.state.manual_password.clone());
-                    let id = format!(
-                        "remote-{}",
-                        crate::time::SystemTime::now()
-                            .duration_since(crate::time::UNIX_EPOCH)
-                            .map_or(0, |d| d.as_millis())
-                    );
-                    config.upsert_saved_host(SavedHost {
-                        id,
-                        label,
-                        ws_url: url,
-                        relay_url: None,
-                        server_id: None,
-                        key_fingerprint: None,
-                        password,
-                        is_relay,
-                        status: "saved".into(),
-                    });
-                    lan_view.state.manual_label.clear();
-                    lan_view.state.manual_url.clear();
-                    lan_view.state.manual_password.clear();
-                    lan_view.state.manual_error = None;
-                    action.config_changed = true;
-                }
-                Err(err) => {
-                    lan_view.state.manual_error = Some(err.to_owned());
-                }
-            }
-        }
-        ui.add_space(2.0);
     });
 }
 

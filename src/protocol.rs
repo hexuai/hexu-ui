@@ -2962,6 +2962,9 @@ pub struct DaemonRelayStatus {
     pub last_error: Option<String>,
     pub locked_by: Option<String>,
     pub locked_by_source: Option<String>,
+    /// Whether turning the relay off ends the connection that asked.
+    pub disconnects_current_connection: Option<bool>,
+    pub connected_client_count: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]

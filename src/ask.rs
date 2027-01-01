@@ -69,6 +69,8 @@ impl FileChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PairingOffer(u64),
+    SetRelay { generation: u64, enabled: bool },
+    CheckRelay(u64),
     ListRemoteDevices(u64),
     RevokeRemoteDevice { generation: u64, credential_id: String },
     PluginRegistry,
