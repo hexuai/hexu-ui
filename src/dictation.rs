@@ -1949,6 +1949,7 @@ mod tests {
             let snapshot = AgentSnapshot { id: "target".into(), ..Default::default() };
             state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
             state.select_agent("target".into());
+            state.plugins_listed = true;
             state.plugins.push(crate::plugins::PluginListItem {
                 id: crate::manager::PLUGIN.into(),
                 enabled: true,

@@ -18,6 +18,7 @@ impl Fixture {
         let (daemon, event_rx) = crossbeam_channel::unbounded();
         state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
         state.connection = ConnectionState::Connected(Default::default());
+        state.plugins_listed = true;
         state.plugins.push(crate::plugins::PluginListItem {
             id: crate::manager::PLUGIN.into(),
             enabled: true,

@@ -785,7 +785,7 @@ impl AppState {
             });
             self.show_toast(match result {
                 Ok(done) => Toast::done(done),
-                Err(err) => Toast::failed("The Manager could not do this").detail(err),
+                Err(err) => Toast::failed("Resources request failed").detail(err),
             });
             self.scratch.refresh();
             self.refresh_resources(ctx);

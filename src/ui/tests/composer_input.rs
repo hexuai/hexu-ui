@@ -524,6 +524,7 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
         event_rx: ev_rx,
     });
     state.connection = ConnectionState::Connected(Default::default());
+    state.plugins_listed = true;
     state.plugins.push(crate::plugins::PluginListItem {
         id: crate::manager::PLUGIN.into(),
         name: Some("hexu Manager".into()),
@@ -751,6 +752,7 @@ fn manager_dictation_shortcut_auto_sends_with_attachments() {
         let (events, event_rx) = crossbeam_channel::unbounded();
         state.client = Some(crate::client::DaemonClientHandle { cmd_tx: tx, event_rx });
         state.connection = ConnectionState::Connected(Default::default());
+        state.plugins_listed = true;
         state.plugins.push(crate::plugins::PluginListItem {
             id: crate::manager::PLUGIN.into(),
             enabled: true,

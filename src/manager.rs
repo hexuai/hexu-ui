@@ -684,6 +684,10 @@ impl ManagerState {
         self.resources = Default::default();
     }
 
+    pub(crate) fn retry_ui_state(&mut self) {
+        self.last_ui_digest = None;
+    }
+
     fn next_watch(&mut self) -> u64 {
         self.watch = self.watch.wrapping_add(1).max(1);
         self.watch
@@ -1614,7 +1618,34 @@ impl AppState {
     }
 
     pub(crate) fn manager_available(&self) -> bool {
-        matches!(self.connection, ConnectionState::Connected(_)) && self.has_plugin(PLUGIN)
+        matches!(self.connection, ConnectionState::Connected(_))
+            && self.plugins_listed
+            && self.has_plugin(PLUGIN)
+    }
+
+    pub(crate) fn manager_starting(&self) -> bool {
+        self.plugins_listed
+            && self.plugins.iter().any(|plugin| {
+                crate::plugins::same_plugin_id(&plugin.id, PLUGIN)
+                    && plugin.enabled
+                    && (matches!(plugin.status.as_str(), "loading" | "starting")
+                        || plugin.error.as_deref() == Some("Plugin is still starting"))
+            })
+    }
+
+    pub(crate) fn manager_background_startup_failure(&self, method: &str, reason: &str) -> bool {
+        matches!(
+            method,
+            "manager.status"
+                | "manager.ui_state.update"
+                | "manager.ui.actions.poll"
+                | "manager.ui.actions.watch"
+                | "manager.plugins.summaries"
+                | "manager.plugins.actions"
+                | "manager.set_name"
+                | "manager.set_pinned"
+                | "manager.settings.guide"
+        ) && (self.manager_starting() || reason.contains("Plugin is not available"))
     }
 
     pub(crate) fn manager_row_visible(&self) -> bool {
@@ -2109,7 +2140,11 @@ impl AppState {
         match result {
             Err(reason) => {
                 self.manager.watched = false;
-                self.manager.error = Some(reason);
+                if self.manager_background_startup_failure("manager.ui.actions.watch", &reason) {
+                    self.manager.retry_ui_state();
+                } else {
+                    self.manager.error = Some(reason);
+                }
             }
             Ok(event) => {
                 self.manager.error = None;
@@ -2225,8 +2260,12 @@ impl AppState {
                     }
                 }
                 Err(reason) => {
-                    self.manager.error = Some(reason.clone());
-                    self.show_toast(Toast::failed("Could not rename the Manager").detail(reason));
+                    if self.manager_starting() {
+                        self.show_toast(Toast::note("The Manager is still starting up"));
+                    } else {
+                        self.manager.error = Some(reason.clone());
+                        self.show_toast(Toast::failed("Could not rename the Manager").detail(reason));
+                    }
                 }
             },
             "manager.memory.list" => {
@@ -4684,6 +4723,7 @@ mod tests {
             event_rx: ev_rx,
         });
         state.connection = ConnectionState::Connected(Default::default());
+        state.plugins_listed = true;
         state.plugins.push(PluginListItem {
             id: PLUGIN.into(),
             name: Some("hexu Manager".into()),

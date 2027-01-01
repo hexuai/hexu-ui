@@ -2572,9 +2572,21 @@ impl AppState {
                             self.show_toast(Toast::failed("Could not load the aliases").detail(&reason));
                         }
                         self.aliases.load_error = Some(reason);
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN)
+                        && self.manager_background_startup_failure(&method, &reason)
+                    {
+                        if method == "manager.ui_state.update" {
+                            self.manager.retry_ui_state();
+                        }
                     } else {
                         let name = self.plugin_name(&plugin_id);
-                        self.show_toast(Toast::failed(format!("{name} could not do this")).detail(reason));
+                        if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN)
+                            && self.manager_starting()
+                        {
+                            self.show_toast(Toast::note(format!("{name} is still starting up")));
+                        } else {
+                            self.show_toast(Toast::failed(format!("{name} could not do this")).detail(reason));
+                        }
                     }
                 }
                 DaemonEvent::PluginSettingsChanged {
