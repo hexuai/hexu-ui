@@ -191,6 +191,11 @@ pub(super) fn handle_inbound_session_value(
         return release;
     }
 
+    if let Some(reply) = super::steer_queue::QueueReply::decode(msg_type, payload) {
+        emit(tx, ctx, DaemonEvent::SteerQueue(reply));
+        return None;
+    }
+
     match msg_type {
         "session.events.set_subscription.response" => {
             return replace_subscription(&mut requests.event_subscription, payload);
