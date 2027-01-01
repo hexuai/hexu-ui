@@ -36,6 +36,7 @@ pub(crate) use usage::{
     USAGE_PANEL_WIDTH, account_detail, current_usage, model_usage_row_height, picker_summary, quota_gauge,
     show_model_usage_submenu, show_subscription_usage_card,
 };
+pub(in crate::ui) use microvm::draft as draft_microvm;
 pub use view::show_composer;
 pub(crate) use work::*;
 

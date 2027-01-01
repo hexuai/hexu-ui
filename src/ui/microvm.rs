@@ -6,7 +6,7 @@ use super::settings::{
 use super::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, badge, busy_button, card,
     command_box, confirm_dialog, copy_button, fact_row, fold_row, growing_field_with_id, label_at, loading_mark, loading_row,
-    muted, notice, page, page_header, paint_icon, segmented_control, text_field, tooltip,
+    muted, notice, page, page_header, paint_icon, segmented_control, text_field,
 };
 use crate::display::home_relative;
 use crate::icons::Icon;
@@ -14,10 +14,12 @@ use crate::microvm::smol::{self, Action, Status};
 use crate::microvm::{self, Check, CheckStatus, DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, Job, Panel, Runtime, Settings, Setup};
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use egui::{Align, Id, Layout, RichText, Ui};
 use fastframe_fonts::Weight;
 use std::path::Path;
 
+const CHECKING_SMOLVM: &str = "Checking smolvm";
 const GUIDE: &str = "https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md";
 const LOGIN_GUIDE: &str = "https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md#log-in-inside-the-machine";
 const LOCAL_BUILD: &str = "https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md#build-an-image-with-tools";
@@ -120,18 +122,23 @@ fn inventory_id() -> Id {
     Id::unique("microvm/inventory")
 }
 
-fn inventory(ui: &Ui, refresh: bool) -> Job<Runtime> {
+fn inventory(ctx: &egui::Context, refresh: bool) -> Job<Runtime> {
     let id = inventory_id();
-    if !refresh && let Some(job) = ui.data(|d| d.get_temp(id)) {
+    if !refresh && let Some(job) = ctx.data(|d| d.get_temp(id)) {
         return job;
     }
-    let job = microvm::check(ui.ctx().clone());
-    ui.data_mut(|d| d.insert_temp(id, job.clone()));
+    let job = microvm::check(ctx.clone());
+    ctx.data_mut(|d| d.insert_temp(id, job.clone()));
     job
 }
 
+#[cfg(test)]
+pub(super) fn set_inventory(ctx: &egui::Context, found: Result<Runtime, String>) {
+    ctx.data_mut(|d| d.insert_temp(inventory_id(), Job::from(std::sync::OnceLock::from(found))));
+}
+
 fn resolve<'a>(job: &'a Job<Runtime>, cfg: &Settings) -> Result<&'a Runtime, &'a str> {
-    let runtime = job.get().ok_or("Checking smolvm")?.as_ref().map_err(String::as_str)?;
+    let runtime = job.get().ok_or(CHECKING_SMOLVM)?.as_ref().map_err(String::as_str)?;
     runtime.policy(cfg)?;
     Ok(runtime)
 }
@@ -394,44 +401,81 @@ fn local_workspace(state: &AppState) -> bool {
         && !state.new_agent_folder().is_empty()
 }
 
-/// Opens the panel of the workspace, in the line that names its folder.
-pub(super) fn entrance(ui: &mut Ui, state: &mut AppState) {
+/// Why the draft cannot run in a microVM.
+pub(super) enum Blocked {
+    /// smolvm is not ready, which the MicroVM settings help with.
+    Setup(String),
+    Other(String),
+}
+
+impl Blocked {
+    pub(super) fn reason(&self) -> &str {
+        match self {
+            Blocked::Setup(reason) | Blocked::Other(reason) => reason,
+        }
+    }
+}
+
+fn draft_runtime(ctx: &egui::Context, state: &AppState) -> Result<Runtime, Blocked> {
+    let old = || state.microvm.target.as_ref().map(|(_, _, folder)| home_relative(Path::new(folder)));
+    let other = |reason: &str| Err(Blocked::Other(reason.to_owned()));
     if !local_workspace(state) {
-        return;
+        return other("Open a workspace on this computer first");
     }
-    let old = state.microvm.target.as_ref().map(|(_, _, folder)| home_relative(Path::new(folder)));
-    let blocked = if state.microvm.busy() {
-        Some(format!("A microVM agent still runs in {}", old.as_deref().unwrap_or("another workspace")))
-    } else if state.composer_microvm.busy() || state.manager_microvm_busy() {
-        Some("The machine of a workspace is busy".to_owned())
-    } else if !state.new_workspace_images.is_empty() {
-        Some("MicroVM agents cannot take pictures".to_owned())
-    } else {
-        None
+    if state.microvm.busy() {
+        let folder = old().unwrap_or_else(|| "another workspace".to_owned());
+        return other(&format!("A microVM agent still runs in {folder}"));
+    }
+    if state.composer_microvm.busy() || state.manager_microvm_busy() {
+        return other("The machine of a workspace is busy");
+    }
+    if !state.new_workspace_images.is_empty() {
+        return other("MicroVM agents cannot take pictures");
+    }
+    if state.new_workspace.fork_context.is_some() {
+        return other("MicroVM agents cannot continue a fork");
+    }
+    let job = inventory(ctx, false);
+    if job.get().is_none() {
+        return other(CHECKING_SMOLVM);
+    }
+    resolve(&job, &state.config.microvm)
+        .cloned()
+        .map_err(|reason| Blocked::Setup(reason.to_owned()))
+}
+
+pub(super) fn draft_blocked(ctx: &egui::Context, state: &AppState) -> Option<Blocked> {
+    draft_runtime(ctx, state).err()
+}
+
+/// Starts the message of the New workspace page as a microVM job and shows its page.
+/// It never falls back to an agent on the host.
+pub(crate) fn run_draft(ctx: &egui::Context, state: &mut AppState, prompt: String) {
+    let runtime = match draft_runtime(ctx, state) {
+        Ok(runtime) => runtime,
+        Err(blocked) => return state.show_toast(Toast::warning(blocked.reason())),
     };
-    let button = TextButton::new(ButtonKind::Ghost, "New microVM agent")
-        .icon(Icon::Server)
-        .enabled(!state.creating && blocked.is_none());
-    let mut response = button.show(ui, &state.palette);
-    if let Some(reason) = blocked {
-        response = response.on_disabled_hover_text(reason);
-    } else if let Some(folder) = old.filter(|_| state.microvm.result.is_some() || state.microvm.output.is_some()) {
-        response = tooltip(response, &state.palette, &format!("Closes the finished job in {folder}"), None);
+    if let Err(reason) = microvm::validate_prompt(&prompt) {
+        return state.show_toast(Toast::warning(reason));
     }
-    if response.clicked() {
-        state.microvm = Panel {
-            target: Some((
-                state.daemon_url.clone(),
-                state.new_workspace.workspace_id.clone().unwrap(),
-                state.new_agent_folder().to_owned(),
-            )),
-            persistent: state.config.microvm.persistent,
-            prompt: state.new_workspace.prompt.clone(),
-            starts_typing: true,
-            ..Default::default()
-        };
-        ui.ctx().request_repaint();
+    let Some(workspace) = state.new_workspace.workspace_id.clone() else {
+        return;
+    };
+    let folder = state.new_agent_folder().to_owned();
+    let cfg = &state.config.microvm;
+    let mut panel = Panel {
+        target: Some((state.daemon_url.clone(), workspace, folder.clone())),
+        persistent: cfg.persistent,
+        run_when_ready: cfg.persistent,
+        prompt: prompt.clone(),
+        ..Default::default()
+    };
+    if !cfg.persistent {
+        panel.result = Some(microvm::launch(ctx.clone(), runtime, cfg.clone(), folder, prompt));
     }
+    state.microvm = panel;
+    state.new_workspace.prompt.clear();
+    ctx.request_repaint();
 }
 
 pub(super) fn confirm_destroy(ctx: &egui::Context, p: &Palette, pending: &mut Option<String>, name: &str) -> bool {
@@ -699,9 +743,9 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
             },
         ));
         ui.add_space(12.0);
-        let check = available.then(|| inventory(ui, false));
+        let check = available.then(|| inventory(ui.ctx(), false));
         if check.as_ref().is_some_and(|job| job.get().is_none()) {
-            loading_row(ui, p, "Checking smolvm");
+            loading_row(ui, p, CHECKING_SMOLVM);
             return;
         }
         let runtime = check
@@ -731,7 +775,8 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
             let machine = known.and_then(|session| session.machine.as_ref());
             let ready = !panel.busy() && machine.is_some_and(|m| m.status == Status::Running && m.matches(cfg));
             let name = machine.map(|machine| machine.name().to_owned());
-            if task_card(ui, p, panel, is_running, ready) {
+            let first_look_done = !look_up && !panel.busy() && std::mem::take(&mut panel.run_when_ready);
+            if task_card(ui, p, panel, is_running, ready) || (first_look_done && ready) {
                 todo = Some((Action::Run(panel.prompt.clone()), name));
             }
             if look_up {
@@ -981,42 +1026,17 @@ mod tests {
         };
         state.workspaces.insert("work".into(), workspace);
         state.config.microvm.enabled = true;
-        let found: Job<Runtime> = Job::default();
-        assert!(found.set(Ok(Runtime::fixture())).is_ok());
-        ctx.data_mut(|d| {
-            d.insert_temp(inventory_id(), found);
-        });
-        let mut time = 0.0;
-        let mut frame = |events, state: &mut AppState| {
-            time += 0.1;
+        set_inventory(&ctx, Ok(Runtime::fixture()));
+        state.microvm.target = Some((state.daemon_url.clone(), "work".into(), "/repo".into()));
+        state.microvm.starts_typing = true;
+        for events in [vec![], vec![], vec![egui::Event::Text("Fix the build".into())]] {
             let input = egui::RawInput {
-                time: Some(time),
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
                 events,
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| {
-                if show_panel(ui, state).is_none() {
-                    entrance(ui, state);
-                }
-            });
-            output.textures_delta.clear();
-            output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "New microVM agent" => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-        };
-        let pos = frame(vec![], &mut state).unwrap();
-        frame(vec![egui::Event::PointerMoved(pos)], &mut state);
-        for pressed in [true, false] {
-            let button = egui::PointerButton::Primary;
-            let modifiers = egui::Modifiers::NONE;
-            frame(vec![egui::Event::PointerButton { pos, button, pressed, modifiers }], &mut state);
+            ctx.run_ui(input, |ui| assert!(show_panel(ui, &mut state).is_some())).textures_delta.clear();
         }
-        assert!(frame(vec![], &mut state).is_none(), "the panel did not open");
-        frame(vec![egui::Event::Text("Fix the build".into())], &mut state);
         assert_eq!(state.microvm.prompt, "Fix the build");
     }
 

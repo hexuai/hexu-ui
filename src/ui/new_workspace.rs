@@ -246,10 +246,14 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             let waiting_for_dictation = state.dictation.is_transcribing()
                 && !state.space_dictation_targets_other_composer();
             let send_blocked_empty = waiting_for_dictation && empty;
+            let vm = state.runs_in_microvm();
+            let vm_blocked = vm.then(|| super::microvm::draft_blocked(ui.ctx(), state)).flatten();
+            let lack = lack.or_else(|| vm_blocked.as_ref().map(|blocked| blocked.reason()));
             let label = lack.unwrap_or(if send_blocked_empty {
                 "Waiting for transcription"
             } else {
                 match (new_agent, empty) {
+                    _ if vm => "Run in microVM",
                     (true, true) => "Start agent without a message",
                     (true, false) => "Start agent",
                     (false, true) => "Create workspace without a message",
@@ -260,7 +264,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             let disc_at = Pos2::new(bar.right() - DISC * 0.5, bar.center().y);
             if creating {
                 busy_disc(ui, p, disc_at, id, new_agent);
-            } else if send_disc(ui, p, disc_at, id, label, keys, lack.is_none() && !send_blocked_empty) {
+            } else if send_disc(ui, p, disc_at, id, label, keys, lack.is_none() && !send_blocked_empty && !(vm && empty)) {
                 clicked_send = true;
                 create = true;
             }
@@ -361,16 +365,9 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
 
     let shown = if is_path { home_relative(Path::new(detail)) } else { detail.to_owned() };
     let tip = format!("{title}\n{detail}");
-    let has_microvm = state.config.microvm.enabled;
-    let size = Vec2::new(ui.available_width(), ui_row(if has_microvm { CONTROL_HEIGHT } else { 22.0 }));
+    let size = Vec2::new(ui.available_width(), ui_row(22.0));
     let (row, response) = ui.allocate_exact_size(size, Sense::hover());
-    let mut right = row.right() - 9.0;
-    if has_microvm {
-        let layout = Layout::right_to_left(Align::Center);
-        let mut end = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
-        super::microvm::entrance(&mut end, state);
-        right = right.min(end.min_rect().left() - 8.0);
-    }
+    let right = row.right() - 9.0;
     // In line with the pills above.
     let (left, cy) = (row.left() + 18.0, row.center().y);
     paint_icon(ui, icon, Pos2::new(left + 7.0, cy), 14.0, p.foreground_muted);
@@ -940,6 +937,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         _ => (Vec::new(), state.new_workspace.provider_options.clone()),
     };
     let profile_pill = profiles::draft_pill(state, p);
+    let microvm = super::composer::draft_microvm(ui, state);
     let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -971,6 +969,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         gauge: None,
     };
     let mut pills = Vec::from(agent_pills(providers, &draft.provider, draft.model.as_deref()));
+    let microvm_at = microvm.as_ref().map(|toggle| {
+        pills.push(toggle.pill());
+        pills.len() - 1
+    });
     let profile_at = profile_pill.map(|pill| {
         pills.push(pill);
         pills.len() - 1
@@ -1095,6 +1097,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);
         }
     });
+    let mut microvm_clicked = false;
+    if let (Some(i), Some(toggle)) = (microvm_at, &microvm) {
+        microvm_clicked = toggle.show(ui, p, &pills[i], widths[i]).clicked();
+    }
     if let Some(i) = thinking_at {
         let thinking_style = style(i, super::widgets::thinking_menu_width());
         select(ui, p, "new_ws_thinking", text(i), thinking_style, |ui| {
@@ -1249,6 +1255,9 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             Some(Pick::Manage) => profiles::manage(state),
             None => {}
         }
+    }
+    if microvm_clicked && let Some(toggle) = microvm {
+        toggle.click(state);
     }
     if controls_input_changed {
         state.reconcile_draft_options_if_cached(&option_controls);

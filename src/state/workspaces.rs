@@ -43,6 +43,9 @@ pub struct NewWorkspaceDraft {
     #[serde(default)]
     pub provider_options: serde_json::Map<String, serde_json::Value>,
     pub subscription_account_id: Option<String>,
+    /// Whether sending runs the message as a microVM job. Only counts while microVMs are enabled.
+    #[serde(skip)]
+    pub microvm: bool,
     /// The Daybreak switch of a Codex draft, once it was used.
     pub daybreak: Option<bool>,
     pub prompt: String,

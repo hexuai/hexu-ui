@@ -624,6 +624,10 @@ impl AppState {
         id
     }
 
+    pub(crate) fn runs_in_microvm(&self) -> bool {
+        self.config.microvm.enabled && self.new_workspace.microvm
+    }
+
     /// Keeps the first message until the daemon has made the agent.
     pub fn create_new_agent(&mut self, ctx: &egui::Context) {
         if self.creating {
@@ -653,6 +657,10 @@ impl AppState {
             self.dispatch_aot_event(&plugin_id, &command, ctx);
             self.new_workspace.prompt.clear();
             self.focus_composer = true;
+            return;
+        }
+        if self.runs_in_microvm() {
+            crate::ui::microvm::run_draft(ctx, self, prompt);
             return;
         }
         let subscription_account_id = self.new_workspace.subscription_account_id.clone().filter(|id| {

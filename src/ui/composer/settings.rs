@@ -53,6 +53,7 @@ pub(super) struct AgentSettings<'a> {
     pub(super) follows_default: bool,
     pub(super) daybreak: Option<DaybreakState<'a>>,
     pub(super) aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
+    pub(super) microvm: Option<super::microvm::Chip>,
 }
 
 /// Provider switch menu with cloud providers listed below normal ones.
@@ -682,6 +683,7 @@ pub(super) fn show_agent_settings(
     {
         *toggle_daybreak = Some(!db.requested);
     }
+    microvm
 }
 
 /// Renders the Mode picker menu rows, adding an interactive Daybreak toggle for eligible Codex
@@ -775,6 +777,7 @@ mod tests {
                 follows_default: true,
                 daybreak,
                 aot_selects: &[],
+                microvm: None,
             };
             let mut toggle = None;
             let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -851,6 +854,7 @@ mod tests {
                 follows_default: true,
                 daybreak: Some(db),
                 aot_selects: &[],
+                microvm: None,
             };
             let mut toggle = None;
             let mut row_center = Pos2::ZERO;
@@ -981,6 +985,7 @@ mod tests {
                 follows_default: true,
                 daybreak: Some(db),
                 aot_selects: &[],
+                microvm: None,
             };
             // First pass measures layout and finds the Daybreak row center.
             let mut toggle = None;
@@ -1103,6 +1108,7 @@ mod tests {
                 follows_default: true,
                 daybreak,
                 aot_selects: &[],
+                microvm: None,
             };
             let mut new_provider = None;
             let mut new_model = None;
@@ -1211,6 +1217,7 @@ mod tests {
             follows_default: false,
             daybreak: None,
             aot_selects: &[],
+            microvm: None,
         };
         let mut output = ctx.run_ui(Default::default(), |ui| {
             composer_provider_menu(ui, &state.palette, &settings);
