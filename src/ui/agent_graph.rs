@@ -661,7 +661,7 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
         };
     });
     if mode != state.config.agent_graph_mode {
-        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum);
+        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum | GraphMode::Guild);
         if !replay(mode) || !replay(state.config.agent_graph_mode) {
             graph.view.playing = false;
             graph.view.time = None;
@@ -923,8 +923,8 @@ impl Scene<'_> {
         let busy = self.graph.galaxy.activity[self.graph.galaxy.bucket(time as i64)].sqrt();
         let pace = (last - first) as f64 / REPLAY_SECS / f64::from(0.35 + 1.3 * busy);
         let next = time + dt * pace;
-        // Platinum samples timestamped packets at the playhead, including on rewind.
-        if *self.mode != GraphMode::Platinum {
+        // These views position dispatches from the playhead, including on rewind.
+        if !matches!(*self.mode, GraphMode::Platinum | GraphMode::Guild) {
             self.graph.galaxy.replay(time as i64, next as i64);
         }
         let is_over = next >= last as f64;
@@ -2035,7 +2035,7 @@ impl Scene<'_> {
             let time = (at.x < bars.right() - 2.0).then(|| time_at(at.x));
             if let (Some(before), Some(after)) = (self.graph.view.time, time)
                 && after > before
-                && *self.mode != GraphMode::Platinum
+                && !matches!(*self.mode, GraphMode::Platinum | GraphMode::Guild)
             {
                 self.graph.galaxy.replay(before as i64, after as i64);
             }
