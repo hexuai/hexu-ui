@@ -36,6 +36,11 @@ impl Ask {
                 "messageId": message_id,
                 "activeTurnBehavior": if *interrupt { "interrupt" } else { "steer" },
             }),
+            Self::ForkTurn { agent_id, message_id } => json!({
+                "type": "agent.fork_context.request",
+                "agentId": agent_id,
+                "boundaryMessageId": message_id,
+            }),
             Self::Commands(CommandTarget::Agent(agent_id)) => json!({
                 "type": "list_commands_request",
                 "agentId": agent_id,

@@ -404,6 +404,8 @@ pub struct AppState {
 
     pub timelines: HashMap<String, AgentTimeline>,
     /// Pending `(agent_id, row_id)` jump requested from outside the timeline (e.g. composer pill).
+    pub(crate) pending_turn_fork: Option<(String, String)>,
+    pub(crate) pending_previous_turn: Option<(String, u64)>,
     pub pending_timeline_jump: Option<(String, u64)>,
     /// Agents whose history is loaded before anyone opens it.
     timelines_to_load: VecDeque<String>,
@@ -837,6 +839,8 @@ impl AppState {
             working_open: false,
             tools_open: false,
             timelines: HashMap::new(),
+            pending_turn_fork: None,
+            pending_previous_turn: None,
             pending_timeline_jump: None,
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,

@@ -74,6 +74,7 @@ mod workspace_picker;
 mod workspace_tab;
 pub mod timeline;
 pub mod titlebar;
+pub(crate) mod turn_navigation;
 pub mod turn_rail;
 pub mod units;
 pub mod update_toast;

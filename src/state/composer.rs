@@ -639,6 +639,10 @@ impl AppState {
             self.show_toast(Toast::warning(lack));
             return;
         }
+        if self.new_workspace.fork_context.is_some() && !self.features().agent_fork_context {
+            self.show_toast(Toast::warning("The connected service does not support turn forks"));
+            return;
+        }
         let cwd = self.new_agent_folder().to_owned();
         let mut prompt = self.new_workspace.prompt.trim().to_owned();
         if self.use_draft_aliases()
@@ -694,7 +698,10 @@ impl AppState {
 
         self.creating = true;
         let command = if params.workspace_id.is_some() {
-            UiCommand::CreateAgent(params)
+            match &self.new_workspace.fork_context {
+                Some(context) => UiCommand::CreateFork { params, context: context.clone() },
+                None => UiCommand::CreateAgent(params),
+            }
         } else {
             let draft = &self.new_workspace;
             let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());

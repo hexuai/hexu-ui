@@ -77,6 +77,7 @@ pub fn show_timeline_for(
         .flatten();
     let overview_shown =
         pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
+    let fork_turn = crate::ui::turn_navigation::can_fork(state, &agent_id);
     let timeline = state.timelines.get_mut(&agent_id);
     if let Some(tl) = &timeline
         && tl.rows.is_empty()
@@ -99,8 +100,12 @@ pub fn show_timeline_for(
         return;
     };
 
-    let mut pending_jump = None;
-    let mut seek_older = false;
+    let previous = crate::ui::turn_navigation::resolve_previous_turn(
+        &mut state.pending_previous_turn, &agent_id, tl, is_active_pane,
+    );
+    let mut pending_jump = previous.row;
+
+    let mut seek_older = previous.fetch;
     if is_active_pane
         && let Some((target, row_id)) = &state.pending_timeline_jump
         && target == &agent_id
@@ -137,6 +142,8 @@ pub fn show_timeline_for(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     if let Some(row_id) = pending_jump {
+        tl.restoring = None;
+        tl.stick_to_bottom = false;
         execution_selection.set(Some(row_id));
         execution_jump.set(Some(row_id));
         toggled.set(true);
@@ -153,6 +160,8 @@ pub fn show_timeline_for(
         .get(&agent_id)
         .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
+        turn_navigation: is_active_pane,
+        fork_turn: is_active_pane && fork_turn,
         p: &p,
         agent_id: &agent_id,
         agents: &state.agents,
@@ -462,6 +471,11 @@ pub fn show_timeline_for(
         Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
             apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
+        Some(TimelineAction::PreviousTurn(row)) => {
+            state.jump_to_previous_turn(&agent_id, row);
+            ui.ctx().request_repaint();
+        }
+        Some(TimelineAction::ForkTurn(message_id)) => state.fork_turn(&agent_id, message_id),
         Some(TimelineAction::StopAgent) => {
             state.stop_agent(agent_id);
         }
@@ -658,6 +672,8 @@ fn show_provider_subagent_timeline(
         .get(parent_id)
         .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
+        turn_navigation: false,
+        fork_turn: false,
         p: &p,
         agent_id: subagent_id,
         agents: &state.agents,
@@ -772,7 +788,7 @@ fn show_provider_subagent_timeline(
         Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
             apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
-        Some(TimelineAction::StopAgent) => {}
+        Some(TimelineAction::StopAgent | TimelineAction::PreviousTurn(_) | TimelineAction::ForkTurn(_)) => {}
         None => {}
     }
 }

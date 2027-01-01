@@ -159,7 +159,7 @@ pub(super) fn show_rows(
             turn_start_secs = rows[i].ts_secs;
         }
         let spacing = Spacing::of(&rows[i].kind);
-        let is_marker = matches!(rows[i].kind, TimelineRowKind::Marker { .. });
+        let is_marker = matches!(rows[i].kind, TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. });
         if i < hidden_until && !is_marker {
             i += 1;
             continue;
@@ -344,8 +344,13 @@ pub(super) fn show_rows(
         if ctx.find_key != 0 {
             row_key ^= ctx.find_key.rotate_left(17);
         }
+        if is_user && ctx.turn_navigation {
+            row_key ^= 1 << 61;
+        } else if ctx.fork_turn && matches!(rows[i].kind, TimelineRowKind::Assistant { .. }) {
+            row_key ^= 1 << 62;
+        }
         let part = Part {
-            live: live || ctx.find_key != 0,
+            live: live || ctx.find_key != 0 || matches!(rows[i].kind, TimelineRowKind::Compaction { .. }),
             key: row_key,
             // The first row of a turn also shows a summary of those below it.
             fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
@@ -545,7 +550,7 @@ impl Estimates {
             TimelineRowKind::Error { message } | TimelineRowKind::Notification { message, .. } => {
                 (self.text(message, self.chars * 0.9) + 24.0).max(40.0)
             }
-            TimelineRowKind::Marker { .. } => 28.0,
+            TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. } => 28.0,
         }
     }
 }
@@ -786,7 +791,7 @@ fn show_row(
             show_user_message(ui, row.id, text, images, &row.time, ctx);
             find::enter_row(None);
         }
-        TimelineRowKind::Assistant { md, .. } => {
+        TimelineRowKind::Assistant { md, message_id } => {
             let top = ui.cursor().left_top();
             let width = ui.available_width();
             find::enter_row(Some(row.id));
@@ -807,7 +812,10 @@ fn show_row(
             }
             if with_footer {
                 ui.add_space(6.0);
-                show_message_footer(ui, ctx, row.id, &md.source, &row.time, worked_secs, latest, &row.turn_metrics);
+                show_message_footer(
+                    ui, ctx, row.id, &md.source, &row.time, worked_secs, latest,
+                    &row.turn_metrics, message_id.as_deref(),
+                );
             }
         }
         TimelineRowKind::Reasoning { md, expanded } => {
@@ -832,6 +840,13 @@ fn show_row(
             notice(ui, p, icon, tone, message);
         }
         TimelineRowKind::Marker { icon, text } => show_marker(ui, p, *icon, text),
+        TimelineRowKind::Compaction { status, trigger, pre_tokens } => {
+            if crate::ui::turn_navigation::show_compaction(
+                ui, p, row.id, status, trigger.as_deref(), *pre_tokens, &row.time,
+            ) {
+                ctx.toggled.set(true);
+            }
+        }
     }
     if ctx.opts.rich_turn_footer && !row.turn_metrics.is_empty()
         && !matches!(row.kind, TimelineRowKind::Assistant { .. })

@@ -281,6 +281,9 @@ impl AppState {
                     self.command_center.conversation_search.reset_connection();
                     let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
                     if host_changed {
+                        self.new_workspace.fork_context = None;
+                        self.pending_turn_fork = None;
+                        self.pending_previous_turn = None;
                         self.cua.tab_dismissed = false;
                         self.cua.tailremote_hint_dismissed = false;
                         self.close_cua_tailremote_tab();
@@ -384,6 +387,7 @@ impl AppState {
                 }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
+                    self.pending_previous_turn = None;
                     self.pairing.hide();
                     self.daemon_status = None;
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
@@ -1350,6 +1354,9 @@ impl AppState {
                     }
                 }
                 DaemonEvent::AgentCreated { agent, error } => {
+                    if self.creating {
+                        self.new_workspace.fork_context = None;
+                    }
                     let id = self.accept_new_agent(agent, error);
                     if budgets_enabled {
                         budget_updates.insert(id.clone());
@@ -1489,6 +1496,10 @@ impl AppState {
                     self.load_next_timeline();
                 }
                 DaemonEvent::TimelineFailed { agent_id, reason } => {
+                    if self.pending_previous_turn.as_ref().is_some_and(|(id, _)| id == &agent_id) {
+                        self.pending_previous_turn = None;
+                        self.show_toast(Toast::warning("Earlier turns could not be loaded").detail(reason.clone()));
+                    }
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
                         tl.failed(reason);
                     }
