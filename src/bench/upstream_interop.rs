@@ -103,7 +103,7 @@ pub(super) fn check(phase: &str, state: &AppState, ctx: &egui::Context) {
         }
         "settings" => {
             assert_eq!(state.active_view, ActiveView::Settings);
-            assert_eq!(state.settings_url_draft, state.daemon_url);
+            assert!(state.settings_url_draft.is_empty());
             assert!(state.daemon_config.is_some());
         }
         "idle" => return,

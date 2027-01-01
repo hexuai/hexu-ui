@@ -398,6 +398,10 @@ impl Daemon {
                     ui.available_width(),
                     FieldStyle::default(),
                 );
+                if !self.address.trim().is_empty() {
+                    ui.add_space(8.0);
+                    crate::ui::settings::connect::show_preview(ui, p, &self.address, None);
+                }
                 ui.add_space(14.0);
                 field_label(ui, p, "Password (optional)");
                 text_field(

@@ -4872,6 +4872,9 @@ pub(crate) fn saved_host_status(state: &AppState, host: &SavedHost) -> (bool, &'
 fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::Color32, String) {
     let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
     let (current, status) = saved_host_status(state, host);
+    if settings::connect::needs_pairing_link(host) {
+        return (current, p.status_warning, "Needs pairing link".to_owned());
+    }
     let dot = match status {
         "Online" => p.status_success,
         "Connecting" | "Reconnecting" => p.status_warning,
@@ -4901,7 +4904,7 @@ fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -
         announce_detail: true,
         selected: current,
         ..Default::default()
-    }).clicked() && !current
+    }).clicked() && (!current || settings::connect::needs_pairing_link(host))
 }
 
 #[cfg(test)]
@@ -6747,6 +6750,37 @@ mod tests {
         let texts = open_host_menu(&ctx, &mut state, &mut time, name, egui::PointerButton::Primary);
         click_menu_row(&ctx, &mut state, &mut time, &texts, "Build server in the basement");
         assert_eq!(state.daemon_url, "ws://basement.test:6767/ws");
+    }
+
+    #[test]
+    fn the_host_menu_leads_to_adding_sharing_and_repairing_hosts() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        state.config.settings_level = crate::config::SettingsLevel::Simple;
+        save_hosts(&mut state);
+        state.config.hosts.push(SavedHost {
+            id: "srv_b".into(),
+            label: "Studio".into(),
+            ws_url: "wss://relay.test:443/ws?serverId=srv_b&role=client&v=2".into(),
+            is_relay: true,
+            ..Default::default()
+        });
+        connect(&mut state, "devbox.lan");
+        let url = state.daemon_url.clone();
+        let mut time = 0.0;
+        for row in ["Add host…", "Access from anywhere…", "Studio"] {
+            state.active_view = ActiveView::Conversation;
+            let name = "devbox.lan · Online";
+            let texts = open_host_menu(&ctx, &mut state, &mut time, name, egui::PointerButton::Primary);
+            assert!(texts.iter().any(|(text, _)| text == "Needs pairing link"), "{texts:?}");
+            click_menu_row(&ctx, &mut state, &mut time, &texts, row);
+            assert_eq!(state.active_view, ActiveView::Settings, "{row}");
+            let texts = footer_frame(&ctx, &mut state, &mut time, Vec::new()).1;
+            assert!(texts.iter().any(|(text, _)| text.contains("pairing link")), "{row}: {texts:?}");
+        }
+        assert_eq!(state.lan.repair_host.as_deref(), Some("srv_b"));
+        assert_eq!(state.daemon_url, url, "a host without its key is not connected to");
     }
 
     #[test]

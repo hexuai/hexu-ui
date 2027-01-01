@@ -1,57 +1,109 @@
+//! The "Access from anywhere" card: the relay of the connected host, and the link and QR code that let
+//! other devices in.
+
 use super::{
-    ButtonKind, ConnectionTone, DaemonRelayStatus, Icon, Palette, TextButton, Tone, card, muted,
-    notice, section_heading,
+    ButtonKind, ConnectionTone, DaemonRelayStatus, Icon, Palette, TextButton, Tone, card, confirm_dialog, muted,
+    notice, row_rule, section_heading, status_row, toggle_switch,
 };
 use crate::ask::Ask;
+use crate::display::plural;
 use crate::qr::Qr;
 use crate::state::AppState;
+use crate::time::{Duration, Instant};
 use crate::toast::Toast;
 use crate::ui::widgets::{CONTROL_HEIGHT, command_box, loading_mark};
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use serde_json::Value;
 use std::cell::OnceCell;
-use crate::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug)]
+pub(super) const HEADING: &str = "Access from anywhere";
+
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the copy button says that it copied.
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Request,
-    Hide,
     Copy,
+    ShowQr,
+    Hide,
+    SetRelay(bool),
+    CheckRelay,
 }
 
 #[derive(Default)]
 pub struct Pairing {
     generation: u64,
     view: View,
+    copied_at: Option<Instant>,
+    relay: Relay,
+}
+
+/// The requests about the relay setting of the host.
+#[derive(Default)]
+struct Relay {
+    generation: u64,
+    /// The value asked for, and when to stop waiting for it.
+    pending: Option<(bool, Instant)>,
+    error: Option<String>,
+    checked_at: Option<Instant>,
+    is_confirming_off: bool,
+}
+
+/// What the link was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    Copy,
+    ShowQr,
 }
 
 #[derive(Default)]
 enum View {
     #[default]
     Hidden,
-    Waiting(Instant),
+    Waiting(Instant, Purpose),
     Failed(&'static str),
     Ready {
         link: String,
         texture: OnceCell<Option<TextureHandle>>,
+        is_qr_open: bool,
+        /// The link came for the clipboard, which the next frame writes to.
+        is_copy_due: bool,
     },
 }
 
-const DISABLED: &str = "Relay pairing is off. To enable it, run this command on the daemon host and reconnect.";
+const DISABLED: &str = "The relay is off. To turn it on, run this command on that computer and reconnect.";
+
+/// What the card shows about the host.
+pub(super) struct Share<'a> {
+    pub tone: ConnectionTone,
+    pub supported: bool,
+    /// Whether the host lets a client turn its relay on and off.
+    pub can_switch: bool,
+    pub relay: Option<&'a DaemonRelayStatus>,
+    pub standard_paseo: bool,
+    /// "this computer", or the name of a remote host.
+    pub computer: &'a str,
+}
 
 impl Pairing {
     pub fn hide(&mut self) {
         self.view = View::Hidden;
     }
 
+    /// Forgets what was asked of a host that is gone.
+    pub fn disconnected(&mut self) {
+        self.hide();
+        self.relay = Relay { generation: self.relay.generation.wrapping_add(1), ..Relay::default() };
+    }
+
     pub fn receive(&mut self, generation: u64, result: Result<Value, String>) -> bool {
-        if self.generation != generation || !matches!(self.view, View::Waiting(_)) {
+        let View::Waiting(_, purpose) = self.view else { return false };
+        if self.generation != generation {
             return false;
         }
         self.view = match result {
-            Err(_) => View::Failed(
-                "Could not get a pairing link. Check your access to the daemon and try again.",
-            ),
+            Err(_) => View::Failed("Could not get a pairing link. Check your access to the daemon and try again."),
             Ok(reply) if reply["relayEnabled"] == false => View::Failed(DISABLED),
             Ok(reply) => {
                 let link = reply["url"].as_str().unwrap_or_default().trim();
@@ -61,6 +113,8 @@ impl Pairing {
                     View::Ready {
                         link: link.to_owned(),
                         texture: OnceCell::new(),
+                        is_qr_open: purpose == Purpose::ShowQr,
+                        is_copy_due: purpose == Purpose::Copy,
                     }
                 } else {
                     View::Failed("The daemon did not return a valid pairing link.")
@@ -70,151 +124,308 @@ impl Pairing {
         true
     }
 
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        p: &Palette,
-        tone: ConnectionTone,
-        supported: bool,
-        relay: Option<&DaemonRelayStatus>,
-        standard_paseo: bool,
-    ) -> Option<Action> {
-        let enable = if standard_paseo { "paseo daemon pair --relay" } else { "hexu pair --relay" };
+    /// Takes the answer to a change or a check of the relay. Returns the new status of the relay.
+    pub(crate) fn receive_relay(&mut self, generation: u64, result: Result<Value, String>) -> Option<DaemonRelayStatus> {
+        if self.relay.generation != generation {
+            return None;
+        }
+        let change = self.relay.pending.take();
+        match result {
+            Ok(mut reply) => serde_json::from_value(reply["relay"].take()).ok(),
+            Err(reason) => {
+                // A failed check leaves the status as it was. The next one may work.
+                if let Some((enabled, _)) = change {
+                    let turn = if enabled { "on" } else { "off" };
+                    self.relay.error = Some(format!("Could not turn the relay {turn}. {reason}"));
+                }
+                None
+            }
+        }
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, p: &Palette, share: &Share<'_>) -> Option<Action> {
+        let computer = share.computer;
         section_heading(
             ui,
             p,
-            "Pair another device",
-            "Scan the code with your other device, or copy the pairing link to it.",
+            HEADING,
+            &format!(
+                "Open {computer} from your laptop or phone on any network. An encrypted relay connects them, \
+                 without a VPN or an open port."
+            ),
         );
         let mut action = None;
         card(ui, p, |ui| {
-            let unavailable = if tone != ConnectionTone::Connected {
-                Some("Connect to a daemon to pair another device.")
-            } else if !supported {
-                Some(
-                    "This daemon does not support pairing links. Update the daemon to pair another device.",
-                )
-            } else if relay.is_some_and(|r| !r.enabled) {
-                Some(DISABLED)
+            let unavailable = if share.tone != ConnectionTone::Connected {
+                Some("Connect to a computer to open it from other devices.")
+            } else if !share.supported {
+                Some("This daemon does not support pairing links. Update the daemon to pair another device.")
             } else {
                 None
             };
             if let Some(reason) = unavailable {
                 self.hide();
                 ui.label(muted(p, reason));
-                if reason == DISABLED {
+                return;
+            }
+            if let Some(relay) = share.relay {
+                action = self.show_relay(ui, p, share, relay);
+            }
+            if share.relay.is_some_and(|relay| !relay.enabled) {
+                self.hide();
+                if !share.can_switch {
                     ui.add_space(8.0);
-                    command_box(ui, p, enable);
+                    show_command(ui, p, share.standard_paseo);
                 }
                 return;
             }
-            notice(
-                ui,
-                p,
-                Icon::TriangleAlert,
-                Tone::Warning,
-                "Anyone with this QR code or pairing link can access the daemon. Keep both private.",
-            );
-            ui.add_space(12.0);
-            if let View::Waiting(deadline) = self.view {
-                if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
-                    crate::pane::changes_in_duration(wait);
-                    ui.ctx().request_repaint_after(wait);
-                } else {
-                    self.view = View::Failed("The pairing request timed out. Try again.");
-                }
+            if share.relay.is_some() {
+                row_rule(ui, p);
             }
-            match &self.view {
-                View::Hidden | View::Failed(_) => {
-                    if let View::Failed(message) = self.view {
-                        notice(ui, p, Icon::CircleAlert, Tone::Danger, message);
-                        if message == DISABLED {
-                            ui.add_space(8.0);
-                            command_box(ui, p, enable);
-                        }
-                        ui.add_space(12.0);
-                    }
-                    if TextButton::new(ButtonKind::Secondary, "Show pairing QR code")
-                        .show(ui, p)
-                        .clicked()
-                    {
-                        action = Some(Action::Request);
-                    }
-                }
-                View::Waiting(_) => {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(CONTROL_HEIGHT);
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        loading_mark(ui, p);
-                        ui.label(muted(p, "Requesting pairing link"));
-                        if TextButton::new(ButtonKind::Secondary, "Cancel")
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action = Some(Action::Hide);
-                        }
-                    });
-                }
-                View::Ready { link, texture } => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                        if TextButton::new(ButtonKind::Secondary, "Hide pairing QR code")
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action = Some(Action::Hide);
-                        }
-                        if TextButton::new(ButtonKind::Secondary, "Copy pairing link")
-                            .icon(Icon::Link)
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action = Some(Action::Copy);
-                        }
-                    });
-                    ui.add_space(12.0);
-                    let texture = texture.get_or_init(|| {
-                        let qr = Qr::encode(link.as_bytes())?;
-                        Some(
-                            ui.ctx()
-                                .load_texture("pairing", image(&qr), TextureOptions::NEAREST),
-                        )
-                    });
-                    if let Some(texture) = texture {
-                        paint(ui, p, texture);
-                    } else {
-                        ui.label(muted(
-                            p,
-                            "This link is too long for a QR code. Copy the pairing link instead.",
-                        ));
-                    }
-                }
-            }
+            action = self.show_link(ui, p, share).or(action);
         });
         action
+    }
+
+    /// The state of the relay with its switch.
+    fn show_relay(&mut self, ui: &mut Ui, p: &Palette, share: &Share<'_>, relay: &DaemonRelayStatus) -> Option<Action> {
+        let now = Instant::now();
+        let mut action = None;
+        if self.relay.pending.is_some_and(|(_, deadline)| deadline <= now) {
+            self.relay.pending = None;
+            self.relay.error = Some("The daemon did not answer. Try again.".to_owned());
+        }
+        let (title, detail, color) = relay_state(p, relay, self.relay.pending.map(|(enabled, _)| enabled));
+        let lock = relay.locked_by.as_ref().map(|_| match &relay.locked_by_source {
+            Some(source) => format!("{source} set this when the daemon started."),
+            None => "This was set when the daemon started.".to_owned(),
+        });
+        let detail = match &lock {
+            Some(lock) => format!("{detail} {lock}"),
+            None => detail,
+        };
+        status_row(ui, p, (title, &detail, color), |ui| {
+            if !share.can_switch {
+                return;
+            }
+            let mut enabled = self.relay.pending.map_or(relay.enabled, |(enabled, _)| enabled);
+            ui.add_enabled_ui(lock.is_none() && self.relay.pending.is_none(), |ui| {
+                if toggle_switch(ui, p, &mut enabled, HEADING) {
+                    if enabled || !disconnects_others(relay) {
+                        action = Some(Action::SetRelay(enabled));
+                    } else {
+                        self.relay.is_confirming_off = true;
+                    }
+                }
+            });
+        });
+        if let Some(error) = &self.relay.error {
+            ui.add_space(8.0);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+        }
+        if self.relay.is_confirming_off {
+            let question = if relay.disconnects_current_connection == Some(true) {
+                "This window is connected through the relay and loses its connection. You can turn the relay on again \
+                 only on that computer."
+                    .to_owned()
+            } else {
+                let count = relay.connected_client_count.unwrap_or_default();
+                format!("{} connected through the relay will lose access until you turn it on again.", plural(count as usize, "device"))
+            };
+            let answer = confirm_dialog(
+                ui.ctx(),
+                p,
+                "turn_off_relay",
+                420.0,
+                "Turn off the relay?",
+                |ui| {
+                    ui.add(egui::Label::new(muted(p, question)).wrap());
+                },
+                TextButton::new(ButtonKind::Danger, "Turn off"),
+            );
+            if let Some(answer) = answer {
+                self.relay.is_confirming_off = false;
+                if answer {
+                    action = Some(Action::SetRelay(false));
+                }
+            }
+        }
+        // The daemon does not announce changes of the relay.
+        if share.can_switch && action.is_none() && self.relay.pending.is_none() {
+            let is_settled = !relay.enabled || relay.state.as_deref() == Some("connected");
+            let interval = Duration::from_secs(if is_settled { 30 } else { 3 });
+            let wait = self.relay.checked_at.map_or(Duration::ZERO, |at| interval.saturating_sub(now.duration_since(at)));
+            if wait.is_zero() {
+                action = Some(Action::CheckRelay);
+            } else {
+                repaint_in(ui, wait);
+            }
+        } else if let Some((_, deadline)) = self.relay.pending {
+            repaint_in(ui, deadline.saturating_duration_since(now));
+        }
+        action
+    }
+
+    fn show_link(&mut self, ui: &mut Ui, p: &Palette, share: &Share<'_>) -> Option<Action> {
+        let mut action = None;
+        if let View::Waiting(deadline, _) = self.view {
+            if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                repaint_in(ui, wait);
+            } else {
+                self.view = View::Failed("The pairing request timed out. Try again.");
+            }
+        }
+        ui.label(muted(p, "On the other device, paste the link under Connect another computer, or scan the code with your phone."));
+        ui.add_space(12.0);
+        if let View::Failed(message) = self.view {
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, message);
+            if message == DISABLED {
+                ui.add_space(8.0);
+                show_command(ui, p, share.standard_paseo);
+            }
+            ui.add_space(12.0);
+        }
+        let now = Instant::now();
+        let copied_for = self.copied_at.map(|at| now.duration_since(at)).filter(|age| *age < COPIED_FOR);
+        if let Some(age) = copied_for {
+            repaint_in(ui, COPIED_FOR - age);
+        }
+        let is_qr_open = matches!(self.view, View::Ready { is_qr_open: true, .. });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            if matches!(self.view, View::Waiting(..)) {
+                ui.set_min_height(CONTROL_HEIGHT);
+                loading_mark(ui, p);
+                ui.label(muted(p, "Requesting pairing link"));
+                if TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked() {
+                    action = Some(Action::Hide);
+                }
+                return;
+            }
+            let (label, icon) =
+                if copied_for.is_some() { ("Copied", Icon::Check) } else { ("Copy pairing link", Icon::Link) };
+            if TextButton::new(ButtonKind::Primary, label).icon(icon).show(ui, p).clicked() {
+                action = Some(Action::Copy);
+            }
+            let (label, next) = if is_qr_open { ("Hide QR code", Action::Hide) } else { ("Show QR code", Action::ShowQr) };
+            if TextButton::new(ButtonKind::Secondary, label).icon(Icon::Smartphone).show(ui, p).clicked() {
+                action = Some(next);
+            }
+        });
+        if let View::Ready { link, texture, is_qr_open, is_copy_due } = &mut self.view {
+            if std::mem::take(is_copy_due) {
+                action = Some(Action::Copy);
+            }
+            if *is_qr_open {
+                ui.add_space(12.0);
+                let texture = texture.get_or_init(|| {
+                    let qr = Qr::encode(link.as_bytes())?;
+                    Some(ui.ctx().load_texture("pairing", image(&qr), TextureOptions::NEAREST))
+                });
+                if let Some(texture) = texture {
+                    paint(ui, p, texture);
+                } else {
+                    ui.label(muted(p, "This link is too long for a QR code. Copy the pairing link instead."));
+                }
+            }
+        }
+        ui.add_space(12.0);
+        let warning = format!("Anyone with this link or QR code can control {}. Keep both private.", share.computer);
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &warning);
+        action
+    }
+}
+
+fn repaint_in(ui: &Ui, wait: Duration) {
+    crate::pane::changes_in_duration(wait);
+    ui.ctx().request_repaint_after(wait);
+}
+
+fn show_command(ui: &mut Ui, p: &Palette, standard_paseo: bool) {
+    command_box(ui, p, if standard_paseo { "paseo daemon pair --relay" } else { "hexu pair --relay" });
+}
+
+fn disconnects_others(relay: &DaemonRelayStatus) -> bool {
+    relay.disconnects_current_connection == Some(true) || relay.connected_client_count.is_some_and(|count| count > 0)
+}
+
+/// The title, the description and the dot of the relay. `pending` is the value it is changing to.
+fn relay_state(p: &Palette, relay: &DaemonRelayStatus, pending: Option<bool>) -> (&'static str, String, Color32) {
+    let endpoint = relay.public_endpoint.as_deref().or(relay.endpoint.as_deref()).unwrap_or("the relay");
+    let server = endpoint.trim_end_matches(":443");
+    match (pending, relay.enabled, relay.state.as_deref()) {
+        (Some(true), ..) => ("Turning on", format!("Connecting to {server}."), p.dot_warning),
+        (Some(false), ..) => ("Turning off", String::new(), p.dot_warning),
+        (None, false, _) => ("Relay off", "Only devices on the same network can connect.".to_owned(), p.dot_idle),
+        (None, true, Some("connected")) => {
+            let devices = match relay.connected_client_count {
+                Some(count) if count > 0 => format!(" · {}", plural(count as usize, "device")),
+                _ => String::new(),
+            };
+            ("Relay on", format!("Connected to {server}{devices}."), p.dot_success)
+        }
+        (None, true, Some("connecting")) => ("Connecting", format!("Connecting to {server}."), p.dot_warning),
+        (None, true, Some("reconnecting")) => {
+            ("Reconnecting", format!("The connection to {server} dropped. Trying again."), p.dot_warning)
+        }
+        (None, true, Some("error")) => {
+            let reason = relay.last_error.as_deref().unwrap_or("Check the internet connection of that computer.");
+            ("Cannot reach the relay", format!("{server}: {reason}"), p.dot_danger)
+        }
+        (None, true, _) => ("Relay on", format!("Uses {server}."), p.dot_success),
     }
 }
 
 impl AppState {
     pub(crate) fn apply_pairing_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
-            Action::Request if self.features().daemon_status_rpc => {
+            Action::Copy | Action::ShowQr if matches!(self.pairing.view, View::Ready { .. }) => {
+                let View::Ready { link, is_qr_open, .. } = &mut self.pairing.view else { return };
+                if action == Action::ShowQr {
+                    *is_qr_open = true;
+                } else {
+                    crate::clipboard::write_clipboard_text(ctx, link);
+                    self.pairing.copied_at = Some(Instant::now());
+                    self.show_toast(Toast::done("Copied pairing link").detail("Paste it on your other computer"));
+                }
+            }
+            Action::Copy | Action::ShowQr if self.features().daemon_status_rpc => {
+                let purpose = if action == Action::Copy { Purpose::Copy } else { Purpose::ShowQr };
                 self.pairing.generation = self.pairing.generation.wrapping_add(1);
-                self.pairing.view = View::Waiting(Instant::now() + Duration::from_secs(10));
+                self.pairing.view = View::Waiting(Instant::now() + ANSWER_TIMEOUT, purpose);
                 self.ask(Ask::PairingOffer(self.pairing.generation));
             }
             Action::Hide if !matches!(self.pairing.view, View::Hidden) => self.pairing.hide(),
-            Action::Copy => {
-                let View::Ready { link, .. } = &self.pairing.view else {
-                    return;
-                };
-                crate::clipboard::write_clipboard_text(ctx, link);
-                self.show_toast(Toast::done("Copied pairing link"));
+            Action::SetRelay(enabled) if self.features().relay_controls => {
+                let relay = &mut self.pairing.relay;
+                relay.generation = relay.generation.wrapping_add(1);
+                relay.pending = Some((enabled, Instant::now() + ANSWER_TIMEOUT));
+                relay.error = None;
+                // The state is "connecting" in the answer, so look again soon after it.
+                relay.checked_at = Some(Instant::now());
+                let generation = relay.generation;
+                self.ask(Ask::SetRelay { generation, enabled });
+            }
+            Action::CheckRelay if self.features().relay_controls => {
+                self.pairing.relay.checked_at = Some(Instant::now());
+                self.ask(Ask::CheckRelay(self.pairing.relay.generation));
             }
             _ => return,
         }
         self.changes.pane(crate::pane::Pane::Conversation);
         ctx.request_repaint();
+    }
+
+    pub(crate) fn take_relay_status(&mut self, generation: u64, result: Result<Value, String>) {
+        if let Some(relay) = self.pairing.receive_relay(generation, result)
+            && let Some(status) = &mut self.daemon_status
+        {
+            if !relay.enabled {
+                self.pairing.hide();
+            }
+            status.relay = Some(relay);
+        }
+        self.changes.pane(crate::pane::Pane::Conversation);
     }
 }
 
@@ -287,9 +498,17 @@ mod tests {
         })
     }
 
+    /// A text that is not part of a longer one, such as the label of a button that the help names too.
+    fn exact(out: &FullOutput, text: &str) -> Option<Pos2> {
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+    }
+
     fn click(ctx: &egui::Context, state: &mut AppState, text: &str) -> FullOutput {
-        let pos =
-            label(&frame(ctx, state, vec![]), text).unwrap_or_else(|| panic!("missing {text}"));
+        let out = frame(ctx, state, vec![]);
+        let pos = exact(&out, text).or_else(|| label(&out, text)).unwrap_or_else(|| panic!("missing {text}"));
         frame(ctx, state, vec![Event::PointerMoved(pos)]);
         let button = |pressed| Event::PointerButton {
             pos,
@@ -357,11 +576,11 @@ mod tests {
     fn connection_qr_reveal_reuses_texture_copies_exact_link_and_hides() {
         let (ctx, mut state, mut sent) = connected();
         let before = frame(&ctx, &mut state, vec![]);
-        assert!(label(&before, "Pair another device").is_some());
-        assert!(label(&before, "Anyone with this QR").is_some());
-        assert!(label(&before, "Copy pairing link").is_none());
+        assert!(label(&before, HEADING).is_some());
+        assert!(label(&before, "Anyone with this link").is_some());
+        assert!(exact(&before, "Copy pairing link").is_some());
         assert!(sent.try_recv().is_err());
-        click(&ctx, &mut state, "Show pairing QR code");
+        click(&ctx, &mut state, "Show QR code");
         let UiCommand::Ask(ask @ Ask::PairingOffer(_)) = sent.try_recv().unwrap() else {
             panic!("expected an offer request")
         };
@@ -400,7 +619,8 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == LINK))
         );
-        assert_eq!(state.toast_text().as_deref(), Some("Copied pairing link"));
+        assert!(state.toast_text().is_some_and(|text| text.starts_with("Copied pairing link")));
+        assert!(exact(&frame(&ctx, &mut state, vec![]), "Copied").is_some());
         state.config.clipboard_sync.enabled = true;
         state.config.clipboard_sync.exclude_sensitive = false;
         assert!(matches!(
@@ -409,9 +629,119 @@ mod tests {
                 .prepare_outbound(LINK, &state.config.clipboard_sync, true),
             crate::clipboard_sync::OutboundDecision::SkipSensitive { .. }
         ));
-        click(&ctx, &mut state, "Hide pairing QR code");
+        click(&ctx, &mut state, "Hide QR code");
         assert!(matches!(state.pairing.view, View::Hidden));
-        assert!(label(&frame(&ctx, &mut state, vec![]), "Copy pairing link").is_none());
+        assert!(label(&frame(&ctx, &mut state, vec![]), "Hide QR code").is_none());
+        assert!(sent.try_recv().is_err());
+    }
+
+    fn copied(out: &FullOutput, link: &str) -> bool {
+        out.platform_output.commands.iter().any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == link))
+    }
+
+    #[test]
+    fn one_click_requests_and_copies_the_pairing_link() {
+        let (ctx, mut state, mut sent) = connected();
+        click(&ctx, &mut state, "Copy pairing link");
+        let UiCommand::Ask(ask @ Ask::PairingOffer(_)) = sent.try_recv().unwrap() else {
+            panic!("expected an offer request")
+        };
+        state.take_answer(ask, Ok(json!({"relayEnabled":true,"url":LINK})));
+        assert!(copied(&frame(&ctx, &mut state, vec![]), LINK));
+        let after = frame(&ctx, &mut state, vec![]);
+        assert!(!copied(&after, LINK), "copies once");
+        assert!(label(&after, "Hide QR code").is_none());
+    }
+
+    fn with_relay(relay: Value) -> (egui::Context, AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
+        let (ctx, mut state, sent) = connected();
+        let info = json!({"features":{"daemonStatusRpc":true,"relayControls":true}});
+        state.connection = ConnectionState::Connected(serde_json::from_value(info).unwrap());
+        state.daemon_status = Some(serde_json::from_value(json!({"relay": relay})).unwrap());
+        state.pairing.relay.checked_at = Some(Instant::now());
+        (ctx, state, sent)
+    }
+
+    fn flip(ctx: &egui::Context, state: &mut AppState) {
+        ctx.enable_accesskit();
+        let out = frame(ctx, state, vec![]);
+        let nodes = out.platform_output.accesskit_update.expect("accessible names").nodes;
+        let pos = nodes
+            .iter()
+            .find_map(|(_, node)| {
+                let bounds = node.bounds().filter(|_| node.label() == Some(HEADING) && (node.toggled().is_some() || node.is_selected().is_some()))?;
+                Some(Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32))
+            })
+            .expect("relay switch");
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let press = Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            frame(ctx, state, vec![Event::PointerMoved(pos), press]);
+        }
+    }
+
+    #[test]
+    fn the_relay_switch_turns_the_relay_on_and_shows_its_state() {
+        let (ctx, mut state, mut sent) = with_relay(json!({"enabled": false, "state": "off"}));
+        let off = frame(&ctx, &mut state, vec![]);
+        assert!(label(&off, "Relay off").is_some());
+        assert!(exact(&off, "Copy pairing link").is_none());
+        assert!(label(&off, "pair --relay").is_none(), "the switch replaces the command");
+
+        flip(&ctx, &mut state);
+        let UiCommand::Ask(ask @ Ask::SetRelay { enabled: true, .. }) = sent.try_recv().unwrap() else {
+            panic!("expected a relay change")
+        };
+        assert!(label(&frame(&ctx, &mut state, vec![]), "Turning on").is_some());
+        state.take_answer(ask, Ok(json!({"relay": {"enabled": true, "state": "connecting"}})));
+        let on = frame(&ctx, &mut state, vec![]);
+        assert!(label(&on, "Connecting").is_some() && exact(&on, "Copy pairing link").is_some());
+
+        // The state is asked for again until the relay is connected.
+        state.pairing.relay.checked_at = None;
+        frame(&ctx, &mut state, vec![]);
+        let UiCommand::Ask(ask @ Ask::CheckRelay(_)) = sent.try_recv().unwrap() else {
+            panic!("expected a relay check")
+        };
+        let status = json!({"relay": {
+            "enabled": true, "state": "connected", "endpoint": "relay.test:443", "connectedClientCount": 2,
+        }});
+        state.take_answer(ask, Ok(status));
+        let ready = frame(&ctx, &mut state, vec![]);
+        assert!(label(&ready, "Connected to relay.test · 2 devices.").is_some());
+        frame(&ctx, &mut state, vec![]);
+        assert!(sent.try_recv().is_err(), "a connected relay is not asked again at once");
+    }
+
+    #[test]
+    fn turning_off_a_relay_in_use_asks_first_and_failures_show() {
+        let (ctx, mut state, mut sent) = with_relay(json!({"enabled": true, "state": "connected", "connectedClientCount": 1}));
+        flip(&ctx, &mut state);
+        assert!(sent.try_recv().is_err());
+        assert!(label(&frame(&ctx, &mut state, vec![]), "1 device connected through the relay").is_some());
+        state.pairing.relay.is_confirming_off = false;
+        state.apply_pairing_action(&ctx, Action::SetRelay(false));
+        let UiCommand::Ask(ask @ Ask::SetRelay { enabled: false, .. }) = sent.try_recv().unwrap() else {
+            panic!("expected a relay change")
+        };
+        state.take_answer(ask, Err("Not allowed".into()));
+        let out = frame(&ctx, &mut state, vec![]);
+        assert!(label(&out, "Could not turn the relay off. Not allowed").is_some());
+        assert!(label(&out, "Relay on").is_some());
+
+        // A status asked for before a change does not undo it.
+        let old = state.pairing.relay.generation;
+        state.apply_pairing_action(&ctx, Action::SetRelay(false));
+        state.take_answer(Ask::CheckRelay(old), Ok(json!({"relay": {"enabled": true}})));
+        assert!(state.pairing.relay.pending.is_some());
+    }
+
+    #[test]
+    fn a_relay_fixed_at_startup_says_what_set_it() {
+        let relay = json!({"enabled": false, "lockedBy": "launch", "lockedBySource": "--no-relay"});
+        let (ctx, mut state, mut sent) = with_relay(relay);
+        assert!(label(&frame(&ctx, &mut state, vec![]), "--no-relay set this").is_some());
+        flip(&ctx, &mut state);
         assert!(sent.try_recv().is_err());
     }
 
@@ -421,7 +751,7 @@ mod tests {
         state.daemon_status =
             Some(serde_json::from_value(json!({"relay":{"enabled":false}})).unwrap());
         let off = frame(&ctx, &mut state, vec![]);
-        assert!(label(&off, "Relay pairing is off").is_some());
+        assert!(label(&off, "Relay off").is_some());
         assert!(label(&off, "pair --relay").is_some());
         state.connection = ConnectionState::Connected(serde_json::from_value(json!({})).unwrap());
         assert!(
@@ -435,7 +765,7 @@ mod tests {
         assert!(
             label(
                 &frame(&ctx, &mut state, vec![]),
-                "Connect to a daemon to pair"
+                "Connect to a computer to open it"
             )
             .is_some()
         );
@@ -449,27 +779,27 @@ mod tests {
             (Err(LINK.to_owned()), "Could not get a pairing link"),
             (
                 Ok(json!({"relayEnabled":false,"url":""})),
-                "Relay pairing is off",
+                "The relay is off",
             ),
             (
                 Ok(json!({"url":"ws://localhost:9999"})),
                 "valid pairing link",
             ),
         ] {
-            state.apply_pairing_action(&ctx, Action::Request);
+            state.apply_pairing_action(&ctx, Action::ShowQr);
             state.take_answer(Ask::PairingOffer(state.pairing.generation), result);
             let out = frame(&ctx, &mut state, vec![]);
             assert!(label(&out, message).is_some());
             assert!(label(&out, LINK).is_none());
-            assert!(label(&out, "Show pairing QR code").is_some());
+            assert!(label(&out, "Show QR code").is_some());
         }
-        state.apply_pairing_action(&ctx, Action::Request);
+        state.apply_pairing_action(&ctx, Action::ShowQr);
         let old = state.pairing.generation;
         click(&ctx, &mut state, "Cancel");
-        state.apply_pairing_action(&ctx, Action::Request);
+        state.apply_pairing_action(&ctx, Action::ShowQr);
         assert!(!state.pairing.receive(old, Ok(json!({"url":LINK}))));
-        assert!(matches!(state.pairing.view, View::Waiting(_)));
-        state.pairing.view = View::Waiting(Instant::now());
+        assert!(matches!(state.pairing.view, View::Waiting(..)));
+        state.pairing.view = View::Waiting(Instant::now(), Purpose::ShowQr);
         assert!(label(&frame(&ctx, &mut state, vec![]), "timed out").is_some());
         assert!(
             !state
@@ -482,7 +812,7 @@ mod tests {
     fn connection_qr_oversized_link_remains_copyable_until_navigation() {
         let (ctx, mut state, _) = connected();
         let link = LINK.replace("/#", &format!("/{}#", "a".repeat(900)));
-        state.apply_pairing_action(&ctx, Action::Request);
+        state.apply_pairing_action(&ctx, Action::ShowQr);
         state.take_answer(
             Ask::PairingOffer(state.pairing.generation),
             Ok(json!({"url":link})),

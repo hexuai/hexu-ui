@@ -639,7 +639,12 @@ impl Session {
             find_open: state.find.open,
             find_query: state.find.query.clone(),
             processes: state.process_page.clone(),
-            settings_url: state.settings_url_draft.clone(),
+            // A pairing link holds a key, which stays out of the session file.
+            settings_url: if crate::client::check_address(&state.settings_url_draft) == Ok(crate::client::Address::Secret) {
+                String::new()
+            } else {
+                state.settings_url_draft.clone()
+            },
             kept: with_memory(|m| m.values.clone()),
         }
     }
@@ -754,7 +759,8 @@ impl Session {
         state.aliases.new_name = self.alias.name;
         state.aliases.new_expansion = self.alias.expansion;
         state.aliases.filter = self.alias.filter;
-        if !self.settings_url.is_empty() {
+        // Earlier versions kept the address in use here.
+        if !self.settings_url.is_empty() && self.settings_url != state.daemon_url {
             state.settings_url_draft = self.settings_url;
         }
         for (id, draft) in self.drafts {
