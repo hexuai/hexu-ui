@@ -1,14 +1,19 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use snow::{Builder, TransportState};
+use snow::{Builder, HandshakeState, TransportState};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::{net::TcpStream, time};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, protocol::CloseFrame},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const PROLOGUE: &[u8] = b"paseo-relay-e2ee/1";
 const TAG_LEN: usize = 16;
@@ -18,9 +23,12 @@ const MAX_CHUNK: usize = u16::MAX as usize - TAG_LEN - CHUNK_HEADER_LEN;
 pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const INVALID_RECORD: &str = "Invalid protected relay record";
 const HANDSHAKE_FAILED: &str = "Could not verify the daemon through the relay. Check the host and try a fresh pairing link.";
+#[cfg(not(target_arch = "wasm32"))]
 const DAEMON_UNREACHABLE: &str = "The daemon did not answer through the relay. Check that the host is online and relay access is enabled.";
+#[cfg(not(target_arch = "wasm32"))]
 const RELAY_INTERRUPTED: &str = "The relay connection closed during pairing. Check that the host is online and retry.";
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn close_reason(frame: Option<&CloseFrame>) -> Option<&str> {
     let frame = frame?;
     handshake_close_reason(frame).or_else(|| {
@@ -29,6 +37,7 @@ pub fn close_reason(frame: Option<&CloseFrame>) -> Option<&str> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn handshake_close_reason(frame: &CloseFrame) -> Option<&'static str> {
     match (u16::from(frame.code), frame.reason.trim()) {
         (1012, "Server disconnected") => Some(DAEMON_UNREACHABLE),
@@ -44,14 +53,18 @@ pub struct Channel {
     rx_plain: Vec<u8>,
 }
 
-impl Channel {
-    pub async fn open(socket: &mut Socket, daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
-        time::timeout(Duration::from_secs(12), Self::handshake(socket, daemon_key))
-            .await
-            .map_err(|_| DAEMON_UNREACHABLE)?
-    }
+pub enum WireFrame {
+    Text(String),
+    Binary(Vec<u8>),
+}
 
-    async fn handshake(socket: &mut Socket, daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
+pub struct Initiator {
+    noise: HandshakeState,
+    pub hello: String,
+}
+
+impl Initiator {
+    pub fn new(daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
         let builder = Builder::new("Noise_NK_25519_ChaChaPoly_SHA256".parse().unwrap())
             .prologue(PROLOGUE)
             .and_then(|builder| builder.remote_public_key(daemon_key))
@@ -70,38 +83,58 @@ impl Channel {
             "protected": { "v": 1, "message": STANDARD.encode(&buffer[..written]) }
         })
         .to_string();
+        Ok(Self { noise, hello })
+    }
+
+    pub fn finish(mut self, ready: &str) -> Result<Channel, &'static str> {
+        let mut buffer = [0; 50];
+        let ready: Value = serde_json::from_str(&ready).map_err(|_| HANDSHAKE_FAILED)?;
+        if ready["type"] != "e2ee_ready" {
+            return Err(HANDSHAKE_FAILED);
+        }
+        let protected = &ready["protected"];
+        if protected.is_null() {
+            return Err("This daemon does not support protected relay pairing. Update the daemon on the host and get a fresh pairing link.");
+        }
+        if protected["v"] != 1 {
+            return Err(HANDSHAKE_FAILED);
+        }
+        let message = protected["message"].as_str().ok_or(HANDSHAKE_FAILED)?;
+        let size = STANDARD.decode_slice(message, &mut buffer).map_err(|_| HANDSHAKE_FAILED)?;
+        let mut params = [0; 2];
+        let length = self.noise.read_message(&buffer[..size], &mut params).map_err(|_| HANDSHAKE_FAILED)?;
+        if length != 2 || params[0] != 1 || params[1] > 1 {
+            return Err(HANDSHAKE_FAILED);
+        }
+        Ok(Channel {
+            noise: self.noise.into_transport_mode().map_err(|_| HANDSHAKE_FAILED)?,
+            binary_wire: params[1] == 1,
+            tx_chunk: Vec::with_capacity(1024),
+            rx_plain: Vec::with_capacity(4096),
+        })
+    }
+}
+
+impl Channel {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open(socket: &mut Socket, daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
+        time::timeout(Duration::from_secs(12), Self::handshake(socket, daemon_key))
+            .await
+            .map_err(|_| DAEMON_UNREACHABLE)?
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn handshake(socket: &mut Socket, daemon_key: &[u8; 32]) -> Result<Self, &'static str> {
+        let initiator = Initiator::new(daemon_key)?;
         let mut retry = time::interval(Duration::from_secs(1));
         retry.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = retry.tick() => socket.send(Message::Text(hello.clone().into())).await
+                _ = retry.tick() => socket.send(Message::Text(initiator.hello.clone().into())).await
                     .map_err(|_| RELAY_INTERRUPTED)?,
                 message = socket.next() => match message {
                     Some(Ok(Message::Text(ready))) => {
-                        let ready: Value = serde_json::from_str(&ready).map_err(|_| HANDSHAKE_FAILED)?;
-                        if ready["type"] != "e2ee_ready" {
-                            return Err(HANDSHAKE_FAILED);
-                        }
-                        let protected = &ready["protected"];
-                        if protected.is_null() {
-                            return Err("This daemon does not support protected relay pairing. Update the daemon on the host and get a fresh pairing link.");
-                        }
-                        if protected["v"] != 1 {
-                            return Err(HANDSHAKE_FAILED);
-                        }
-                        let message = protected["message"].as_str().ok_or(HANDSHAKE_FAILED)?;
-                        let size = STANDARD.decode_slice(message, &mut buffer).map_err(|_| HANDSHAKE_FAILED)?;
-                        let mut params = [0; 2];
-                        let length = noise.read_message(&buffer[..size], &mut params).map_err(|_| HANDSHAKE_FAILED)?;
-                        if length != 2 || params[0] != 1 || params[1] > 1 {
-                            return Err(HANDSHAKE_FAILED);
-                        }
-                        return Ok(Self {
-                            noise: noise.into_transport_mode().map_err(|_| HANDSHAKE_FAILED)?,
-                            binary_wire: params[1] == 1,
-                            tx_chunk: Vec::with_capacity(1024),
-                            rx_plain: Vec::with_capacity(4096),
-                        });
+                        return initiator.finish(&ready);
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     Some(Ok(Message::Close(frame))) => {
@@ -114,15 +147,21 @@ impl Channel {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn send(&mut self, text: String) -> Result<Message, &'static str> {
+        self.encode_text(&text).map(to_message)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn send_binary(&mut self, bytes: &[u8]) -> Result<Message, &'static str> {
+        self.send_kind(1, bytes).map(to_message)
+    }
+
+    pub fn encode_text(&mut self, text: &str) -> Result<WireFrame, &'static str> {
         self.send_kind(0, text.as_bytes())
     }
 
-    pub fn send_binary(&mut self, bytes: &[u8]) -> Result<Message, &'static str> {
-        self.send_kind(1, bytes)
-    }
-
-    fn send_kind(&mut self, kind: u8, bytes: &[u8]) -> Result<Message, &'static str> {
+    fn send_kind(&mut self, kind: u8, bytes: &[u8]) -> Result<WireFrame, &'static str> {
         let count = bytes.len().div_ceil(MAX_CHUNK).max(1);
         let wire_len = bytes.len() + count * CHUNK_OVERHEAD;
         let message_len = if self.binary_wire {
@@ -151,15 +190,25 @@ impl Channel {
                 .map_err(|_| INVALID_RECORD)?;
         }
         Ok(if self.binary_wire {
-            Message::Binary(wire.into())
+            WireFrame::Binary(wire)
         } else {
-            Message::Text(STANDARD.encode(wire).into())
+            WireFrame::Text(STANDARD.encode(wire))
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn receive(&mut self, frame: Message) -> Result<Option<Message>, &'static str> {
+        let frame = match frame {
+            Message::Text(text) => WireFrame::Text(text.to_string()),
+            Message::Binary(wire) => WireFrame::Binary(wire.to_vec()),
+            other => return Ok(Some(other)),
+        };
+        self.decode(frame).map(|frame| frame.map(to_message))
+    }
+
+    pub fn decode(&mut self, frame: WireFrame) -> Result<Option<WireFrame>, &'static str> {
         let wire = match frame {
-            Message::Text(text) => {
+            WireFrame::Text(text) => {
                 if text.trim_start().starts_with('{') {
                     let envelope: Value =
                         serde_json::from_str(&text).map_err(|_| INVALID_RECORD)?;
@@ -171,12 +220,10 @@ impl Channel {
                 STANDARD
                     .decode(text.as_bytes())
                     .map_err(|_| INVALID_RECORD)?
-                    .into()
             }
-            Message::Binary(wire) => wire,
-            other => return Ok(Some(other)),
+            WireFrame::Binary(wire) => wire,
         };
-        let mut remaining = wire.as_ref();
+        let mut remaining = wire.as_slice();
         let need_plain = wire.len().min(MAX_CHUNK + CHUNK_HEADER_LEN);
         if self.rx_plain.len() < need_plain {
             self.rx_plain.resize(need_plain, 0);
@@ -221,12 +268,20 @@ impl Channel {
             return Err(INVALID_RECORD);
         }
         if kind == 1 {
-            Ok(Some(Message::Binary(text.into())))
+            Ok(Some(WireFrame::Binary(text)))
         } else {
             String::from_utf8(text)
-                .map(|text| Some(Message::Text(text.into())))
+                .map(|text| Some(WireFrame::Text(text)))
                 .map_err(|_| INVALID_RECORD)
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn to_message(frame: WireFrame) -> Message {
+    match frame {
+        WireFrame::Text(text) => Message::Text(text.into()),
+        WireFrame::Binary(bytes) => Message::Binary(bytes.into()),
     }
 }
 
@@ -238,8 +293,43 @@ fn flags(index: usize, count: usize) -> u8 {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
-    use tokio_tungstenite::{accept_async, connect_async};
+    #[cfg(not(target_arch = "wasm32"))]
+use tokio_tungstenite::{accept_async, connect_async};
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    #[test]
+    fn protected_records_round_trip_in_both_wire_modes() {
+        for binary_wire in [false, true] {
+            let builder = || Builder::new("Noise_NK_25519_ChaChaPoly_SHA256".parse().unwrap());
+            let key = builder().generate_keypair().unwrap();
+            let initiator = Initiator::new(&key.public.try_into().unwrap()).unwrap();
+            let hello: Value = serde_json::from_str(&initiator.hello).unwrap();
+            let message = STANDARD.decode(hello["protected"]["message"].as_str().unwrap()).unwrap();
+            let mut responder = builder().prologue(PROLOGUE).unwrap()
+                .local_private_key(&key.private).unwrap().build_responder().unwrap();
+            let mut buffer = [0; 50];
+            assert_eq!(responder.read_message(&message, &mut buffer).unwrap(), 2);
+            let written = responder.write_message(&[1, u8::from(binary_wire)], &mut buffer).unwrap();
+            let ready = json!({
+                "type": "e2ee_ready",
+                "protected": { "v": 1, "message": STANDARD.encode(&buffer[..written]) }
+            });
+            let mut client = initiator.finish(&ready.to_string()).unwrap();
+            let mut server = Channel {
+                noise: responder.into_transport_mode().unwrap(),
+                binary_wire,
+                tx_chunk: Vec::new(),
+                rx_plain: Vec::new(),
+            };
+
+            let text = "protected browser message".repeat(4096);
+            let encoded = client.encode_text(&text).unwrap();
+            assert!(matches!(encoded, WireFrame::Binary(_)) == binary_wire);
+            assert!(matches!(server.decode(encoded).unwrap(), Some(WireFrame::Text(actual)) if actual == text));
+            let encoded = server.send_kind(1, &[1, 2, 3]).unwrap();
+            assert!(matches!(client.decode(encoded).unwrap(), Some(WireFrame::Binary(bytes)) if bytes == [1, 2, 3]));
+        }
+    }
 
     #[tokio::test]
     async fn relay_closes_with_distinct_offline_and_key_mismatch_errors() {

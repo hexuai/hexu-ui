@@ -33,6 +33,7 @@ crate-type = ["cdylib"]
 libc = "0.2.192"
 
 [dependencies]
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
 wasmi = { version = "2.0.6", optional = true, default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
 bytemuck = "1"
 egui = "0.38.1"
@@ -73,7 +74,6 @@ rusqlite = { version = "0.44", features = ["bundled", "trace"] }
 memmap2 = "0.9.12"
 env_logger = "0.11.13"
 ring = "0.17"
-snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
 ureq = "3.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -95,6 +95,7 @@ web-sys = { version = "0.3", features = [
     "Element",
     "ErrorEvent",
     "HtmlCanvasElement",
+    "History",
     "HtmlElement",
     "Location",
     "MessageEvent",

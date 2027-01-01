@@ -11,8 +11,13 @@ import { existsSync, mkdirSync, readFileSync, statSync, copyFileSync } from "nod
 import path from "node:path";
 
 const WEB_DIR = path.resolve(import.meta.dir);
-const HEXU_UI_DIR = path.resolve(WEB_DIR, "..");
-const REPO_ROOT = HEXU_UI_DIR;
+interface WebProject {
+  root: string;
+  html: string;
+  standalone?: boolean;
+}
+
+const UI_PROJECT = { root: path.dirname(WEB_DIR), html: path.join(WEB_DIR, "index.html") };
 
 interface CliOptions {
   release: boolean;
@@ -25,10 +30,10 @@ interface CliOptions {
   daemonUrl: string;
 }
 
-function parseArgs(argv: string[]): CliOptions {
+function parseArgs(argv: string[], root: string): CliOptions {
   const opts: CliOptions = {
     release: true,
-    outDir: path.join(REPO_ROOT, "builds/hexu-ui-web"),
+    outDir: path.join(root, "builds/hexu-ui-web"),
     optimize: true,
     serve: false,
     skipBuild: false,
@@ -62,8 +67,8 @@ function parseArgs(argv: string[]): CliOptions {
         opts.host = argv[++i] ?? opts.host;
         break;
       case "--port": {
-        const parsed = Number.parseInt(argv[++i] ?? "", 10);
-        if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 65535) {
+        const parsed = Number(argv[++i] ?? NaN);
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
           throw new Error("Invalid --port value");
         }
         opts.port = parsed;
@@ -110,8 +115,8 @@ function runOrThrow(cmd: string[], cwd: string): void {
   }
 }
 
-function readLockedWasmBindgenVersion(): string | null {
-  const lockPath = path.join(HEXU_UI_DIR, "Cargo.lock");
+function readLockedWasmBindgenVersion(root: string): string | null {
+  const lockPath = path.join(root, "Cargo.lock");
   if (!existsSync(lockPath)) {
     return null;
   }
@@ -120,7 +125,7 @@ function readLockedWasmBindgenVersion(): string | null {
   return match?.[1] ?? null;
 }
 
-function checkTools(): void {
+function checkTools(root: string): void {
   const bindgen = Bun.spawnSync(["wasm-bindgen", "--version"], {
     stdout: "pipe",
     stderr: "pipe",
@@ -131,7 +136,7 @@ function checkTools(): void {
     );
   }
   const cliVersion = bindgen.stdout.toString().trim().replace(/^wasm-bindgen\s+/, "");
-  const lockedVersion = readLockedWasmBindgenVersion();
+  const lockedVersion = readLockedWasmBindgenVersion(root);
   if (lockedVersion && cliVersion !== lockedVersion) {
     throw new Error(
       `wasm-bindgen CLI version (${cliVersion}) does not match Cargo.lock (${lockedVersion}). Install the matching CLI: cargo install wasm-bindgen-cli --version ${lockedVersion} --locked`,
@@ -146,16 +151,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KiB (${bytes.toLocaleString()} bytes)`;
 }
 
-function buildBundle(opts: CliOptions): void {
-  checkTools();
+function buildBundle(opts: CliOptions, project: WebProject): void {
+  checkTools(project.root);
 
   const cargoArgs = [
     "cargo",
     "build",
     "--manifest-path",
-    path.join(HEXU_UI_DIR, "Cargo.toml"),
-    "--example",
-    "hexu_ui_web",
+    path.join(project.root, "Cargo.toml"),
+    ...(project.standalone ? ["--lib"] : ["--example", "hexu_ui_web"]),
     "--target",
     "wasm32-unknown-unknown",
     "--locked",
@@ -164,13 +168,13 @@ function buildBundle(opts: CliOptions): void {
     cargoArgs.push("--profile", "wasm-release");
   }
   console.log("[hexu-ui-web] Compiling full desktop hexu-ui for wasm32-unknown-unknown...");
-  runOrThrow(cargoArgs, REPO_ROOT);
+  runOrThrow(cargoArgs, project.root);
 
   const profileDir = opts.release ? "wasm-release" : "debug";
   const targetDir = process.env.CARGO_TARGET_DIR
     ? path.resolve(process.env.CARGO_TARGET_DIR)
-    : path.join(HEXU_UI_DIR, "target");
-  const wasmInput = path.join(targetDir, "wasm32-unknown-unknown", profileDir, "examples", "hexu_ui_web.wasm");
+    : path.join(project.root, "target");
+  const wasmInput = path.join(targetDir, "wasm32-unknown-unknown", profileDir, ...(project.standalone ? [] : ["examples"]), "hexu_ui_web.wasm");
   if (!existsSync(wasmInput)) {
     throw new Error(`Expected compiled WASM file not found: ${wasmInput}`);
   }
@@ -189,7 +193,7 @@ function buildBundle(opts: CliOptions): void {
       "--no-typescript",
       wasmInput,
     ],
-    REPO_ROOT,
+    project.root,
   );
 
   const wasmOut = path.join(opts.outDir, "hexu_ui_web_bg.wasm");
@@ -208,11 +212,11 @@ function buildBundle(opts: CliOptions): void {
         "-o",
         wasmOut,
       ],
-      REPO_ROOT,
+      project.root,
     );
   }
 
-  copyFileSync(path.join(WEB_DIR, "index.html"), path.join(opts.outDir, "index.html"));
+  copyFileSync(project.html, path.join(opts.outDir, "index.html"));
 
   const rawBytes = readFileSync(wasmOut);
   const gzippedBytes = Bun.gzipSync(rawBytes, { level: 9 });
@@ -259,6 +263,12 @@ function serveBundle(opts: CliOptions): void {
     fetch(req, srv) {
       const reqUrl = new URL(req.url);
       if (reqUrl.pathname === "/ws" && req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        const origin = req.headers.get("origin");
+        const bindHost = opts.host.includes(":") ? `[${opts.host}]` : opts.host;
+        const allowedHosts = opts.host === "127.0.0.1" ? [bindHost, "localhost"] : [bindHost];
+        if (origin !== reqUrl.origin || !allowedHosts.includes(reqUrl.hostname)) {
+          return new Response("Origin not allowed", { status: 403 });
+        }
         const upstreamUrl = toDaemonWsUrl(opts.daemonUrl, reqUrl);
         const upgraded = srv.upgrade(req, {
           data: { upstreamUrl, pending: [] },
@@ -288,7 +298,13 @@ function serveBundle(opts: CliOptions): void {
     },
     websocket: {
       open(ws) {
-        const upstream = new WebSocket(ws.data.upstreamUrl);
+        let upstream: WebSocket;
+        try {
+          upstream = new WebSocket(ws.data.upstreamUrl);
+        } catch {
+          ws.close(1011, "Daemon connection failed");
+          return;
+        }
         upstream.binaryType = "arraybuffer";
         ws.data.upstream = upstream;
 
@@ -306,7 +322,7 @@ function serveBundle(opts: CliOptions): void {
           }
         });
         upstream.addEventListener("close", (event) => {
-          ws.close(event.code || 1000, event.reason || "");
+          ws.close(event.code === 1006 ? 1011 : event.code || 1000, event.reason || "");
         });
         upstream.addEventListener("error", () => {
           ws.close(1011, "Daemon connection failed");
@@ -325,20 +341,24 @@ function serveBundle(opts: CliOptions): void {
       close(ws, code, reason) {
         const upstream = ws.data.upstream;
         if (upstream && upstream.readyState <= WebSocket.OPEN) {
-          upstream.close(code || 1000, reason || "");
+          upstream.close(code === 1000 || code >= 3000 ? code : 1000, reason || "");
         }
       },
     },
   });
 
   console.log(`[hexu-ui-web] Serving http://${opts.host}:${server.port}/`);
-  console.log(`[hexu-ui-web] Proxying /ws -> ${opts.daemonUrl.replace(/\/$/, "")}/ws`);
+
 }
 
-const options = parseArgs(process.argv.slice(2));
-if (!options.skipBuild) {
-  buildBundle(options);
+export function runWeb(project: WebProject = UI_PROJECT): void {
+  const options = parseArgs(process.argv.slice(2), project.root);
+  if (!options.skipBuild) {
+    buildBundle(options, project);
+  }
+  if (options.serve) {
+    serveBundle(options);
+  }
 }
-if (options.serve) {
-  serveBundle(options);
-}
+
+if (import.meta.main) runWeb();

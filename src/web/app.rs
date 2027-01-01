@@ -59,7 +59,10 @@ impl HexuUiWebApp {
         let client = DaemonClientHandle { cmd_tx, event_rx };
 
         let mut config = AppConfig::default();
-        config.daemon_url = initial_url.clone();
+        let display_url = crate::connection::Connection::parse(&initial_url)
+            .map(|target| super::url_util::connection_label(&target))
+            .unwrap_or_else(|_| "Invalid daemon address".into());
+        config.daemon_url = display_url.clone();
         config.theme = theme_kind;
         config.titlebar_style = TitlebarStyle::System;
         config.show_cpu_use = false;
@@ -67,7 +70,7 @@ impl HexuUiWebApp {
         config.experimental_aot_plugins = false;
 
         let mut state = AppState::new(
-            initial_url.clone(),
+            display_url,
             None,
             theme_kind,
             text_rendering,

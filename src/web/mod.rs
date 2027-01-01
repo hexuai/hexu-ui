@@ -60,7 +60,7 @@ mod boot {
     use super::GraphicsBackend;
     use super::app::HexuUiWebApp;
     use super::url_util::{
-        RendererPreference, resolve_initial_theme, resolve_initial_ws_url,
+        RendererPreference, is_pairing_input, resolve_initial_theme, resolve_initial_ws_url,
         resolve_renderer_preference, wants_demo,
     };
     use crate::theme::ThemeKind;
@@ -96,7 +96,7 @@ mod boot {
         Ok(fresh)
     }
 
-    fn configure_fast_webgl2(canvas: &HtmlCanvasElement) -> Option<String> {
+    fn configure_fast_webgl2(canvas: &HtmlCanvasElement) -> Result<Option<String>, JsValue> {
         let attrs = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&attrs, &JsValue::from_str("alpha"), &JsValue::FALSE);
         let _ = js_sys::Reflect::set(&attrs, &JsValue::from_str("antialias"), &JsValue::FALSE);
@@ -114,11 +114,9 @@ mod boot {
         );
 
         let gl: WebGl2RenderingContext = canvas
-            .get_context_with_context_options("webgl2", &attrs)
-            .ok()
-            .flatten()?
-            .dyn_into()
-            .ok()?;
+            .get_context_with_context_options("webgl2", &attrs)?
+            .ok_or_else(|| JsValue::from_str("WebGL2 context unavailable"))?
+            .dyn_into()?;
 
         if let Ok(Some(ext)) = gl.get_extension("WEBGL_debug_renderer_info")
             && let Ok(val) = gl.get_parameter(WebglDebugRendererInfo::UNMASKED_RENDERER_WEBGL)
@@ -126,13 +124,13 @@ mod boot {
         {
             let _ = ext;
             if !name.trim().is_empty() {
-                return Some(name);
+                return Ok(Some(name));
             }
         }
-        gl.get_parameter(WebGl2RenderingContext::RENDERER)
+        Ok(gl.get_parameter(WebGl2RenderingContext::RENDERER)
             .ok()
             .and_then(|v| v.as_string())
-            .filter(|s| !s.trim().is_empty())
+            .filter(|s| !s.trim().is_empty()))
     }
 
     fn make_webgpu_options() -> eframe::WebOptions {
@@ -198,7 +196,7 @@ mod boot {
         theme: ThemeKind,
         fallback_reason: Option<String>,
     ) -> Result<String, JsValue> {
-        let gl_renderer = configure_fast_webgl2(&canvas);
+        let gl_renderer = configure_fast_webgl2(&canvas)?;
         let runner = eframe::WebRunner::new();
         let backend = GraphicsBackend::WebGl2 {
             renderer: gl_renderer,
@@ -243,36 +241,54 @@ mod boot {
         let host = location.host().unwrap_or_default();
         let search = location.search().unwrap_or_default();
 
-        let initial_url = resolve_initial_ws_url(&protocol, &host, &search);
+        let fragment = location.hash().unwrap_or_default();
+        let initial_url = if is_pairing_input(&fragment) {
+            fragment
+        } else {
+            resolve_initial_ws_url(&protocol, &host, &search)
+        };
+        if is_pairing_input(&initial_url) {
+            // Keep pairing material only in this tab's connection state.
+            let clean_query: String = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(url::form_urlencoded::parse(search.trim_start_matches('?').as_bytes())
+                    .filter(|(key, _)| key != "url"))
+                .finish();
+            let mut clean = location.pathname()?;
+            if !clean_query.is_empty() {
+                clean.push('?');
+                clean.push_str(&clean_query);
+            }
+            window.history()?.replace_state_with_url(&JsValue::NULL, "", Some(&clean))?;
+        }
         let preference = resolve_renderer_preference(&search);
         let demo = wants_demo(&search);
         let initial_theme = resolve_initial_theme(&search);
         let has_webgpu = browser_has_webgpu(&window);
 
-        if preference == RendererPreference::WebGpuOnly {
-            if !has_webgpu {
-                return Err(JsValue::from_str(
-                    "WebGPU was requested via ?renderer=webgpu, but navigator.gpu is unavailable in this browser.",
-                ));
-            }
-            let canvas = get_canvas(&document, canvas_id)?;
-            return start_webgpu(canvas, initial_url, demo, initial_theme)
-                .await
-                .map_err(|err| {
-                    JsValue::from_str(&format!(
-                        "WebGPU initialization failed (fallback disabled by ?renderer=webgpu): {}",
-                        js_value_to_string(&err)
-                    ))
-                });
+        let canvas = get_canvas(&document, canvas_id)?;
+        if preference == RendererPreference::WebGpu {
+            let reason = if has_webgpu {
+                match start_webgpu(canvas, initial_url.clone(), demo, initial_theme).await {
+                    Ok(label) => return Ok(label),
+                    Err(err) => js_value_to_string(&err),
+                }
+            } else {
+                "navigator.gpu is unavailable".to_owned()
+            };
+            log::warn!("WebGPU unavailable, falling back to WebGL2: {reason}");
+            return start_webgl2(
+                recreate_canvas(&document, canvas_id)?,
+                initial_url,
+                demo,
+                initial_theme,
+                Some(reason),
+            )
+            .await;
         }
 
-        let canvas = get_canvas(&document, canvas_id)?;
         match start_webgl2(canvas, initial_url.clone(), demo, initial_theme, None).await {
             Ok(label) => Ok(label),
-            Err(gl_err) => {
-                if preference == RendererPreference::WebGl2Only || !has_webgpu {
-                    return Err(gl_err);
-                }
+            Err(gl_err) if has_webgpu => {
                 log::warn!(
                     "WebGL2 unavailable, falling back to WebGPU: {}",
                     js_value_to_string(&gl_err)
@@ -280,6 +296,7 @@ mod boot {
                 let fresh = recreate_canvas(&document, canvas_id)?;
                 start_webgpu(fresh, initial_url, demo, initial_theme).await
             }
+            Err(gl_err) => Err(gl_err),
         }
     }
 }

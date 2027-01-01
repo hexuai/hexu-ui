@@ -1,5 +1,7 @@
 //! Browser URL, query parameter, renderer preference, and initial theme helpers.
 
+#[cfg(target_arch = "wasm32")]
+use crate::connection::Connection;
 use crate::theme::ThemeKind;
 use url::Url;
 
@@ -9,10 +11,10 @@ pub enum RendererPreference {
     /// Start directly on fast opaque WebGL2, falling back to WebGPU if WebGL2 is unavailable.
     #[default]
     Auto,
-    /// Require WebGPU without falling back to WebGL2.
-    WebGpuOnly,
-    /// Skip WebGPU and start directly on WebGL2.
-    WebGl2Only,
+    /// Try WebGPU first, falling back to WebGL2.
+    WebGpu,
+    /// Try WebGL2 first, falling back to WebGPU.
+    WebGl2,
 }
 
 /// Derives the default same-origin Paseo WebSocket URL from a page location.
@@ -54,12 +56,26 @@ pub fn query_param(search: &str, key: &str) -> Option<String> {
 /// 2. Same-origin derived URL (`ws://<host>/ws` or `wss://<host>/ws`).
 /// 3. Fallback `ws://127.0.0.1:6767/ws` when opened from a non-HTTP origin such as `file:`.
 pub fn resolve_initial_ws_url(protocol: &str, host: &str, search: &str) -> String {
-    if let Some(override_url) = query_param(search, "url")
-        && let Ok(normalized) = normalize_ws_url(&override_url)
-    {
-        return normalized;
+    if let Some(override_url) = query_param(search, "url") {
+        if is_pairing_input(&override_url) {
+            return override_url;
+        }
+        if let Ok(normalized) = normalize_ws_url(&override_url) {
+            return normalized;
+        }
     }
     derive_same_origin_ws_url(protocol, host).unwrap_or_else(|| "ws://127.0.0.1:6767/ws".to_owned())
+}
+
+pub(crate) fn is_pairing_input(input: &str) -> bool {
+    input.starts_with("relay://") || input.contains("#offer=") || input.contains("#connect=")
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn connection_label(target: &Connection) -> String {
+    let mut url = target.url.clone();
+    url.set_query(None);
+    url.to_string()
 }
 
 /// Tells whether `?demo` or `?demo=1` asks for the simulated server. `?demo=0` does not.
@@ -77,8 +93,8 @@ pub fn resolve_renderer_preference(search: &str) -> RendererPreference {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        Some("webgpu" | "wgpu") => RendererPreference::WebGpuOnly,
-        Some("webgl" | "webgl2" | "glow") => RendererPreference::WebGl2Only,
+        Some("webgpu" | "wgpu") => RendererPreference::WebGpu,
+        Some("webgl" | "webgl2" | "glow") => RendererPreference::WebGl2,
         _ => RendererPreference::Auto,
     }
 }
@@ -204,11 +220,11 @@ mod tests {
         assert_eq!(resolve_renderer_preference(""), RendererPreference::Auto);
         assert_eq!(
             resolve_renderer_preference("?renderer=webgpu"),
-            RendererPreference::WebGpuOnly
+            RendererPreference::WebGpu
         );
         assert_eq!(
             resolve_renderer_preference("?renderer=webgl2"),
-            RendererPreference::WebGl2Only
+            RendererPreference::WebGl2
         );
     }
 

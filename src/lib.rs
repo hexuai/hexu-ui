@@ -98,7 +98,6 @@ mod prompt_recall;
 mod qr;
 mod queue;
 mod redact;
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "../mobile/src/relay.rs"]
 mod relay;
 mod releases;

@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>hexu</title>
+  <link rel="icon" href="data:,">
   <style>
     html, body {
       margin: 0;
@@ -92,8 +94,6 @@
     <pre id="hexu-ui-boot-error" class="error" hidden></pre>
   </div>
   <script type="module">
-    import init, { start_hexu_ui_web } from "./hexu_ui_web.js";
-
     const boot = document.getElementById("hexu-ui-boot");
     const statusEl = document.getElementById("hexu-ui-boot-status");
     const errorEl = document.getElementById("hexu-ui-boot-error");
@@ -106,8 +106,10 @@
 
     async function bootApp() {
       try {
+        const { default: init, start_hexu_ui_web } = await import("./hexu_ui_web.js");
         await init();
         const backend = await start_hexu_ui_web("hexu_ui_canvas");
+        document.getElementById("hexu_ui_canvas").dataset.renderer = backend;
         boot.hidden = true;
         console.info("[hexu-ui-web] started with graphics backend:", backend);
       } catch (err) {

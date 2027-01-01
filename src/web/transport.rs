@@ -4,10 +4,12 @@
 use crate::client::steer_queue::QueueReply;
 use crate::client::{DaemonEvent, LiveItem, TimelinePage, TurnOutcome, UiCommand};
 use crate::protocol::{
-    AgentPermissionRequest, AgentSnapshot, CheckoutStatus, DiffCompare, FileEntry, ParsedDiffFile,
-    ProjectPlacement, ProviderSnapshotEntry, ServerInfo, TimelineCursor, TimelineEntryPayload,
+    AgentPermissionRequest, AgentSnapshot, CheckoutStatus, DaemonConfig, DiffCompare, FileEntry, ParsedDiffFile,
+    ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, ServerInfo, TimelineCursor, TimelineEntryPayload,
     WorkspaceDescriptor, build_apply_agent_options_for_provider, build_cancel_agent,
-    build_clear_attention, build_create_agent, build_delete_agent, build_file_explorer_list,
+    build_clear_attention, build_create_agent, build_delete_agent, build_fetch_agents, build_fetch_timeline, build_fetch_workspaces,
+    build_file_explorer_list, build_get_daemon_config, build_get_providers_snapshot,
+    build_set_daemon_config,
     build_file_explorer_read, build_permission_response, build_send_message,
     build_set_mode_for_provider, build_set_model_for_provider, build_set_thinking_for_provider,
     build_set_workspace_pin, build_subscribe_timeline, build_workspace_create,
@@ -18,6 +20,8 @@ use std::collections::HashMap;
 
 #[cfg(target_arch = "wasm32")]
 mod ws_impl {
+    use crate::connection::{Connection, MISSING_RELAY_KEY};
+    use crate::relay::{Channel, Initiator, WireFrame};
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -25,15 +29,21 @@ mod ws_impl {
     use wasm_bindgen::closure::Closure;
     use web_sys::{CloseEvent, ErrorEvent, MessageEvent, WebSocket};
 
-    #[derive(Clone, Debug)]
     pub enum SocketEvent {
         Open,
-        Text(String),
+        Frame(WireFrame),
         Closed { code: u16, reason: String },
         Error(String),
     }
 
+    enum RelayState {
+        Direct,
+        Negotiating { initiator: Box<Initiator>, next_retry: f64, deadline: f64 },
+        Protected(Box<Channel>),
+    }
+
     struct ActiveSocket {
+        relay: RelayState,
         socket: WebSocket,
         _onopen: Closure<dyn FnMut()>,
         _onmessage: Closure<dyn FnMut(MessageEvent)>,
@@ -59,12 +69,24 @@ mod ws_impl {
     }
 
     impl BrowserSocket {
-        pub fn connect(&mut self, url: &str, ctx: &egui::Context) -> Result<(), String> {
+        pub fn connect(&mut self, target: &Connection, ctx: &egui::Context) -> Result<(), String> {
             self.disconnect();
             self.generation = self.generation.wrapping_add(1);
             let generation = self.generation;
-            let socket = WebSocket::new(url)
-                .map_err(|err| format!("WebSocket open failed: {}", err.as_string().unwrap_or_else(|| format!("{err:?}"))))?;
+            if target.keyless_relay_server().is_some() {
+                return Err(MISSING_RELAY_KEY.into());
+            }
+            let relay = if let Some(relay) = &target.relay {
+                RelayState::Negotiating {
+                    initiator: Box::new(Initiator::new(&relay.key)?),
+                    next_retry: 0.0,
+                    deadline: js_sys::Date::now() + 12_000.0,
+                }
+            } else {
+                RelayState::Direct
+            };
+            let socket = WebSocket::new(target.url.as_str())
+                .map_err(|_| "Could not open the daemon WebSocket".to_owned())?;
             socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
 
             let inbox_open = Rc::clone(&self.inbox);
@@ -77,12 +99,16 @@ mod ws_impl {
             let inbox_msg = Rc::clone(&self.inbox);
             let ctx_msg = ctx.clone();
             let onmessage = Closure::wrap(Box::new(move |event: MessageEvent| {
-                if let Some(text) = event.data().as_string() {
-                    inbox_msg
-                        .borrow_mut()
-                        .push_back((generation, SocketEvent::Text(text)));
-                    ctx_msg.request_repaint();
-                }
+                let data = event.data();
+                let frame = if let Some(text) = data.as_string() {
+                    WireFrame::Text(text)
+                } else if let Ok(buffer) = data.dyn_into::<js_sys::ArrayBuffer>() {
+                    WireFrame::Binary(js_sys::Uint8Array::new(&buffer).to_vec())
+                } else {
+                    return;
+                };
+                inbox_msg.borrow_mut().push_back((generation, SocketEvent::Frame(frame)));
+                ctx_msg.request_repaint();
             }) as Box<dyn FnMut(MessageEvent)>);
 
             let inbox_err = Rc::clone(&self.inbox);
@@ -119,12 +145,14 @@ mod ws_impl {
             socket.set_onclose(Some(onclose.as_ref().unchecked_ref()));
 
             self.active = Some(ActiveSocket {
+                relay,
                 socket,
                 _onopen: onopen,
                 _onmessage: onmessage,
                 _onerror: onerror,
                 _onclose: onclose,
             });
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
             Ok(())
         }
 
@@ -136,17 +164,60 @@ mod ws_impl {
             self.inbox.borrow_mut().clear();
         }
 
-        pub fn send_text(&self, text: &str) -> Result<(), String> {
-            let Some(active) = self.active.as_ref() else {
-                return Err("WebSocket not connected".to_owned());
-            };
-            if active.socket.ready_state() != WebSocket::OPEN {
-                return Err("WebSocket not open".to_owned());
+        pub fn tick_handshake(&mut self, ctx: &egui::Context) -> Result<(), &'static str> {
+            if let Some(ActiveSocket {
+                socket,
+                relay: RelayState::Negotiating { initiator, next_retry, deadline },
+                ..
+            }) = self.active.as_mut()
+            {
+                let now = js_sys::Date::now();
+                if now >= *deadline {
+                    return Err("The daemon did not answer through the relay.");
+                }
+                if now >= *next_retry && socket.ready_state() == WebSocket::OPEN {
+                    socket.send_with_str(&initiator.hello).map_err(|_| "Relay send failed")?;
+                    *next_retry = now + 1000.0;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
-            active
-                .socket
-                .send_with_str(text)
-                .map_err(|err| format!("WebSocket send failed: {err:?}"))
+            Ok(())
+        }
+
+        pub fn is_direct(&self) -> bool {
+            self.active.as_ref().is_some_and(|active| matches!(active.relay, RelayState::Direct))
+        }
+
+        // A successful relay handshake emits Open only after the daemon is authenticated.
+        pub fn decode(&mut self, frame: WireFrame) -> Result<Option<SocketEvent>, &'static str> {
+            let Some(active) = self.active.as_mut() else { return Ok(None) };
+            match &mut active.relay {
+                RelayState::Direct => Ok(Some(SocketEvent::Frame(frame))),
+                RelayState::Protected(channel) => Ok(channel.decode(frame)?.map(SocketEvent::Frame)),
+                RelayState::Negotiating { .. } => {
+                    let RelayState::Negotiating { initiator, .. } =
+                        std::mem::replace(&mut active.relay, RelayState::Direct)
+                    else { unreachable!() };
+                    let WireFrame::Text(ready) = frame else { return Err("Invalid relay handshake") };
+                    active.relay = RelayState::Protected(Box::new(initiator.finish(&ready)?));
+                    Ok(Some(SocketEvent::Open))
+                }
+            }
+        }
+
+        pub fn send_text(&mut self, text: &str) -> Result<(), &'static str> {
+            let active = self.active.as_mut().ok_or("WebSocket not connected")?;
+            if active.socket.ready_state() != WebSocket::OPEN {
+                return Err("WebSocket not open");
+            }
+            match &mut active.relay {
+                RelayState::Direct => active.socket.send_with_str(text),
+                RelayState::Negotiating { .. } => return Err("Waiting for relay pairing"),
+                RelayState::Protected(channel) => match channel.encode_text(text)? {
+                    WireFrame::Text(text) => active.socket.send_with_str(&text),
+                    WireFrame::Binary(bytes) => active.socket.send_with_u8_array(&bytes),
+                },
+            }.map_err(|_| "WebSocket send failed")
         }
 
         pub fn drain(&mut self) -> Vec<SocketEvent> {
@@ -207,43 +278,57 @@ impl LiveWsBackend {
     pub fn connect(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
         self.connected = false;
         self.pending.clear();
-        let _ = tx.send(DaemonEvent::Connecting {
-            url: self.url.clone(),
-        });
         #[cfg(target_arch = "wasm32")]
-        if let Err(err) = self.socket.connect(&self.url, ctx) {
-            let _ = tx.send(DaemonEvent::Disconnected { reason: err });
+        {
+            self.socket.disconnect();
+            let result = crate::connection::Connection::parse(&self.url).map_err(str::to_owned)
+                .and_then(|target| {
+                    let url = super::url_util::connection_label(&target);
+                    let _ = tx.send(DaemonEvent::Connecting { url });
+                    self.socket.connect(&target, ctx)
+                });
+            if let Err(reason) = result {
+                let _ = tx.send(DaemonEvent::Disconnected { reason });
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = ctx;
+        let _ = (tx, ctx);
     }
 
     pub fn pump(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
         #[cfg(target_arch = "wasm32")]
         {
-            let events = self.socket.drain();
-            for ev in events {
-                match ev {
-                    ws_impl::SocketEvent::Open => {
-                        self.send_handshake();
-                    }
-                    ws_impl::SocketEvent::Text(text) => {
-                        self.handle_inbound_json(&text, tx, ctx);
-                    }
-                    ws_impl::SocketEvent::Error(detail) => {
-                        self.connected = false;
-                        let _ = tx.send(DaemonEvent::Disconnected { reason: detail });
-                    }
-                    ws_impl::SocketEvent::Closed { code, reason } => {
-                        self.connected = false;
-                        let msg = if reason.trim().is_empty() {
-                            format!("Disconnected (code {code})")
-                        } else {
-                            reason
-                        };
-                        let _ = tx.send(DaemonEvent::Disconnected { reason: msg });
+            use crate::relay::WireFrame;
+            use ws_impl::SocketEvent;
+
+            let result = (|| {
+                for event in self.socket.drain() {
+                    match event {
+                        SocketEvent::Open if self.socket.is_direct() => self.send_handshake(),
+                        SocketEvent::Open => {}
+                        SocketEvent::Frame(frame) => match self.socket.decode(frame).map_err(str::to_owned)? {
+                            Some(SocketEvent::Open) => self.send_handshake(),
+                            Some(SocketEvent::Frame(WireFrame::Text(text))) => {
+                                self.handle_inbound_json(&text, tx, ctx);
+                            }
+                            _ => {}
+                        },
+                        SocketEvent::Error(detail) => return Err(detail),
+                        SocketEvent::Closed { code, reason } => {
+                            return Err(if reason.trim().is_empty() {
+                                format!("Disconnected (code {code})")
+                            } else {
+                                reason
+                            });
+                        }
                     }
                 }
+                self.socket.tick_handshake(ctx).map_err(str::to_owned)
+            })();
+            if let Err(reason) = result {
+                self.connected = false;
+                self.socket.disconnect();
+                let _ = tx.send(DaemonEvent::Disconnected { reason });
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -275,26 +360,7 @@ impl LiveWsBackend {
                 let req_id = self.next_req_id("tl");
                 self.pending
                     .insert(req_id.clone(), PendingReq::FetchTimeline(agent_id.clone()));
-                let mut payload = json!({
-                    "agentId": agent_id,
-                    "direction": "tail",
-                    "limit": limit,
-                });
-                if let Some(cursor) = before {
-                    payload["direction"] = json!("before");
-                    payload["cursor"] = json!({ "epoch": cursor.epoch, "seq": cursor.seq });
-                }
-                self.send_json(&json!({
-                    "type": "session",
-                    "message": {
-                        "type": "fetch_agent_timeline_request",
-                        "requestId": req_id,
-                        "agentId": payload["agentId"],
-                        "direction": payload["direction"],
-                        "limit": limit,
-                        "cursor": payload.get("cursor"),
-                    }
-                }));
+                self.send_raw(&build_fetch_timeline(&req_id, &agent_id, before.as_ref(), limit));
             }
             UiCommand::SubscribeTimelines { agent_ids } => {
                 let req_id = self.next_req_id("sub");
@@ -484,6 +550,10 @@ impl LiveWsBackend {
                     }
                 }));
             }
+            UiCommand::SetDaemonConfig(patch) => {
+                let request = self.next_req_id("set-config");
+                self.send_raw(&build_set_daemon_config(&request, &patch));
+            }
             _ => {}
         }
     }
@@ -494,14 +564,14 @@ impl LiveWsBackend {
         format!("web-{prefix}-{n}")
     }
 
-    fn send_raw(&self, text: &str) {
+    fn send_raw(&mut self, text: &str) {
         #[cfg(target_arch = "wasm32")]
         let _ = self.socket.send_text(text);
         #[cfg(not(target_arch = "wasm32"))]
         let _ = text;
     }
 
-    fn send_json(&self, value: &Value) {
+    fn send_json(&mut self, value: &Value) {
         if let Ok(text) = serde_json::to_string(value) {
             self.send_raw(&text);
         }
@@ -511,31 +581,26 @@ impl LiveWsBackend {
     fn send_handshake(&mut self) {
         let mut msg = json!({
             "type": "hello",
-            "client": "hexu-ui-web",
-            "version": env!("CARGO_PKG_VERSION"),
+            "clientId": format!("hexu-ui-web-{}-{}", js_sys::Date::now(), js_sys::Math::random()),
+            "clientType": "browser",
+            "protocolVersion": 1,
+            "appVersion": env!("CARGO_PKG_VERSION"),
         });
-        if let Some(pwd) = self.password.as_deref().filter(|p| !p.is_empty()) {
-            msg["password"] = json!(pwd);
+        let target = crate::connection::Connection::parse(&self.url).ok();
+        let relay_password = target.as_ref().and_then(|target| target.relay.as_ref()?.password.as_deref());
+        if let Some(pwd) = self.password.as_deref().or(relay_password).filter(|p| !p.is_empty()) {
+            msg["auth"] = json!({ "kind": "password", "password": pwd });
         }
         self.send_json(&msg);
     }
 
     fn request_snapshots(&mut self) {
-        let req_agents = self.next_req_id("agents");
-        self.send_json(&json!({
-            "type": "session",
-            "message": { "type": "fetch_agents_request", "requestId": req_agents }
-        }));
-        let req_ws = self.next_req_id("workspaces");
-        self.send_json(&json!({
-            "type": "session",
-            "message": { "type": "fetch_workspaces_request", "requestId": req_ws }
-        }));
-        let req_prov = self.next_req_id("providers");
-        self.send_json(&json!({
-            "type": "session",
-            "message": { "type": "fetch_providers_request", "requestId": req_prov }
-        }));
+        let agents = build_fetch_agents(&self.next_req_id("agents"));
+        let workspaces = build_fetch_workspaces(&self.next_req_id("workspaces"));
+        let providers = build_get_providers_snapshot(&self.next_req_id("providers"));
+        for request in [agents, workspaces, providers] {
+            self.send_raw(&request);
+        }
     }
 
     pub fn handle_inbound_json(&mut self, text: &str, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
@@ -550,24 +615,53 @@ impl LiveWsBackend {
         let Some(kind) = msg.get("type").and_then(Value::as_str) else {
             return;
         };
-        let payload = msg.get("payload").unwrap_or(msg);
-        if let Some(reply) = QueueReply::decode(kind, payload) {
+        let msg = msg.get("payload").unwrap_or(msg);
+        if let Some(reply) = QueueReply::decode(kind, msg) {
             let _ = tx.send(DaemonEvent::SteerQueue(reply));
             ctx.request_repaint();
             return;
         }
         match kind {
+            "ping" => self.send_json(&json!({ "type": "pong" })),
             "hello.ok" | "status" => {
-                if let Ok(info) = serde_json::from_value::<ServerInfo>(payload.clone())
+                if (kind == "hello.ok" || msg.get("status").and_then(Value::as_str) == Some("server_info"))
                     && !self.connected
+                    && let Ok(info) = serde_json::from_value::<ServerInfo>(msg.clone())
                 {
                     self.connected = true;
                     let _ = tx.send(DaemonEvent::Connected(info));
                     self.request_snapshots();
+                    let request = self.next_req_id("get-config");
+                    self.send_raw(&build_get_daemon_config(&request));
                 }
             }
-            "fetch_providers_response" | "providers_update" => {
-                if let Some(arr) = msg.get("providers").and_then(Value::as_array) {
+            "hello.rejected" => {
+                let reason = msg.get("message").or_else(|| msg.get("reason"))
+                    .and_then(Value::as_str).unwrap_or("Daemon rejected the connection");
+                let _ = tx.send(DaemonEvent::Disconnected { reason: reason.to_owned() });
+                #[cfg(target_arch = "wasm32")]
+                self.socket.disconnect();
+                self.connected = false;
+            }
+            "get_daemon_config_response" | "set_daemon_config_response" => {
+                let config = msg.get("config").and_then(|value| {
+                    serde_json::from_value::<DaemonConfig>(value.clone()).ok()
+                });
+                if kind == "get_daemon_config_response" {
+                    if let Some(config) = config {
+                        let _ = tx.send(DaemonEvent::DaemonConfigLoaded(config.normalize()));
+                    }
+                } else if let Some(config) = config {
+                    let _ = tx.send(DaemonEvent::DaemonConfigSaved { config: config.normalize(), profiles: false });
+                } else {
+                    let reason = msg.get("error").and_then(Value::as_str)
+                        .unwrap_or("Invalid daemon settings response");
+                    let _ = tx.send(DaemonEvent::DaemonConfigSaveFailed { error: reason.to_owned(), profiles: false });
+                }
+            }
+            "get_providers_snapshot_response" | "providers_snapshot_update"
+            | "fetch_providers_response" | "providers_update" => {
+                if let Some(arr) = msg.get("entries").or_else(|| msg.get("providers")).and_then(Value::as_array) {
                     let list: Vec<ProviderSnapshotEntry> = arr
                         .iter()
                         .filter_map(|v| serde_json::from_value(v.clone()).ok())
@@ -577,7 +671,8 @@ impl LiveWsBackend {
             }
             "fetch_workspaces_response" | "workspaces_update" => {
                 let workspaces: Vec<WorkspaceDescriptor> = msg
-                    .get("workspaces")
+                    .get("entries")
+                    .or_else(|| msg.get("workspaces"))
                     .and_then(Value::as_array)
                     .map(|arr| {
                         arr.iter()
@@ -585,9 +680,13 @@ impl LiveWsBackend {
                             .collect()
                     })
                     .unwrap_or_default();
+                let empty_projects = msg
+                    .get("emptyProjects")
+                    .and_then(|entries| serde_json::from_value::<Vec<ProjectDescriptor>>(entries.clone()).ok())
+                    .unwrap_or_default();
                 let _ = tx.send(DaemonEvent::WorkspacesSnapshot {
                     workspaces,
-                    empty_projects: Vec::new(),
+                    empty_projects,
                 });
             }
             "fetch_agents_response" | "agents_update" => {
@@ -595,7 +694,8 @@ impl LiveWsBackend {
                     let mut out = Vec::with_capacity(arr.len());
                     for entry in arr {
                         let agent_val = entry.get("agent").unwrap_or(entry);
-                        if let Ok(snap) = serde_json::from_value::<AgentSnapshot>(agent_val.clone()) {
+                        if let Ok(mut snap) = serde_json::from_value::<AgentSnapshot>(agent_val.clone()) {
+                            snap.normalize_option_controls();
                             let placement = entry
                                 .get("project")
                                 .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
@@ -605,9 +705,30 @@ impl LiveWsBackend {
                     let _ = tx.send(DaemonEvent::AgentsSnapshot(out));
                 }
             }
+            "workspace_update" => {
+                if let Some(workspace) = msg.get("workspace")
+                    .and_then(|value| serde_json::from_value::<WorkspaceDescriptor>(value.clone()).ok())
+                {
+                    let _ = tx.send(DaemonEvent::WorkspaceUpsert(workspace));
+                } else if msg.get("kind").and_then(Value::as_str) == Some("remove")
+                    && let Some(id) = msg.get("id").and_then(Value::as_str)
+                {
+                    let empty_project = msg.get("emptyProject")
+                        .and_then(|value| serde_json::from_value::<ProjectDescriptor>(value.clone()).ok());
+                    let removed_project_id = msg.get("removedProjectId").and_then(Value::as_str).map(str::to_owned);
+                    let _ = tx.send(DaemonEvent::WorkspaceRemove { id: id.to_owned(), empty_project, removed_project_id });
+                }
+            }
             "agent_update" => {
+                if msg.get("kind").and_then(Value::as_str) == Some("remove") {
+                    if let Some(id) = msg.get("agentId").and_then(Value::as_str) {
+                        let _ = tx.send(DaemonEvent::AgentRemove(id.to_owned()));
+                    }
+                    return ctx.request_repaint();
+                }
                 let agent_val = msg.get("agent").unwrap_or(msg);
-                if let Ok(snap) = serde_json::from_value::<AgentSnapshot>(agent_val.clone()) {
+                if let Ok(mut snap) = serde_json::from_value::<AgentSnapshot>(agent_val.clone()) {
+                    snap.normalize_option_controls();
                     let placement = msg
                         .get("project")
                         .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
@@ -651,6 +772,12 @@ impl LiveWsBackend {
                         let _ = tx.send(DaemonEvent::TurnEnded {
                             agent_id,
                             outcome: TurnOutcome::Completed,
+                        });
+                    }
+                    Some("turn_canceled") => {
+                        let _ = tx.send(DaemonEvent::TurnEnded {
+                            agent_id,
+                            outcome: TurnOutcome::Canceled,
                         });
                     }
                     Some("turn_failed") => {
@@ -698,7 +825,10 @@ impl LiveWsBackend {
                         .unwrap_or_default()
                         .to_owned(),
                 };
-                if !agent_id.is_empty() {
+                if let Some(reason) = msg.get("error").and_then(Value::as_str) {
+                    let _ = tx.send(DaemonEvent::TimelineFailed { agent_id, reason: reason.to_owned() });
+                } else if !agent_id.is_empty() {
+                    let cursor = |key| msg.get(key).and_then(|value| serde_json::from_value(value.clone()).ok());
                     let entries: Vec<TimelineEntryPayload> = msg
                         .get("entries")
                         .and_then(Value::as_array)
@@ -712,9 +842,10 @@ impl LiveWsBackend {
                         agent_id,
                         page: TimelinePage {
                             entries,
-                            is_older: false,
-                            start: None,
-                            end: None,
+                            is_older: msg.get("direction").and_then(Value::as_str) == Some("before")
+                                && msg.get("reset").and_then(Value::as_bool) != Some(true),
+                            start: cursor("startCursor"),
+                            end: cursor("endCursor"),
                             has_older: msg
                                 .get("hasOlder")
                                 .and_then(Value::as_bool)
@@ -732,10 +863,12 @@ impl LiveWsBackend {
                     let error = msg
                         .get("error")
                         .and_then(Value::as_str)
-                        .map(str::to_owned);
+                        .map(str::to_owned)
+                        .or_else(|| (msg.get("accepted").and_then(Value::as_bool) == Some(false))
+                            .then(|| "The daemon rejected the message".to_owned()));
                     let _ = tx.send(DaemonEvent::MessageAnswered {
                         client_message_id,
-                        queued: false,
+                        queued: msg.get("deliveryStatus").and_then(Value::as_str) == Some("queued"),
                         error,
                     });
                 }

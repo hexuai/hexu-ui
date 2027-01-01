@@ -102,8 +102,14 @@ jobs:
           CARGO_PROFILE_WASM_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
           CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
         run: make web
-      - name: Verify the browser app
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+      - name: Install headless Chromium
         run: |
-          test -s builds/hexu-ui-web/index.html
-          test -s builds/hexu-ui-web/hexu_ui_web.js
-          test -s builds/hexu-ui-web/hexu_ui_web_bg.wasm
+          npm install --prefix "$RUNNER_TEMP/hexu-browser" --no-audit --no-fund playwright@1.60.0 @getpaseo/relay@0.23.3
+          node "$RUNNER_TEMP/hexu-browser/node_modules/playwright/cli.js" install --with-deps --no-shell chromium
+          echo "HEXU_RELAY_MODULE=$RUNNER_TEMP/hexu-browser/node_modules/@getpaseo/relay/dist/e2ee.js" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/hexu-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+      - name: Boot and render the browser app
+        run: bun web/smoke.ts
