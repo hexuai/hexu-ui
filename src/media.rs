@@ -3381,7 +3381,7 @@ pub fn show_html_viewer(
         "html",
         |ui| {
             copy_button(ui, p, "Copy source", source);
-            let open_embedded = IconButton::new(Icon::Globe, "Open in Paseo Browser").small();
+            let open_embedded = IconButton::new(Icon::Globe, "Open in built-in browser").small();
             if open_embedded.show(ui, p).clicked()
                 && let Some(target) = prepare_html_preview_file(source, file_path)
             {

@@ -687,7 +687,7 @@ fn consecutive_titlebar_drags_without_release_start_on_first_click() {
         theme::ThemeKind::MacOs9,
         theme::ThemeKind::NextStep,
     ] {
-        // Test both with `reconcile_os_drag_input` (matching `PaseoApp::raw_input_hook`) and
+        // Test both with `reconcile_os_drag_input` (matching `HexuApp::raw_input_hook`) and
         // without it (direct `ctx.run_ui`, where `ctx.stop_dragging()` still clears drag state).
         for reconcile in [true, false] {
             let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);

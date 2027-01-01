@@ -69,14 +69,14 @@ impl Connection {
                 connect_async_with_config(self.url.as_str(), config, disable_nagle),
             )
             .await
-            .map_err(|_| "The Paseo relay did not answer. Check your internet connection and retry.")?
+            .map_err(|_| "The relay did not answer. Check your internet connection and retry.")?
             .map(|(socket, _)| socket)
             .map_err(|error| match error {
                 Error::Http(response) => format!(
-                    "The Paseo relay refused the connection (HTTP {}). Check the relay address and retry.",
+                    "The relay refused the connection (HTTP {}). Check the relay address and retry.",
                     response.status().as_u16(),
                 ),
-                _ => "Could not reach the Paseo relay. Check the relay address and your internet connection.".into(),
+                _ => "Could not reach the relay. Check the relay address and your internet connection.".into(),
             });
         }
 
@@ -111,23 +111,23 @@ impl Connection {
     pub fn parse(input: &str) -> Result<Self, &'static str> {
         let input = input.trim();
         if let Some((_, encoded)) = input.split_once("#offer=") {
-            return Self::from_offer(encoded).ok_or("Invalid Paseo pairing link");
+            return Self::from_offer(encoded).ok_or("Invalid pairing link");
         }
         if let Some((_, encoded)) = input.split_once("#connect=") {
             let uri = percent_decode_str(encoded)
                 .decode_utf8()
-                .map_err(|_| "Invalid Paseo pairing link")?;
-            return Self::from_relay_uri(&uri).ok_or("Invalid Paseo pairing link");
+                .map_err(|_| "Invalid pairing link")?;
+            return Self::from_relay_uri(&uri).ok_or("Invalid pairing link");
         }
         if input.starts_with("relay://") {
-            return Self::from_relay_uri(input).ok_or("Invalid Paseo relay URL");
+            return Self::from_relay_uri(input).ok_or("Invalid relay URL");
         }
-        let url = Url::parse(input).map_err(|_| "Enter a WebSocket URL or Paseo pairing link")?;
+        let url = Url::parse(input).map_err(|_| "Enter a WebSocket URL or pairing link")?;
         if !matches!(url.scheme(), "ws" | "wss")
             || !valid_authority(&url)
             || url.fragment().is_some()
         {
-            return Err("Enter a WebSocket URL or Paseo pairing link");
+            return Err("Enter a WebSocket URL or pairing link");
         }
         Ok(Self { url, relay: None })
     }

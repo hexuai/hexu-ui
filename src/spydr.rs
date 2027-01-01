@@ -1616,7 +1616,7 @@ impl Spydr {
             let _ = done.send(open_runs(&dir, &url));
             wake.request_repaint();
         };
-        match std::thread::Builder::new().name("paseo-spydr-open".into()).spawn(open) {
+        match std::thread::Builder::new().name("hexu-spydr-open".into()).spawn(open) {
             Ok(_) => {
                 next.opening = Some(read);
                 let _ = retire.send(std::mem::replace(self, next));
@@ -1675,7 +1675,7 @@ impl Spydr {
             drop(done);
             wake();
         };
-        match std::thread::Builder::new().name("paseo-spydr-save".into()).spawn(write) {
+        match std::thread::Builder::new().name("hexu-spydr-save".into()).spawn(write) {
             Ok(_) => self.writing = Some(Write(written)),
             Err(err) => self.note_save(Err(err)),
         }

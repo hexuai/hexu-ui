@@ -191,7 +191,7 @@ pub struct LossQuestion {
 /// Looks on a thread for processes in a terminal of this computer. Sends whether there are none.
 fn check_terminal(terminal_id: String, ctx: egui::Context) -> Option<Receiver<bool>> {
     let (tx, idle) = crossbeam_channel::bounded(1);
-    let spawned = std::thread::Builder::new().name("paseo-terminal-check".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("hexu-terminal-check".into()).spawn(move || {
         let _ = tx.send(terminal_is_idle(Path::new("/proc"), &terminal_id));
         ctx.request_repaint();
     });

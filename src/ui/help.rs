@@ -162,7 +162,7 @@ fn newest<T>(items: &std::collections::VecDeque<T>, share: impl Fn(&T) -> f32) -
 fn diagnostics(state: &AppState) -> String {
     let mut text = format!("System: {} {}\n", std::env::consts::OS, std::env::consts::ARCH);
     if !matches!(state.connection, ConnectionState::Connected(_)) {
-        text.push_str("Paseo daemon: not connected\n");
+        text.push_str("Daemon: not connected\n");
     }
     for Fact { label, value, .. } in facts(state) {
         let _ = writeln!(text, "{label}: {value}");
@@ -479,6 +479,8 @@ mod tests {
             },
             check: None,
             checked_at: String::new(),
+            earlier_server: None,
+            earlier_cli: None,
         };
 
         connect(

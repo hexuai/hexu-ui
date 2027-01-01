@@ -199,7 +199,7 @@ class MainActivity : Activity() {
             val endpoint = url.text.toString().trim()
             val details = exchange("connection_info", endpoint)
             if (details == null) {
-                showAddressError("Enter a WebSocket URL or a valid Paseo pairing link")
+                showAddressError("Enter a WebSocket URL or a valid pairing link")
                 return@pairAction
             }
             val info = JSONObject(details)
@@ -236,7 +236,7 @@ class MainActivity : Activity() {
         val camera = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
         val form = column().apply {
             setPadding(dp(24), dp(12), dp(24), dp(18))
-            addView(label("Connect to Paseo", 33f).apply {
+            addView(label("Connect to a daemon", 33f).apply {
                 setTypeface(typeface, Typeface.BOLD)
                 letterSpacing = -0.025f
                 isAccessibilityHeading = true
@@ -296,7 +296,7 @@ class MainActivity : Activity() {
     private fun scan() {
         val options = ScanOptions()
             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setPrompt("Scan the Paseo daemon pairing QR code")
+            .setPrompt("Scan the daemon pairing QR code")
             .setBeepEnabled(false)
             .setOrientationLocked(false)
         startActivityForResult(options.createScanIntent(this), SCAN_REQUEST)
@@ -340,7 +340,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || endpointInput !== field || field.text.toString() != previousAddress) return@runOnUiThread
                 if (link == null || exchange("connection_info", link) == null) {
-                    showAddressError("No Paseo code found. Choose a clearer image or paste the pairing link.")
+                    showAddressError("No pairing code found. Choose a clearer image or paste the pairing link.")
                 } else {
                     field.setText(link)
                 }

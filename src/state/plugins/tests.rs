@@ -282,7 +282,7 @@ fn a_request_of_a_plugin_is_always_answered() {
     // Without a daemon at once.
     ask(&mut state, 1);
     assert!(sent.try_recv().is_err());
-    assert_eq!(answers(&mut state), Some(vec![json!({ "call": 1, "error": "Paseo is not connected" })]));
+    assert_eq!(answers(&mut state), Some(vec![json!({ "call": 1, "error": "The daemon is not connected" })]));
     let info = serde_json::from_value(json!({ "status": "server_info", "serverId": "s", "hostname": "h" }));
     state.connection = ConnectionState::Connected(info.expect("info"));
     ask(&mut state, 2);

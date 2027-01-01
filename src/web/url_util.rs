@@ -100,7 +100,7 @@ pub fn normalize_ws_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(
-            "Enter a Paseo daemon WebSocket URL (for example, ws://127.0.0.1:6767/ws).".into(),
+            "Enter a daemon WebSocket URL (for example, ws://127.0.0.1:6767/ws).".into(),
         );
     }
     let with_scheme = if trimmed.contains("://") {

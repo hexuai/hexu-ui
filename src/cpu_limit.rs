@@ -11,8 +11,8 @@ use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use crate::time::{Duration, Instant};
 
-/// What `hexu start` calls its scope.
-const HEXU_SCOPE: &str = "Paseo daemon started by hexu";
+/// What `hexu start` calls its scope. Releases up to 1.1.10 use the second name.
+const HEXU_SCOPES: [&str; 2] = ["Daemon started by hexu", "Paseo daemon started by hexu"];
 /// How long `systemctl` or `hexu` may take.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The percentage that `hexu` uses unless told otherwise.
@@ -110,7 +110,7 @@ fn group_from(path: &str, shown: &str, is_daemon: impl Fn(u32) -> bool) -> Optio
     if get("ControlGroup") != Some(path) {
         return None;
     }
-    let from_hexu = unit_name(path).ends_with(".scope") && get("Description") == Some(HEXU_SCOPE);
+    let from_hexu = unit_name(path).ends_with(".scope") && get("Description").is_some_and(|name| HEXU_SCOPES.contains(&name));
     // A daemon started in a terminal shares the unit of the terminal.
     let own = from_hexu || get("MainPID").and_then(|pid| pid.parse().ok()).is_some_and(is_daemon);
     own.then(|| Group { path: path.to_owned(), from_hexu })
@@ -305,8 +305,10 @@ mod tests {
 
         let shown = format!("MainPID=7\nDescription=Paseo\nControlGroup={service}\n");
         assert_eq!(group(service, &shown), own(service, false));
-        let shown = format!("Description={HEXU_SCOPE}\nControlGroup={scope}\n");
-        assert_eq!(group(scope, &shown), own(scope, true));
+        for name in HEXU_SCOPES {
+            let shown = format!("Description={name}\nControlGroup={scope}\n");
+            assert_eq!(group(scope, &shown), own(scope, true));
+        }
 
         let terminal = format!("MainPID=8\nDescription=Terminal\nControlGroup={service}\n");
         assert_eq!(group(service, &terminal), None);

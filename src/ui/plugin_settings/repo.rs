@@ -47,9 +47,9 @@ fn run<T: serde::de::DeserializeOwned>(server: &str, args: &[&str]) -> Result<T,
     if cfg!(test) {
         return Err("No host CLI in tests".into());
     }
-    let home = crate::places::paseo_home().ok_or("Paseo home unavailable")?;
+    let home = crate::places::paseo_home().ok_or("Daemon home unavailable")?;
     if !std::fs::read_to_string(home.join("server-id")).is_ok_and(|id| id.trim() == server) {
-        return Err("The connected daemon does not match the local Paseo home.".into());
+        return Err("The connected daemon does not match the local daemon home.".into());
     }
     let output = crate::host::command(&crate::hexu_cli::program(), &[])
         .args(["plugin", "--json", "--home"])

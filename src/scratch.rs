@@ -415,7 +415,7 @@ impl Scratch {
             _ => None,
         };
         let (store, ctx) = (Arc::clone(&self.store), ctx.clone());
-        let spawned = std::thread::Builder::new().name("paseo-scratch".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("hexu-scratch".into()).spawn(move || {
             let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
             worker.run(&mut store, places, server.as_deref());
             drop(worker);
@@ -566,7 +566,7 @@ pub(crate) fn spread<S, T: Send>(
                     }
                 }
             };
-            let thread = std::thread::Builder::new().name("paseo-scratch".into());
+            let thread = std::thread::Builder::new().name("hexu-scratch".into());
             if let Err(error) = thread.spawn_scoped(scope, run) {
                 log::warn!("cannot start a thread for scratch files: {error}");
             }
@@ -638,7 +638,7 @@ impl Worker {
             Ok(history) => {
                 if let Err(error) = self.link(&history, &expanded_places, &mut store.index, &mut listing) {
                     log::warn!("cannot read the history of the daemon: {error}");
-                    listing.problem = Some("Paseo’s history could not be read.");
+                    listing.problem = Some("The daemon’s history could not be read.");
                 }
                 store.worked(&mut began);
             }
@@ -1385,7 +1385,7 @@ impl History {
     }
 
     pub(crate) fn open_file(path: &Path) -> Result<Self, &'static str> {
-        const UNREADABLE: &str = "Paseo’s history could not be read.";
+        const UNREADABLE: &str = "The daemon’s history could not be read.";
         let unreadable = |error: rusqlite::Error| {
             log::warn!("cannot open the history of the daemon: {error}");
             UNREADABLE
@@ -1395,7 +1395,7 @@ impl History {
             let query = "SELECT min_reader_version FROM schema_versions WHERE module = ?1";
             let needed = db.query_row(query, [module], |row| row.get::<_, i64>(0));
             if needed.optional().map_err(unreadable)?.is_some_and(|needed| needed > known) {
-                return Err("This version of Paseo keeps its history in a form that is not known here.");
+                return Err("This version of the daemon keeps its history in a form that is not known here.");
             }
         }
         Self::over(db, path).map_err(unreadable)

@@ -703,7 +703,7 @@ const pluginSummaryOutputSchema = z.object({
 });
 
 /**
- * Delegates Manager memory operations to another Paseo plugin over plugin RPC.
+ * Delegates Manager memory operations to another plugin over plugin RPC.
  *
  * Target plugins implement `memory.remember`, `memory.recall`, `memory.list`,
  * and `memory.forget`, plus optional `memory.count` and `memory.summary`.

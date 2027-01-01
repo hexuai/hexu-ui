@@ -510,7 +510,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
         app.agent("running");
         app.answer(if is_hard { triage_without_fix() } else { triage(Verdict::Bug, Confidence::High) });
         app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
-        assert!(app.case().history.iter().any(|event| event.text.starts_with("A bug in Paseo")));
+        assert!(app.case().history.iter().any(|event| event.text.starts_with("A bug in the daemon")));
         if is_hard {
             assert_eq!((app.at(), app.case().note.as_str()), ((Step::Issue, Stage::Done), "The issue is filed"));
             assert_eq!(app.next_steps(), [Step::Fix]);
@@ -524,7 +524,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
         app.agent("running");
         app.answer(fix(true, "native/pty/pty.c"));
         assert_eq!(app.at(), (Step::Pull, Stage::Ready), "nothing is published before the user has seen it");
-        assert!(app.case().note.contains("Paseo daemon"), "{}", app.case().note);
+        assert!(app.case().note.contains("the daemon"), "{}", app.case().note);
     }
 
     let mut app = App::new(Level::Pull);
@@ -535,7 +535,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
     for has_fix in [Some(true), Some(false), None] {
         app.known(merged(has_fix));
         let case = app.reports.question().expect("the user is asked");
-        assert!(case.is_daemon() && case.note.contains("update of the Paseo daemon"), "{}", case.note);
+        assert!(case.is_daemon() && case.note.contains("update of the daemon"), "{}", case.note);
         app.reports.questions.clear();
     }
 }

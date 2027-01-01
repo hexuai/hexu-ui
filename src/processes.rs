@@ -1580,7 +1580,7 @@ impl ProcessMonitor {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let (signal, ctx) = (Arc::clone(&self.signal), ctx.clone());
             let spawned = std::thread::Builder::new()
-                .name("paseo-processes".into())
+                .name("hexu-processes".into())
                 .spawn(move || run_sampler(&signal, &tx, &ctx));
             match spawned {
                 Ok(thread) => {
@@ -1788,7 +1788,7 @@ impl ProcessMonitor {
         if let Some(mut outside) = crate::host::hexu_ui() {
             outside.arg("host-end").args(targets.iter().map(|(pid, started)| format!("{pid}:{started}")));
             // Whether it worked shows in the next sample.
-            std::thread::Builder::new().name("paseo-end".into()).spawn(move || match outside.status() {
+            std::thread::Builder::new().name("hexu-end".into()).spawn(move || match outside.status() {
                 Ok(status) if status.success() => {}
                 Ok(status) => log::warn!("could not end processes: {status}"),
                 Err(error) => log::warn!("could not end processes: {error}"),

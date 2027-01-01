@@ -87,7 +87,7 @@ function parseArgs(argv: string[]): CliOptions {
             "  --skip-build     Skip cargo/wasm-bindgen when using --serve",
             "  --host <host>    Bind address for --serve (default: 127.0.0.1)",
             "  --port <port>    Listen port for --serve (default: 4173)",
-            "  --daemon <url>   Paseo server URL to proxy /ws to (default: http://127.0.0.1:6767)",
+            "  --daemon <url>   Daemon URL to proxy /ws to (default: http://127.0.0.1:6767)",
           ].join("\n"),
         );
         process.exit(0);
@@ -309,7 +309,7 @@ function serveBundle(opts: CliOptions): void {
           ws.close(event.code || 1000, event.reason || "");
         });
         upstream.addEventListener("error", () => {
-          ws.close(1011, "Upstream Paseo daemon connection failed");
+          ws.close(1011, "Daemon connection failed");
         });
       },
       message(ws, message) {

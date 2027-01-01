@@ -3264,7 +3264,7 @@ pub fn hello_close_message(code: u16, reason: &str) -> Option<&'static str> {
         (_, "Password required") => DAEMON_PASSWORD_REQUIRED,
         (_, "Incorrect password") => DAEMON_INCORRECT_PASSWORD,
         (4003, _) => DAEMON_INCOMPATIBLE_PROTOCOL,
-        (4002, _) => "The daemon rejected the connection handshake. Check that the address is a Paseo daemon and update both the app and daemon.",
+        (4002, _) => "The daemon rejected the connection handshake. Check that the address is a hexu or Paseo daemon and update both the app and daemon.",
         (4001, _) => "The daemon timed out during sign-in. Check that the host is online and retry.",
         _ => return None,
     })

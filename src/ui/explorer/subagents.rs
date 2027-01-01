@@ -104,7 +104,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     let has_both = !paseo_children.is_empty() && !provider_children.is_empty();
                     if !paseo_children.is_empty() {
                         if has_both {
-                            section_heading(ui, p, "Paseo subagents", paseo_children.len());
+                            section_heading(ui, p, "hexu subagents", paseo_children.len());
                         }
                         for id in paseo_children.iter().rev() {
                             if let Some(link) = child_row(ui, state, p, id) {

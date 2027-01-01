@@ -795,7 +795,7 @@ fn completed_report_offers_github_recheck_and_direct_pr_linking() {
 fn crash_rows_and_details_show_each_component() {
     for (component, label, icon) in [
         (Component::HexuUi, "hexu", Icon::Monitor),
-        (Component::Paseo, "hexud", Icon::Server),
+        (Component::Paseo, "hexu-server", Icon::Server),
         (Component::Hexu, "hexu CLI", Icon::SquareTerminal),
     ] {
         assert_eq!(component_icon(component), icon);
