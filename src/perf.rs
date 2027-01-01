@@ -366,7 +366,7 @@ fn is_daemon_helper(comm: &str, cmdline: &[u8]) -> bool {
     if matches!(comm, "paseo-daemon" | "paseo-worker") {
         return true;
     }
-    if matches!(exe_name, "paseo" | "hexud" | "node" | "bun" | "paseo-bun") {
+    if matches!(exe_name, "paseo" | "hexu-server" | "hexud" | "node" | "bun" | "paseo-bun") {
         if args.len() >= 2 && args[0] == "daemon" && args[1] == "run" {
             return true;
         }
@@ -707,6 +707,9 @@ mod tests {
             b"/home/u/.paseo/native-plugins/05cf826510adeda.plugin\0"
         ));
         assert!(is_daemon_helper("paseo", b"/usr/bin/paseo\0daemon\0run\0"));
+        assert!(is_daemon_helper("hexud", b"/home/u/.local/bin/hexud\0daemon\0run\0"));
+        assert!(is_daemon_helper("hexu-server", b"/home/u/.local/bin/hexu-server\0daemon\0run\0"));
+        assert!(!is_daemon_helper("hexu-server", b"/home/u/.local/bin/hexu-server\0pair\0"));
         assert!(is_daemon_helper(
             "node",
             b"/usr/bin/node\0/srv/paseo/dist/daemon-worker.js\0"

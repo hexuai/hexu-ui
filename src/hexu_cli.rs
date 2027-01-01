@@ -713,6 +713,10 @@ impl DetectedRuntimes {
     }
 }
 
+/// File names of the hexu server, the former one last.
+const HEXU_SERVER_NAMES: [&str; 2] =
+    if cfg!(windows) { ["hexu-server.exe", "hexud.exe"] } else { ["hexu-server", "hexud"] };
+
 /// Candidate binary locations for local daemon runtime detection.
 /// Production code populates this from `PATH` and standard install directories;
 /// unit tests inject isolated temporary paths.
@@ -730,7 +734,7 @@ impl RuntimeProbePaths {
             .map(|raw| std::env::split_paths(&raw).collect())
             .unwrap_or_default();
 
-        let hexu_names: &[&str] = if cfg!(windows) { &["hexud.exe"] } else { &["hexud"] };
+        let hexu_names = HEXU_SERVER_NAMES;
         let paseo_names: &[&str] = if cfg!(windows) { &["paseo.cmd", "paseo.exe"] } else { &["paseo"] };
 
         let mut hexu_candidates = Vec::new();
@@ -1246,9 +1250,9 @@ impl HexuCli {
         };
         let mut hexu_candidates = paths.hexu_candidates;
         if let Some(prefix) = &self.prefix {
-            let name = if cfg!(windows) { "hexud.exe" } else { "hexud" };
-            hexu_candidates.insert(0, prefix.join("opt").join("hexu").join("current").join(name));
-            hexu_candidates.insert(0, prefix.join("bin").join(name));
+            let current = prefix.join("opt").join("hexu").join("current");
+            let own = HEXU_SERVER_NAMES.iter().flat_map(|name| [prefix.join("bin").join(name), current.join(name)]);
+            hexu_candidates.splice(0..0, own);
         }
         let hexu = detect_hexu(status, &hexu_candidates, direct);
         let standard_paseo = detect_standard_paseo(&paths.standard_paseo_candidates, direct);
@@ -1906,7 +1910,7 @@ fn earlier_of(unit: &str, field: impl Fn(&str, &str) -> Option<String>) -> Optio
     services
         .find(|name| {
             field(name, "LoadState").is_some_and(|state| state.trim() == "loaded")
-                && field(name, "ExecStart").is_some_and(|command| !command.contains("hexud"))
+                && field(name, "ExecStart").is_some_and(|command| !command.contains("hexud") && !command.contains("hexu-server"))
         })
         .map(str::to_owned)
 }
@@ -2048,11 +2052,13 @@ mod tests {
         };
         assert_eq!(earlier_of("hexu.service", units).as_deref(), Some("paseo.service"));
         assert_eq!(earlier_of("paseo.service", units), None, "nothing was taken over");
-        let fork = |name: &str, field: &str| match field {
-            "ExecStart" => Some("{ path=/home/me/.local/bin/hexud ; }".to_owned()),
-            _ => units(name, field),
-        };
-        assert_eq!(earlier_of("hexu.service", fork), None, "it runs hexu too");
+        for program in ["hexu-server", "hexud"] {
+            let fork = |name: &str, field: &str| match field {
+                "ExecStart" => Some(format!("{{ path=/home/me/.local/bin/{program} ; }}")),
+                _ => units(name, field),
+            };
+            assert_eq!(earlier_of("hexu.service", fork), None, "{program} runs hexu too");
+        }
     }
 
     #[test]
@@ -2584,6 +2590,19 @@ esac
         assert_eq!(detected.standard_paseo.binary.as_deref(), Some(real_paseo.as_path()));
         assert_eq!(detected.standard_paseo.version.as_deref(), Some("0.23.0"));
         assert_eq!(detected.active, Some(DaemonRuntime::StandardPaseo));
+
+        // Without a status, the prefix is searched for both names, the present one first.
+        let found = || {
+            let cli = HexuCli { prefix: Some(dir.join("own")), ..HexuCli::default() };
+            let none = RuntimeProbePaths::default();
+            cli.detect_runtimes(None, None, Some(&none)).hexu.binary
+        };
+        let own = dir.join("own/bin");
+        fs::create_dir_all(&own).unwrap();
+        for name in ["hexud", "hexu-server"] {
+            write_exec(&own.join(name), "#!/bin/sh\necho 'v1.0.3'\n");
+            assert_eq!(found(), Some(own.join(name)));
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
