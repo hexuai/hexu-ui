@@ -103,6 +103,7 @@ mod app_frame;
 mod dialogs;
 mod input;
 mod notifications;
+pub(crate) mod question_queue;
 mod page;
 mod settings_view;
 mod shortcuts;

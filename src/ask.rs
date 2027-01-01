@@ -78,6 +78,8 @@ pub enum Ask {
     UndoArchive { workspace_id: String },
     /// Takes a project off the list and archives its workspaces. Lost work stops it unless it is forced.
     RemoveProject { project_id: String, force: bool },
+    ListQuestions { agent_id: String, generation: u64 },
+    AnswerQuestion { agent_id: String, question_id: String, answer: String },
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },

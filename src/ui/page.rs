@@ -438,6 +438,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                     .frame(egui::Frame::new().fill(composer_fill))
                     .show_separator_line(false)
                     .show(ui, |ui| {
+                        super::question_queue::show(ui, state, p);
                         super::steer_queue::show(ui, state);
                         pane::show_with_key(ui, Pane::Composer, composer_key, ui.available_rect_before_wrap(), |ui| {
                             composer::show_composer(ui, state);

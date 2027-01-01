@@ -310,6 +310,7 @@ impl AppState {
                     self.pending_relay_fallback = None;
                     self.last_connected_hostname = Some(info.hostname.clone());
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
+                    self.question_queue.reset();
                     self.connection = ConnectionState::Connected(info);
                     self.sync_port_forward_connection();
                     if self.config.clipboard_sync.enabled && !self.clipboard_sync.paused {
@@ -410,6 +411,7 @@ impl AppState {
                     self.bug_reports.disconnected();
                     self.reconnecting = false;
                     self.host_presence.clear();
+                    self.question_queue.reset();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sync_port_forward_connection();
                     self.sortie_running = None;

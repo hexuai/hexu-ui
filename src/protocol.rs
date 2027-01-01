@@ -103,6 +103,8 @@ pub struct ServerFeatures {
     /// Daemon exposes `controls` + `options` and `provider.controls.list.request`.
     #[serde(default)]
     pub provider_option_controls: bool,
+    #[serde(default)]
+    pub async_questions: bool,
     /// Daemon supports `agent.config.apply.request`.
     #[serde(default)]
     pub agent_config_apply: bool,
