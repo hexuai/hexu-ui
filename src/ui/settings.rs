@@ -2231,26 +2231,31 @@ pub(super) fn slider(
     resp
 }
 
-fn microphone_check(ui: &mut Ui, p: &Palette) {
-    type Test = std::sync::Arc<std::sync::OnceLock<Result<f32, String>>>;
-    let id = ui.make_persistent_id("microphone_test");
+fn microphone_check(ui: &mut Ui, p: &Palette, device: Option<&str>) {
+    type Test = std::sync::Arc<crate::dictation::MicrophoneTest>;
+    let id = ui.make_persistent_id(("microphone_test", device));
     let test = ui.data(|d| d.get_temp::<Test>(id));
-    let (hint, tone) = match test.as_ref().map(|t| t.get()) {
-        None => ("Test the system input for 3 seconds. Audio stays on this computer.", Tone::Neutral),
+    let (hint, tone) = match test.as_ref().map(|t| t.result()) {
+        None => ("Test input for 3 seconds. Audio stays on this computer.", Tone::Neutral),
         Some(None) => ("Listening locally. Speak into the microphone.", Tone::Info),
-        Some(Some(Ok(peak))) if *peak > 0.0 => ("Sound detected on the system input.", Tone::Success),
+        Some(Some(Ok(peak))) if *peak > 0.0 => ("Sound detected.", Tone::Success),
         Some(Some(Ok(_))) => ("Only silence detected. Check the input level.", Tone::Warning),
         Some(Some(Err(reason))) => (reason.as_str(), Tone::Danger),
     };
-    let busy = test.as_ref().is_some_and(|t| t.get().is_none());
+    let busy = test.as_ref().is_some_and(|t| t.result().is_none());
     setting_row_with(ui, p, ("Microphone", hint, tone.color(p)), |ui| {
         let button = TextButton::new(ButtonKind::Secondary, "Test input").icon(Icon::MicVocal);
         if ui.add_enabled_ui(!busy, |ui| button.show(ui, p)).inner.clicked() {
-            let test = crate::dictation::test_microphone(ui.ctx().clone());
+            let test = crate::dictation::test_microphone(ui.ctx().clone(), device.map(str::to_owned));
             ui.data_mut(|d| d.insert_temp(id, test));
             ui.ctx().request_repaint();
         }
     });
+    if busy && let Some(test) = test {
+        let level = test.level();
+        ui.add(egui::ProgressBar::new(level).fill(p.accent_bright)
+            .text(format!("Input level {:.0}%", level * 100.0)));
+    }
 }
 
 /// The title of the part of the Voice page that needs no daemon. The search looks for it.
@@ -2277,7 +2282,14 @@ fn show_voice_shortcuts_section(
         "The microphone you speak into and the keys that start dictation.",
     );
     card(ui, p, |ui| {
-        microphone_check(ui, p);
+        #[cfg(target_os = "linux")]
+        {
+            setting_row(ui, p, "Dictation input", "Used the next time the microphone opens.", |ui| {
+                action.config_changed |= super::mic_picker::show(ui, p, &mut config.dictation_input_device);
+            });
+            row_rule(ui, p);
+        }
+        microphone_check(ui, p, config.dictation_input_device.as_deref());
         row_rule(ui, p);
         let shortcut = config.keybindings.display_for(ShortcutAction::ToggleDictation);
         setting_row(ui, p, "Dictation shortcut", "Starts and stops dictation.", |ui| match &*shortcut {

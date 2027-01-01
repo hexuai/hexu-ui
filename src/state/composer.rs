@@ -669,7 +669,7 @@ impl AppState {
         let client_message_id = self.new_message_id();
         self.new_workspace_sent_prompt = Some((prompt, client_message_id.clone()));
         let params = CreateAgentParams {
-            profile_name: self.new_workspace.profile.as_ref().map(|profile| profile.name.clone()),
+            profile_name: self.new_workspace.profile.as_ref().map(super::profiles::LaunchProfile::metadata),
             system_prompt: self.new_workspace.profile.as_ref().and_then(|profile| profile.system_prompt.clone()),
             provider: self.new_workspace.provider.clone(),
             cwd: cwd.clone(),

@@ -1,5 +1,5 @@
 use super::{AppState, NewWorkspaceDraft, StagedProviderSwitch};
-use crate::protocol::{AgentProfile, ProviderSnapshotEntry};
+use crate::protocol::{AgentProfile, LaunchProfileMetadata, ProviderSnapshotEntry, CUA_PROFILE_KEY};
 use crate::toast::Toast;
 use std::collections::HashSet;
 
@@ -7,10 +7,17 @@ use std::collections::HashSet;
 pub struct LaunchProfile {
     pub id: String,
     pub name: String,
+    cua_enabled: bool,
     pub system_prompt: Option<String>,
     previous: StagedProviderSwitch,
     account: Option<String>,
     daybreak: Option<bool>,
+}
+
+impl LaunchProfile {
+    pub(super) fn metadata(&self) -> LaunchProfileMetadata {
+        LaunchProfileMetadata { name: self.name.clone(), cua_enabled: self.cua_enabled }
+    }
 }
 
 fn filled(value: &Option<String>) -> Option<String> {
@@ -22,6 +29,10 @@ fn filled(value: &Option<String>) -> Option<String> {
 }
 
 impl AgentProfile {
+    pub(crate) fn cua_enabled(&self) -> bool {
+        self.extra.get(CUA_PROFILE_KEY).and_then(serde_json::Value::as_bool).unwrap_or(true)
+    }
+
     pub(super) fn settings(&self, modes: Option<&[crate::protocol::AgentMode]>) -> StagedProviderSwitch {
         StagedProviderSwitch {
             provider: self.provider.trim().to_owned(),
@@ -66,6 +77,7 @@ impl NewWorkspaceDraft {
         self.profile = Some(LaunchProfile {
             id: profile.id.clone(),
             name: profile.name.clone(),
+            cua_enabled: profile.cua_enabled(),
             system_prompt: filled(&profile.system_prompt),
             previous,
             account,
@@ -175,6 +187,10 @@ mod tests {
                 state.open_new_agent_in_workspace(Some("w".into()));
             }
             assert_eq!(state.available_profiles().count(), 1);
+            let profile = state.daemon_config.as_mut().unwrap().agent_profiles.iter_mut()
+                .find(|profile| profile.id == "one" && profile.name == "Review")
+                .unwrap();
+            profile.extra.insert(CUA_PROFILE_KEY.into(), json!(false));
             assert!(state.select_profile("one"));
             state.create_new_agent(&ctx);
             let cmd = std::iter::from_fn(|| sent.try_recv().ok())
@@ -193,6 +209,7 @@ mod tests {
                 _ => panic!("wrong launch path"),
             };
             assert_eq!(wire["metadata"][protocol::LAUNCH_PROFILE_KEY], "Review");
+            assert_eq!(wire["metadata"][CUA_PROFILE_KEY], false);
             assert_eq!(wire["initialPrompt"], "Hello");
             assert_eq!(
                 wire["config"],

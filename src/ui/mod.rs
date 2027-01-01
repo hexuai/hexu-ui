@@ -30,6 +30,8 @@ pub mod home;
 pub(crate) mod link_card;
 pub(crate) mod link_menu;
 pub mod manager_dictation;
+#[cfg(target_os = "linux")]
+mod mic_picker;
 mod mode_rates;
 mod model_picker;
 pub(crate) mod microvm;

@@ -165,6 +165,7 @@ impl AgentProfile {
 }
 
 pub const LAUNCH_PROFILE_KEY: &str = "hexu-ui.launchProfile";
+pub const CUA_PROFILE_KEY: &str = "cua-driver.enabled";
 
 /// Daemon settings shown here. Absent fields are omitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -4090,7 +4091,7 @@ pub fn build_delete_agent(request_id: &str, agent_id: &str) -> String {
 #[derive(Clone, Debug, Serialize)]
 pub struct CreateAgentParams {
     pub system_prompt: Option<String>,
-    pub profile_name: Option<String>,
+    pub profile_name: Option<LaunchProfileMetadata>,
     pub provider: String,
     pub cwd: String,
     pub workspace_id: Option<String>,
@@ -4125,6 +4126,12 @@ pub struct Sandbox {
 /// Where `paseo-daybreak` keeps in an agent whether it uses Daybreak.
 pub const DAYBREAK_KEY: &str = "paseo-daybreak.enabled";
 
+#[derive(Clone, Debug, Serialize)]
+pub struct LaunchProfileMetadata {
+    pub name: String,
+    pub cua_enabled: bool,
+}
+
 impl CreateAgentParams {
     /// What plugins on the daemon read when the agent starts.
     fn metadata(&self) -> Option<Value> {
@@ -4132,8 +4139,11 @@ impl CreateAgentParams {
         if let Some(account) = self.subscription_account_id.as_ref().filter(|id| !id.trim().is_empty()) {
             metadata.insert("subscriptions.account".into(), json!(account));
         }
-        if let Some(name) = &self.profile_name {
-            metadata.insert(LAUNCH_PROFILE_KEY.into(), json!(name));
+        if let Some(profile) = &self.profile_name {
+            metadata.insert(LAUNCH_PROFILE_KEY.into(), json!(profile.name));
+            if !profile.cua_enabled {
+                metadata.insert(CUA_PROFILE_KEY.into(), json!(false));
+            }
         }
         if let Some(on) = self.daybreak {
             metadata.insert(DAYBREAK_KEY.into(), json!(on));
