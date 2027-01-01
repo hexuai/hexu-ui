@@ -261,7 +261,20 @@ impl AppState {
         })
     }
 
-    pub(super) fn maybe_refresh_schedules_for_agent(
+    /// Reacts to an agent that started or stopped running, or whose background work changed.
+    pub(super) fn agent_activity_changed(
+        &mut self,
+        agent_id: &str,
+        waiting_changed: bool,
+        running_changed: bool,
+    ) {
+        if running_changed && self.agents.get(agent_id).is_some_and(|agent| agent.snapshot.is_running()) {
+            self.expect_new_alert(agent_id);
+        }
+        self.maybe_refresh_schedules_for_agent(agent_id, waiting_changed, running_changed);
+    }
+
+    fn maybe_refresh_schedules_for_agent(
         &mut self,
         agent_id: &str,
         waiting_changed: bool,

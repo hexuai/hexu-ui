@@ -1094,7 +1094,7 @@ impl AppState {
                         self.agents.insert(id, entry);
                     }
                     if let Some((id, waiting_changed, running_changed)) = schedule_signal {
-                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
+                        self.agent_activity_changed(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -1174,7 +1174,7 @@ impl AppState {
                         self.agents.insert(id, entry);
                     }
                     if let Some((id, waiting_changed, running_changed)) = schedule_signal {
-                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
+                        self.agent_activity_changed(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -1261,7 +1261,7 @@ impl AppState {
                                 self.ensure_agent_controls_loaded(&snap_id);
                             }
                             if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
-                                self.maybe_refresh_schedules_for_agent(
+                                self.agent_activity_changed(
                                     &aid,
                                     waiting_changed,
                                     running_changed,
@@ -1813,6 +1813,7 @@ impl AppState {
                     agent_id,
                     request_id,
                 } => {
+                    self.expect_new_alert(&agent_id);
                     self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
                     self.pending_permission_responses
                         .remove(&(agent_id.clone(), request_id.clone()));
