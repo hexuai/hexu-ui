@@ -3475,7 +3475,7 @@ pub struct AotPluginStatusView {
 
 struct AotPluginEntry {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    plugin: Option<Arc<AotPlugin>>,
+    plugin: Option<Arc<CompiledClient>>,
     so_path: Option<PathBuf>,
     status: AotLoadStatus,
     output: Option<Arc<AotPluginOutput>>,
@@ -3572,7 +3572,7 @@ const PLUGIN_STACK: usize = 64 * 1024 * 1024;
 struct RunJob {
     plugin_id: String,
     epoch: u64,
-    plugin: Arc<AotPlugin>,
+    plugin: Arc<CompiledClient>,
     input: Arc<str>,
     ctx: egui::Context,
 }
@@ -3641,6 +3641,9 @@ impl Default for AotPluginHost {
 /// Locates what hexu-ui compiles of a plugin: a UI for hexu-ui itself, the one for Paseo, or the browser
 /// half of a DSH plugin.
 pub fn find_client_entry(plugin_dir: &Path) -> Option<PathBuf> {
+    if let Some(entry) = wasm_entry(plugin_dir) {
+        return entry;
+    }
     for name in [
         "index.hexu.tsx",
         "index.hexu.ts",
@@ -3723,17 +3726,50 @@ fn hash_str(s: &str) -> u64 {
     hasher.finish()
 }
 
+// A declared Wasm role always takes precedence over compatibility sources.
+// Reading and validating the module itself happens only on the loader thread.
+fn wasm_entry(dir: &Path) -> Option<Option<PathBuf>> {
+    let manifest = dir.join("paseo-plugin.json");
+    use std::io::Read;
+    let meta = manifest.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > 512 * 1024 {
+        return Some(None);
+    }
+    let file = std::fs::File::open(&manifest).ok()?;
+    let json: serde_json::Value = serde_json::from_reader(file.take(512 * 1024)).ok()?;
+    let wasm = json.get("wasm")?;
+    Some(wasm.get("ui").map(|_| manifest))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+enum CompiledClient {
+    Native(AotPlugin),
+    #[cfg(feature = "wasm-plugins")]
+    Wasm(std::sync::Mutex<crate::plugin_wasm::Client>),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+impl CompiledClient {
+    fn eval(&self, input: &str) -> Result<AotPluginOutput, String> {
+        match self {
+            Self::Native(lib) => lib.eval(input),
+            #[cfg(feature = "wasm-plugins")]
+            Self::Wasm(client) => client.lock().map_err(|_| "Plugin stopped")?.eval(input),
+        }
+    }
+}
+
 struct LoadedPlugin {
     path: PathBuf,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    plugin: AotPlugin,
+    plugin: CompiledClient,
     built: bool,
 }
 
 fn load_library(path: PathBuf, built: bool) -> Result<LoadedPlugin, String> {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
-        let plugin = AotPlugin::load(&path)?;
+        let plugin = CompiledClient::Native(AotPlugin::load(&path)?);
         Ok(LoadedPlugin { path, plugin, built })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -3907,6 +3943,20 @@ fn resolve_plugin(
     automatic: bool,
     build: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<Option<LoadedPlugin>, String> {
+    if let Some(role) = wasm_entry(dir) {
+        let Some(_manifest) = role else { return Ok(None) };
+        #[cfg(all(feature = "wasm-plugins", any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            let client = crate::plugin_wasm::Client::load(id, dir)?;
+            return Ok(Some(LoadedPlugin {
+                plugin: CompiledClient::Wasm(std::sync::Mutex::new(client)),
+                path: _manifest,
+                built: false,
+            }));
+        }
+        #[cfg(not(all(feature = "wasm-plugins", any(target_os = "linux", target_os = "macos", target_os = "windows"))))]
+        return Err("Wasm plugins are unavailable on this build".into());
+    }
     let Some(entry) = find_client_entry(dir) else {
         return if automatic { Ok(None) } else { Err(format!("{} has no client entry", dir.display())) };
     };

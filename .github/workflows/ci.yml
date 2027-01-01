@@ -137,6 +137,20 @@ jobs:
             HEXU_WASM_COUNTER="$counter" cargo test --locked --lib --features wasm-plugins \
               --config 'profile.dev.package."*".opt-level=2' plugin_wasm::tests::counter_round_trip -- --ignored --exact
           done
+      - name: Check out the dual-role Alias guest
+        if: matrix.name == 'linux'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/paseo-alias
+          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          path: .scratch/alias
+          persist-credentials: false
+      - name: Run Alias through the desktop Wasm client
+        if: matrix.name == 'linux'
+        working-directory: ${{ env.SOURCE }}
+        run: |
+          HEXU_WASM_ALIAS="$PWD/.scratch/alias" cargo test --locked --lib --features wasm-plugins \
+            --config 'profile.dev.package."*".opt-level=2' plugin_wasm::client::tests::alias_ -- --ignored --skip alias_timings
       - name: Run unit tests on Linux
         if: matrix.name == 'linux'
         working-directory: ${{ env.SOURCE }}

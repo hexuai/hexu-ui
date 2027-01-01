@@ -174,7 +174,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
 
     // Live alias expansion preview (from `paseo-alias`)
     let alias_preview = state
-        .use_builtin_aliases()
+        .use_draft_aliases()
         .then(|| expand_draft_alias(&state.aliases.aliases, &state.composer_text))
         .flatten();
 
