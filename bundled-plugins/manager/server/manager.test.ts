@@ -998,7 +998,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
   test("keeps the operating prompt compact and puts detail in the guide", () => {
     const prompt = buildManagerSystemPrompt([]);
     expect(prompt.length).toBeLessThan(3800);
-    for (const term of ["Ctrl+Space", "hexu service", "hexu doctor", "hexu config", "hexud", "Porffor",
+    for (const term of ["Ctrl+Space", "hexu service", "hexu doctor", "hexu config", "hexu-server", "Porffor",
       "Execution Timeline", "Arena", "Auto-optimize", "CUA", "manager_context_snapshot",
       "manager_list_settings", "dryRun: true", "manager_views_action", "Experimental",
       "Memory", "manager_memory_recall", "manager_memory_list", "manager_memory_remember",

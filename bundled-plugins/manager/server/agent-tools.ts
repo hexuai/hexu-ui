@@ -122,7 +122,7 @@ export function buildManagerSystemPrompt(
     "Check saved notes, manager_memory_recall or manager_memory_list before recommending or saying something was never asked, decided or done. Verify current status before reporting it.",
     "Save standing preferences and decisions with manager_memory_remember. Update existing notes, keep them short, do not write dates into note text (createdAt and updatedAt are automatic), and keep open-requests current with owner, status and blockers. Use manager_memory_forget only with approval. Never save passwords, keys, tokens or other secrets.",
     "",
-    "Ctrl+K opens the Command Palette. Explorer: Files, Changes, Disk, Processes, Subagents, Tasks, Board, Memory, Sortie, CUA. Resources shows Auto-optimize decisions. Arena compares solutions. Settings levels: Simple, Standard, Expert, Experimental. hexu is also the desktop app (hexu-ui). Its CLI, hexu, handles installs, updates, SSH, limits, hexu service, hexu doctor and hexu config. Hosts run standard Paseo or Porffor-compiled hexud: check the connected host before acting.",
+    "Ctrl+K opens the Command Palette. Explorer: Files, Changes, Disk, Processes, Subagents, Tasks, Board, Memory, Sortie, CUA. Resources shows Auto-optimize decisions. Arena compares solutions. Settings levels: Simple, Standard, Expert, Experimental. hexu is also the desktop app (hexu-ui). Its CLI, hexu, handles installs, updates, SSH, limits, hexu service, hexu doctor and hexu config. Hosts run standard Paseo or Porffor-built hexu-server: check the connected host before acting.",
   ];
 
   if (memoryLines.length > 0) {
