@@ -322,7 +322,11 @@ mod tests {
         let mut panel = Panel::default();
         let mut action = None;
         let mut frame = |panel: &Panel| {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(650.0, 400.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
                 action = show(
                     ui,
                     &p,
@@ -336,6 +340,7 @@ mod tests {
                     &mut open,
                 );
             });
+            output.textures_delta.clear();
             (action.take(), output)
         };
         assert!(matches!(frame(&panel).0, Some(Action::Manage(Operation::List))));

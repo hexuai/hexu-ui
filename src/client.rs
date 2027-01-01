@@ -38,7 +38,7 @@ mod file_delivery;
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{Address, check_address, shown_address};
 pub use commands::{ArchiveTarget, Presence, TerminalSlot, UiCommand};
-pub(crate) use commands::{CONNECTION_DROPPED, NOT_CONNECTED};
+pub(crate) use commands::{CONNECTION_DROPPED, NOT_CONNECTED, encode_plugin_storage};
 pub(crate) use events::ExplorerPrefetchResult;
 pub use events::{DaemonEvent, LiveItem, PluginNews, TimelinePage, TurnOutcome, deliver};
 #[cfg(not(target_arch = "wasm32"))]

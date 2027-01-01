@@ -668,6 +668,19 @@ pub(super) fn encode_explorer_prefetch(id: u64, cwd: &str, path: &str, directory
     crate::protocol::wrap_session(message)
 }
 
+pub(crate) fn encode_plugin_storage(
+    request_id: &str,
+    plugin_id: &str,
+    operation: &crate::protocol::plugin_storage::Operation,
+) -> String {
+    crate::protocol::wrap_session(serde_json::json!({
+        "type": "plugin.storage.manage.request",
+        "requestId": request_id,
+        "pluginId": plugin_id,
+        "operation": operation,
+    }))
+}
+
 pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     match cmd {
         UiCommand::SteerQueue(request) => Some(request.encode()),
@@ -856,7 +869,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         }))),
         UiCommand::PluginList => Some(build_plugin_list(&next_req_id("plist"))),
         UiCommand::PluginStorage { request_id, plugin_id, operation } => {
-            Some(crate::protocol::plugin_storage::request(&request_id, &plugin_id, &operation))
+            Some(encode_plugin_storage(&request_id, &plugin_id, &operation))
         }
         UiCommand::PluginEnable { plugin_id } => {
             Some(build_plugin_enable(send_id, &plugin_id))

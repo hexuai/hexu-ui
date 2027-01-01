@@ -349,7 +349,7 @@ impl LiveWsBackend {
             }
             UiCommand::SteerQueue(request) => self.send_raw(&request.encode()),
             UiCommand::PluginStorage { request_id, plugin_id, operation } => {
-                self.send_raw(&crate::protocol::plugin_storage::request(&request_id, &plugin_id, &operation));
+                self.send_raw(&crate::client::encode_plugin_storage(&request_id, &plugin_id, &operation));
                 self.pending.retain(|_, pending| !matches!(pending, PendingReq::PluginStorage(_)));
                 self.pending.insert(request_id, PendingReq::PluginStorage(plugin_id));
             }
@@ -698,10 +698,6 @@ impl LiveWsBackend {
                     && let Ok(info) = serde_json::from_value::<ServerInfo>(msg.clone())
                 {
                     self.connected = true;
-                    if info.features.plugin_storage {
-                        let request_id = self.next_req_id("plugins");
-                        self.send_raw(&crate::protocol::build_plugin_list(&request_id));
-                    }
                     let _ = tx.send(DaemonEvent::Connected(info));
                     self.request_snapshots();
                     let request = self.next_req_id("get-config");
@@ -732,24 +728,18 @@ impl LiveWsBackend {
                     let _ = tx.send(DaemonEvent::DaemonConfigSaveFailed { error: reason.to_owned(), profiles: false });
                 }
             }
-            "plugin.list.response" => {
-                if let Some(plugins) = payload.get("plugins").and_then(Value::as_array) {
-                    let plugins = plugins.iter().filter_map(|plugin| serde_json::from_value(plugin.clone()).ok()).collect();
-                    let _ = tx.send(DaemonEvent::PluginsListed(plugins));
-                }
-            }
             "plugin.storage.manage.response" => {
-                if let Ok(reply) = serde_json::from_value::<crate::protocol::plugin_storage::Reply>(payload.clone()) {
+                if let Ok(reply) = serde_json::from_value::<crate::protocol::plugin_storage::Reply>(msg.clone()) {
                     self.pending.remove(&reply.request_id);
                     let _ = tx.send(DaemonEvent::PluginStorage(reply));
                 }
             }
             "rpc_error" => {
-                if let Some(request_id) = payload.get("requestId").and_then(Value::as_str)
+                if let Some(request_id) = msg.get("requestId").and_then(Value::as_str)
                     && matches!(self.pending.get(request_id), Some(PendingReq::PluginStorage(_)))
                     && let Some(PendingReq::PluginStorage(plugin_id)) = self.pending.remove(request_id)
                 {
-                    let error = payload.get("error").and_then(Value::as_str).unwrap_or("Plugin storage request failed");
+                    let error = msg.get("error").and_then(Value::as_str).unwrap_or("Plugin storage request failed");
                     let _ = tx.send(DaemonEvent::PluginStorage(crate::protocol::plugin_storage::Reply {
                         request_id: request_id.to_owned(), plugin_id, result: None, error: Some(error.to_owned()),
                     }));
