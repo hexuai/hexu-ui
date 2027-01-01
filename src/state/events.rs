@@ -1873,6 +1873,10 @@ impl AppState {
                     let share = (total_bytes > 0).then(|| (bytes_sent as f64 / total_bytes as f64).min(1.0) as f32);
                     self.show_toast(self.upload_toast(&file_name, share));
                 }
+                DaemonEvent::ArtifactDownloaded(result) => match result {
+                    Ok(path) => self.show_toast(Toast::done("Artifact saved").detail(path.display().to_string())),
+                    Err(error) => self.show_toast(Toast::failed("Artifact download failed").detail(error)),
+                },
                 DaemonEvent::FileUploadFinished {
                     upload_id,
                     target,

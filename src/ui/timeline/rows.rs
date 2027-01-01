@@ -6,7 +6,10 @@ use super::messages::{
 use super::quotes::AssistantQuote;
 use super::tools::{show_reasoning, show_tool_call, show_tool_group};
 use super::work_card::{is_work_card_tool, show_work_card};
-use super::{FOOTER_HEIGHT, ICON_X, LABEL_X, RowContext, RowHeader, TOOL_ROW_HEIGHT, TimelineOpts, row_header};
+use super::{
+    FOOTER_HEIGHT, ICON_X, LABEL_X, RowContext, RowHeader, TOOL_ROW_HEIGHT, TimelineAction,
+    TimelineOpts, row_header,
+};
 use crate::config::{AgentStepsLevel, ChatDisplay};
 use crate::display::plural;
 use crate::icons::Icon;
@@ -798,6 +801,16 @@ fn show_row(
             find::enter_row(Some(row.id));
             let selection = if let Some(card) = crate::state::parse_goal_timeline_card(&md.source) {
                 show_assistant_goal_card(ui, row.id, &card, ctx)
+            } else if let Some(card) = crate::ui::file_delivery_card::parse(&md.source) {
+                let cwd = ctx.cwd.filter(|cwd| !cwd.trim().is_empty());
+                if crate::ui::file_delivery_card::show(ui, p, &card, cwd.is_some() && !cfg!(target_arch = "wasm32"))
+                    && let Some(cwd) = cwd
+                {
+                    *ctx.action.borrow_mut() = Some(TimelineAction::DownloadArtifact {
+                        cwd: cwd.to_owned(), path: card.path.into_owned(),
+                    });
+                }
+                None
             } else {
                 md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
                 md.active_selection_text(ui, ctx.agent_id)

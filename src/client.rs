@@ -30,6 +30,8 @@ mod streams;
 mod tp;
 #[cfg(not(target_arch = "wasm32"))]
 mod uploads;
+#[cfg(not(target_arch = "wasm32"))]
+mod file_delivery;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{Address, check_address, shown_address};
@@ -233,6 +235,15 @@ fn receive(requests: &mut Requests, message: &Value) -> (Vec<DaemonEvent>, Vec<S
     let text = json!({ "type": "session", "message": message }).to_string();
     let replies = handle_inbound_text(&text, &tx, &egui::Context::default(), requests);
     (rx.try_iter().collect(), replies.unwrap_or_default())
+}
+
+pub(crate) fn valid_artifact_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\\' | ':'))
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 #[cfg(all(test, target_os = "linux"))]

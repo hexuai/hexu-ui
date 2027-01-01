@@ -480,6 +480,9 @@ pub fn show_timeline_for(
         Some(TimelineAction::OpenAttachedFile(path)) => {
             open_attached_file(ui.ctx(), state, path);
         }
+        Some(TimelineAction::DownloadArtifact { cwd, path }) => {
+            state.send_cmd(crate::client::UiCommand::DownloadArtifact { cwd, path });
+        }
         Some(TimelineAction::Quote(text)) => {
             insert_quote_into_composer(state, &text);
         }
@@ -840,6 +843,9 @@ fn show_provider_subagent_timeline(
         }
         Some(TimelineAction::OpenAttachedFile(path)) => {
             open_attached_file(ui.ctx(), state, path);
+        }
+        Some(TimelineAction::DownloadArtifact { cwd, path }) => {
+            state.send_cmd(crate::client::UiCommand::DownloadArtifact { cwd, path });
         }
         Some(TimelineAction::Quote(text)) => {
             insert_quote_into_composer(state, &text);

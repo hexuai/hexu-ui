@@ -247,6 +247,7 @@ impl TurbopaseoClientSession {
                         .and_then(Value::as_u64)
                         .is_some_and(|limit| limit != 262144);
                     if !custom_limit
+                        && msg.get("binaryTransfer").is_none()
                         && let (Some(req), Some(cwd), Some(mode)) = (
                             msg.get("requestId").and_then(Value::as_str),
                             msg.get("cwd").and_then(Value::as_str),

@@ -333,6 +333,7 @@ pub enum DaemonEvent {
         bytes_sent: u64,
         total_bytes: u64,
     },
+    ArtifactDownloaded(Result<std::path::PathBuf, String>),
     FileUploadFinished {
         upload_id: u64,
         target: UploadTarget,

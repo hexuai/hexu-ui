@@ -28,6 +28,23 @@ use std::collections::HashMap;
 use crate::time::Instant;
 
 #[test]
+fn file_delivery_uses_generic_frames_to_preserve_chunk_parameters() {
+    let mut tp = TurbopaseoClientSession::with_version(3);
+    let mut message = serde_json::json!({
+        "type": "session",
+        "message": {
+            "type": "file_explorer_request", "requestId": "read",
+            "cwd": "/repo", "path": "out.bin", "mode": "file"
+        }
+    });
+    let frame = tp.encode_json_request(&message.to_string()).unwrap();
+    assert_eq!(frame[2], c2s::FILE_EXPLORER);
+    message["message"]["binaryTransfer"] = serde_json::json!({"offset": 0});
+    let frame = tp.encode_json_request(&message.to_string()).unwrap();
+    assert_eq!(frame[2], c2s::GENERIC);
+}
+
+#[test]
 fn iso_calendar_roundtrips_exact_timestamps() {
     for ts in [
         "2026-12-28T21:57:19.123Z",

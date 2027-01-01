@@ -57,6 +57,8 @@ pub(super) fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, inpu
 /// In-flight connection requests.
 #[derive(Default)]
 pub(super) struct Requests {
+    pub(super) artifact_download: Option<super::file_delivery::Download>,
+    pub(super) binary_file_transfer: bool,
     /// `clientSentAt` of the newest ping, and when it left.
     pub(super) ping: Option<(u64, Instant)>,
     pub(super) asks: HashMap<String, Ask>,
