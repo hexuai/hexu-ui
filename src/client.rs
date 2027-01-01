@@ -59,14 +59,15 @@ pub fn check_address(url: &str) -> Result<Address, &'static str> {
 
 #[cfg(target_arch = "wasm32")]
 pub fn shown_address(url: &str) -> String {
-    if let Ok(conn) = crate::connection::Connection::parse(url)
-        && !conn.rememberable()
-    {
-        let mut clean = conn.url.clone();
-        clean.set_query(None);
-        return clean.to_string();
+    match crate::connection::Connection::parse(url) {
+        Ok(conn) if !conn.rememberable() => {
+            let mut clean = conn.url;
+            clean.set_query(None);
+            clean.to_string()
+        }
+        Ok(_) => url.to_owned(),
+        Err(_) => "Invalid daemon address".into(),
     }
-    url.to_owned()
 }
 
 #[cfg(target_arch = "wasm32")]

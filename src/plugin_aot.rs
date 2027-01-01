@@ -3487,6 +3487,8 @@ pub struct AotPluginStatusView {
 }
 
 struct AotPluginEntry {
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-plugins"))]
+    wasm: Option<crate::plugin_wasm::Client>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     plugin: Option<Arc<CompiledClient>>,
     so_path: Option<PathBuf>,
@@ -3515,6 +3517,8 @@ struct AotPluginEntry {
 impl Default for AotPluginEntry {
     fn default() -> Self {
         Self {
+            #[cfg(all(target_arch = "wasm32", feature = "wasm-plugins"))]
+            wasm: None,
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             plugin: None,
             so_path: None,
@@ -3537,6 +3541,8 @@ impl Default for AotPluginEntry {
 impl AotPluginEntry {
     /// Unloads the library and pending runs but keeps the last output for the title.
     fn drop_library(&mut self) {
+        #[cfg(all(target_arch = "wasm32", feature = "wasm-plugins"))]
+        { self.wasm = None; }
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
             self.plugin = None;
@@ -4498,7 +4504,40 @@ impl AotPluginHost {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-plugins"))]
+    pub(crate) fn load_browser_wasm(&mut self, plugin_id: &str, bytes: &[u8]) {
+        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
+        entry.cached_checked = true;
+        match crate::plugin_wasm::Client::from_bytes(plugin_id, bytes) {
+            Ok(plugin) => {
+                entry.wasm = Some(plugin);
+                entry.status = AotLoadStatus::Loaded;
+            }
+            Err(error) => entry.status = AotLoadStatus::Failed(error),
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "wasm-plugins"))]
+    fn start_run(&mut self, plugin_id: &str, input: Arc<str>, ctx: &egui::Context) {
+        let Some(entry) = self.entries.get_mut(plugin_id) else { return };
+        let Some(plugin) = entry.wasm.as_mut() else { return };
+        let started = Instant::now();
+        let output = plugin.eval(&input);
+        entry.last_run = Some(started);
+        entry.running += 1;
+        let _ = self.done_tx.send(RunResult {
+            plugin_id: plugin_id.to_owned(),
+            epoch: entry.epoch,
+            cost: started.elapsed(),
+            output,
+        });
+        ctx.request_repaint();
+    }
+
+    #[cfg(not(any(
+        target_os = "linux", target_os = "macos", target_os = "windows",
+        all(target_arch = "wasm32", feature = "wasm-plugins")
+    )))]
     fn start_run(&mut self, _plugin_id: &str, _input: Arc<str>, _ctx: &egui::Context) {}
 
     /// Drains finished runs and returns emitted plugin effects.

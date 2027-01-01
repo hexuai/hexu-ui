@@ -30,9 +30,11 @@ Open `http://127.0.0.1:4173/` in a browser. The default WebSocket URL comes from
 
 Query parameters:
 
-- `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL.
-- `?renderer=webgpu` requires WebGPU without falling back to WebGL2.
-- `?renderer=webgl2` skips WebGPU fallback and runs on WebGL2 only.
+- `?url=wss://host:port/ws` overrides the initial daemon WebSocket URL. For a direct cross-origin connection, allow the app's HTTP origin in the daemon configuration.
+- Paste a protected relay pairing link in Connection settings, or paste its `#offer=…` fragment after the app URL. An encoded `relay://` address also works as `?url=`. The browser clears pairing material from the address bar after reading it and keeps it in memory for the tab.
+- `?renderer=webgpu` prefers WebGPU and falls back to WebGL2 if initialization fails.
+- `?renderer=webgl2` prefers WebGL2 and falls back to WebGPU if initialization fails.
+- `?renderer=auto` uses the default order, WebGL2 then WebGPU. The canvas reports the active backend in its `data-renderer` attribute.
 - `?theme=<name>` sets the initial theme using any desktop theme name (`light`, `dark`, `midnight`, `liquid-glass`, `vista-aero`, `win2k`, `winxp`, `macos9`, etc.; defaults to Light).
 - `?demo` starts the [demo](#demo) and ignores `?url`.
 
@@ -45,6 +47,22 @@ Query parameters:
 Configure your reverse proxy to serve `builds/hexu-ui-web/` (`index.html`, `hexu_ui_web.js`, `hexu_ui_web_bg.wasm`) with `application/wasm` for `.wasm` files. Proxy WebSocket upgrades on the same origin's `/ws` path to `hexu-server`.
 
 If the static file handler omits the `application/wasm` MIME type, the generated JavaScript loader falls back to `ArrayBuffer` instantiation.
+
+## Wasm plugins
+
+Copy the client component of a locally available ABI 1 plugin into the browser
+bundle by passing its directory. The matching server plugin must be enabled
+on the connected daemon.
+
+```sh
+bun web/build.ts --serve --daemon http://127.0.0.1:6767 --wasm-plugin ../alias
+```
+
+For Alias, try `/alias add webcheck Hello from the browser` in a workspace,
+then run `/webcheck` in an agent conversation. The browser uses the packaged
+client Wasm while the daemon reads and saves the alias settings. Use
+`--wasm-plugin` again to make another local client component available.
+The browser does not compile clients from daemon file paths.
 
 ## Verification
 
@@ -60,8 +78,18 @@ Or directly:
 cargo test --locked web::
 ```
 
+Run the real-browser smoke test on Linux with Chromium dependencies, a virtual
+display, and Mesa Vulkan installed.
+
+```sh
+npm install --no-save --no-package-lock playwright@1.60.0 @getpaseo/relay@0.23.3
+npx playwright install --with-deps --no-shell chromium
+PLAYWRIGHT_MODULE="$PWD/node_modules/playwright/index.mjs" \
+HEXU_RELAY_MODULE="$PWD/node_modules/@getpaseo/relay/dist/e2ee.js" xvfb-run -a bun web/smoke.ts
+```
+
 ## Current limitations
 
-- The browser uses the Paseo adapter's JSON WebSocket protocol through the gateway. Negotiated binary framing and relay tunnels are native-only.
+- The browser uses the Paseo adapter's JSON WebSocket protocol through the gateway. Protected relay connections carry the same JSON protocol inside encrypted WebSocket frames.
 - Desktop OS subsystems (local SQLite caches, PTY/Ghostty terminals, embedded Chromium CDP browser, local MicroVMs, native dictation/audio, compiled AOT plugins, and self-updates) are stubbed in the browser build.
 - Daemon passwords entered in the browser stay in memory for the current tab only and are never persisted or logged.

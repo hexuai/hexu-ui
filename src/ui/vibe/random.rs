@@ -190,7 +190,7 @@ impl RandomStyle {
 fn default_seed() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    if let Ok(elapsed) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+    if let Ok(elapsed) = crate::time::SystemTime::now().duration_since(crate::time::UNIX_EPOCH) {
         hasher.write_u128(elapsed.as_nanos());
     }
     hasher.finish().max(1)

@@ -102,8 +102,25 @@ jobs:
           CARGO_PROFILE_WASM_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
           CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
         run: make web
-      - name: Verify the browser app
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+      - name: Install Chromium and a virtual display
         run: |
-          test -s builds/hexu-ui-web/index.html
-          test -s builds/hexu-ui-web/hexu_ui_web.js
-          test -s builds/hexu-ui-web/hexu_ui_web_bg.wasm
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers xvfb xauth
+          npm install --prefix "$RUNNER_TEMP/hexu-browser" --no-audit --no-fund playwright@1.60.0 @getpaseo/relay@0.23.3
+          node "$RUNNER_TEMP/hexu-browser/node_modules/playwright/cli.js" install --with-deps --no-shell chromium
+          echo "HEXU_RELAY_MODULE=$RUNNER_TEMP/hexu-browser/node_modules/@getpaseo/relay/dist/e2ee.js" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/hexu-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+      - name: Check out the Alias guest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/paseo-alias
+          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          persist-credentials: false
+          path: .scratch/browser-alias
+      - name: Boot and render the browser app
+        env:
+          HEXU_ALIAS_PLUGIN: ${{ github.workspace }}/.scratch/browser-alias
+        run: xvfb-run -a bun web/smoke.ts

@@ -56,7 +56,6 @@ struct RelayOffer {
 #[cfg(not(target_arch = "wasm32"))]
 const TURBOPASEO_WS_PROTOCOL: &str = "turbopaseo";
 
-#[cfg(not(target_arch = "wasm32"))]
 pub const MISSING_RELAY_KEY: &str =
     "This relay host is missing its encryption key. Re-pair the host or paste its pairing link in Connection settings.";
 
