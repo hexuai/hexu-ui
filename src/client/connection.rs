@@ -450,6 +450,9 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                     pending_ops.push(TpC2sOp::RawJson(requests.archive(target)));
                                 }
                                 UiCommand::Ask(ask) => {
+                                    if matches!(ask, Ask::ListQuestions { .. }) {
+                                        requests.asks.retain(|_, ask| !matches!(ask, Ask::ListQuestions { .. }));
+                                    }
                                     let req_id = next_req_id("ask");
                                     let payload = ask.message(&req_id);
                                     requests.asks.insert(req_id, ask);

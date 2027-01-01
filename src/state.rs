@@ -543,6 +543,7 @@ pub struct AppState {
     pub slash_commands: HashMap<crate::ask::CommandTarget, crate::answers::SlashCommands>,
     pub file_hits: crate::answers::FileHits,
     /// What each agent left running, by agent.
+    pub(crate) question_queue: crate::ui::question_queue::QuestionQueue,
     pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
     /// Background work that was asked to stop.
     pub stopping_work: HashSet<String>,
@@ -953,6 +954,7 @@ impl AppState {
             queue: crate::queue::MessageQueue::default(),
             slash_commands: HashMap::new(),
             file_hits: crate::answers::FileHits::default(),
+            question_queue: Default::default(),
             background_work: HashMap::new(),
             stopping_work: HashSet::new(),
             activity_inspector: Default::default(),

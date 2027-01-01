@@ -399,6 +399,10 @@ impl AppState {
                     self.show_toast(Toast::failed("Terminal action failed").detail(reason));
                 }
             }
+            Ask::ListQuestions { generation, .. } => self.question_queue.listed(generation, output),
+            Ask::AnswerQuestion { agent_id, question_id, answer } => {
+                self.question_queue.answered(&agent_id, &question_id, answer, output);
+            }
             Ask::BackgroundWork { agent_id } => match output {
                 Ok(answer) => self.take_background_work(agent_id, list(&answer, "items")),
                 Err(reason) => self.keep_unchecked_tab(&agent_id, &reason),

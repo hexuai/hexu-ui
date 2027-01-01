@@ -100,6 +100,16 @@ impl Ask {
                 "terminalId": terminal_id,
                 "action": owner.map_or_else(|| json!("promote"), |owner| json!(owner)),
             }),
+            Self::ListQuestions { agent_id, .. } => json!({
+                "type": "agent.questions.list.request",
+                "agentId": agent_id,
+            }),
+            Self::AnswerQuestion { agent_id, question_id, answer } => json!({
+                "type": "agent.questions.answer.request",
+                "agentId": agent_id,
+                "questionId": question_id,
+                "answer": answer,
+            }),
             Self::BackgroundWork { agent_id } => json!({
                 "type": "agent.background_work.list.request",
                 "agentId": agent_id,
