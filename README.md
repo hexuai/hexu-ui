@@ -23,8 +23,8 @@ Build and test from a checkout using `gust` (or plain `cargo`):
 ```sh
 git clone https://github.com/maci0/hexu-ui.git
 cd hexu-ui
-HOME=/home/maci gust cargo test --locked -j 64
-HOME=/home/maci gust cargo run --release --locked --bin hexu-ui -j 64
+gust cargo test --locked -j 64
+gust cargo run --release --locked --bin hexu-ui -j 64
 ```
 
 To enable native embedded terminals, build `libghostty-vt` once before compiling:

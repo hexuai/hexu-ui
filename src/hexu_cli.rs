@@ -825,7 +825,12 @@ fn path_looks_like_hexu(path: &Path) -> bool {
         .and_then(OsStr::to_str)
         .is_some_and(|name| {
             let lower = name.to_ascii_lowercase();
-            lower == "hexud" || lower.starts_with("hexud.") || lower.starts_with("hexud-")
+            lower == "hexud"
+                || lower.starts_with("hexud.")
+                || lower.starts_with("hexud-")
+                || lower == "hexu-server"
+                || lower.starts_with("hexu-server.")
+                || lower.starts_with("hexu-server-")
         })
 }
 
