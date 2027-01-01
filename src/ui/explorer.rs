@@ -37,7 +37,7 @@ use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, TextButton,
-    cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
+    cached_no_wrap_galley, confirm_removal, context_menu, copy_button, dialog_backdrop, diff_sign_width,
     empty_state, hairline, has_open_menu, label_at, menu_row, menu_separator, muted,
     name_button, neutral_fill, paint_cached_text, paint_file_icon, paint_focus_ring, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
@@ -2399,12 +2399,25 @@ fn show_changes_filter_strip(
     changed
 }
 
-/// Compact review progress row. Returns true when the user clicks Reset to clear reviewed marks.
+/// Compact review progress row. Returns true once the user confirms that the reviewed marks go.
 fn show_review_progress(ui: &mut Ui, p: &Palette, reviewed: usize, total: usize) -> bool {
     if total == 0 {
         return false;
     }
-    let mut clear = false;
+    let asking = ui.scope_id().with("ask_reset_reviewed");
+    if ui.data(|d| d.get_temp::<bool>(asking)).is_some() {
+        let answer = ui
+            .horizontal_wrapped(|ui| {
+                ui.add_space(MARGIN);
+                ui.label(muted(p, format!("Clear {}?", crate::display::plural(reviewed, "review mark"))));
+                confirm_removal(ui, p, "Clear marks")
+            })
+            .inner;
+        if answer.is_some() {
+            ui.data_mut(|d| d.remove::<bool>(asking));
+        }
+        return answer == Some(true);
+    }
     let width = ui.available_width();
     let (slot, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
     let cy = slot.center().y;
@@ -2448,7 +2461,8 @@ fn show_review_progress(ui: &mut Ui, p: &Palette, reviewed: usize, total: usize)
     );
     name_button(ui, p, &clear_resp, "Reset reviewed files");
     if clear_resp.clicked() {
-        clear = true;
+        ui.data_mut(|d| d.insert_temp(asking, true));
+        ui.ctx().request_repaint();
     }
     tooltip(clear_resp, p, "Clear all reviewed checkmarks", None);
 
@@ -2462,7 +2476,7 @@ fn show_review_progress(ui: &mut Ui, p: &Palette, reviewed: usize, total: usize)
         let frac = (reviewed as f32 / total as f32).clamp(0.0, 1.0);
         paint_meter(ui, p, bar, frac, p.diff_add_text);
     }
-    clear
+    false
 }
 
 /// Paints a 5-block GitHub-style proportional diffstat bar, right-aligned at `right`,
@@ -3689,6 +3703,48 @@ impl DiffLayout<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resetting_review_marks_asks_first() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let frame = |events: Vec<egui::Event>| {
+            let mut cleared = false;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(280.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| cleared = show_review_progress(ui, &p, 2, 3));
+            });
+            out.textures_delta.clear();
+            (out, cleared)
+        };
+        // Whether clicking the button `name` clears the marks.
+        let click = |name: &str| {
+            let (out, _) = frame(Vec::new());
+            let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            let bounds = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(name))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("no button {name}"));
+            let pos = Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true), button(false)]).1
+        };
+        assert!(!click("Reset reviewed files"));
+        assert!(!click("Keep"));
+        assert!(!click("Reset reviewed files"));
+        assert!(click("Clear marks"));
+    }
     use crate::diff_cache::{ProcessFoldMode, ProcessGroupMode, ProcessQuickFilter, ProcessSort};
     use crate::processes::{Owner, ProcessInfo};
 
