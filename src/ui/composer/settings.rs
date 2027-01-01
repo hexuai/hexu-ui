@@ -3,7 +3,7 @@ use super::daybreak::{
     daybreak_unavailable_mode_row,
 };
 use super::plugins::{aot_select_tooltip, parse_max_percent, parse_trailing_percent};
-use super::usage::{account_gauge, api_session_metrics, show_api_session_summary};
+use super::usage::{account_gauge, account_tooltip, api_session_metrics, show_api_session_summary};
 use super::{
     Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_pills,
     model_usage_row_height, options_menu_pill, permission_mode_menu_rows,
@@ -230,11 +230,6 @@ pub(super) fn show_agent_settings(
         pills.len() - 1
     };
 
-    let microvm_at = agent.microvm.as_ref().map(|chip| {
-        pills.push(chip.pill());
-        pills.len() - 1
-    });
-
     let thinking = model
         .and_then(|m| m.thinking_options.as_deref())
         .unwrap_or(&[]);
@@ -297,7 +292,7 @@ pub(super) fn show_agent_settings(
             tooltip: match account {
                 Some(acc) => {
                     let detail = chat_account_detail(agent, acc);
-                    format!("Account: {base} · {detail}")
+                    format!("Account: {base}\n{detail}")
                 }
                 None => format!("Account: {base}"),
             },
@@ -352,6 +347,11 @@ pub(super) fn show_agent_settings(
         });
         pills.len() - 1
     });
+    let microvm_at = agent.microvm.as_ref().map(|chip| {
+        pills.push(chip.pill());
+        pills.len() - 1
+    });
+
     let widths = fit_pills(ui, &pills);
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
@@ -403,7 +403,6 @@ pub(super) fn show_agent_settings(
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
         }
     });
-    let microvm = microvm_at.zip(agent.microvm.as_ref()).map(|(i, chip)| chip.show(ui, p, &pills[i], widths[i]));
     if let Some(i) = thinking_at {
         let mut thinking_style = style(i);
         thinking_style.menu_width = crate::ui::widgets::thinking_menu_width();
@@ -693,7 +692,7 @@ pub(super) fn show_agent_settings(
     {
         *toggle_daybreak = Some(!db.requested);
     }
-    microvm
+    microvm_at.zip(agent.microvm.as_ref()).map(|(i, chip)| chip.show(ui, p, &pills[i], widths[i]))
 }
 
 /// Renders the Mode picker menu rows, adding an interactive Daybreak toggle for eligible Codex
@@ -723,11 +722,11 @@ fn composer_mode_menu(
 }
 
 fn chat_account_detail(agent: &AgentSettings<'_>, account: &SubscriptionAccount) -> String {
-    let mut detail = account_detail(account);
+    let mut detail = account_tooltip(account);
     if account.is_api() && agent.account == Some(account.id.as_str()) {
         for (label, value) in api_session_metrics(agent.session_metrics) {
             if let Some(value) = value {
-                detail.push_str(&format!(" · Session {label}: {value}"));
+                detail.push_str(&format!("\nSession {label}: {value}"));
             }
         }
     }

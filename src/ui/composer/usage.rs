@@ -520,15 +520,23 @@ pub(crate) fn picker_summary(account: &SubscriptionAccount) -> Option<String> {
 
 /// Account details shared by the chat and new-workspace pickers.
 pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
+    account_details(account, " · ")
+}
+
+pub(super) fn account_tooltip(account: &SubscriptionAccount) -> String {
+    account_details(account, "\n")
+}
+
+fn account_details(account: &SubscriptionAccount, separator: &str) -> String {
     let problem = if account.paused() { Some("Disabled".to_owned()) } else { account.problem() };
     if account.is_api() {
         let mut detail = String::from("API account");
         if let Some(problem) = problem {
-            detail.push_str(&format!(" · {problem}"));
+            detail.push_str(&format!("{separator}{problem}"));
         }
         if let Some(spent) = account.spent {
             let cost = crate::ui::timeline_tasks::format_cost(spent);
-            detail.push_str(&format!(" · {cost} est. this billing cycle"));
+            detail.push_str(&format!("{separator}{cost} est. this billing cycle"));
         }
         return detail;
     }
@@ -564,7 +572,7 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
     if parts.is_empty() {
         "No usage data".to_owned()
     } else {
-        parts.join(" · ")
+        parts.join(separator)
     }
 }
 
@@ -677,6 +685,10 @@ mod tests {
             assert!(texts.contains(&expected), "missing {expected}: {texts:?}");
         }
         assert!(texts.iter().any(|text| text.contains("Extra usage on")));
+        assert_eq!(
+            account_tooltip(&account),
+            "5-hour 5% left\nWeekly 10% left\n10 credits left\nExtra usage on · 1.20 USD spent of 5.00 USD\nPro"
+        );
         output.drop_without_applying_deltas();
     }
 
