@@ -656,6 +656,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if let Some(notice) = media::take_notice(&ctx) {
         state.show_toast(Toast::done(notice));
     }
+    crate::transcript_export::advance(state, &ctx);
     if let Some(notice) = crate::browser::take_pending_toast(&ctx) {
         state.show_toast(notice);
     }

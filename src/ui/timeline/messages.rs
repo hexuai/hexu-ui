@@ -1165,7 +1165,7 @@ pub(super) fn show_message_footer(
     copy_button(&mut child, p, "Copy message", source);
     copy_message_link(&mut child, p, ctx.agent_id, row_id);
     let quote_row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
-    if ctx.opts.quote_actions
+    if (ctx.opts.quote_actions || AssistantQuote::has_row_selection(ui, quote_row))
         && let (_, Some(text)) = AssistantQuote::show_button(&mut child, p, quote_row, source)
     {
         *ctx.action.borrow_mut() = Some(TimelineAction::Quote(text));

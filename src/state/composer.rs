@@ -40,28 +40,33 @@ pub(super) struct UnansweredEntry {
 }
 
 impl AppState {
-    /// Ordered user message history (oldest to newest) for Up/Down composer recall.
-    pub fn composer_history_for(&self, agent_id: &str) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        if let Some(tl) = self.timelines.get(agent_id) {
-            for row in &tl.rows {
-                if let TimelineRowKind::User { text, .. } = &row.kind {
-                    let t = text.trim();
-                    if !t.is_empty() && out.last().map(String::as_str) != Some(t) {
-                        out.push(text.clone());
+    fn loaded_prompt_history(&self, agent_id: &str) -> crate::prompt_recall::PromptRecall {
+        crate::prompt_recall::PromptRecall::from_history(
+            self.timelines.get(agent_id).into_iter().flat_map(|timeline| {
+                timeline.rows.iter().rev().filter_map(|row| match &row.kind {
+                    TimelineRowKind::User { text, sent: None, .. } if !text.trim().is_empty() => {
+                        Some(text.as_str())
                     }
-                }
-            }
-        }
-        if let Some(sent) = self.sent_history.get(agent_id) {
-            for text in sent {
-                let t = text.trim();
-                if !t.is_empty() && out.last().map(String::as_str) != Some(t) {
-                    out.push(text.clone());
-                }
-            }
-        }
-        out
+                    _ => None,
+                })
+            }),
+        )
+    }
+
+    pub(crate) fn recall_prompt(&mut self, agent_id: &str, older: bool) -> bool {
+        let fallback;
+        let history = if let Some(history) = self.sent_history.get(agent_id) {
+            history
+        } else {
+            fallback = self.loaded_prompt_history(agent_id);
+            &fallback
+        };
+        history.step(
+            older,
+            &mut self.history_cursor,
+            &mut self.history_saved_draft,
+            &mut self.composer_text,
+        )
     }
 
     /// Saves the current composer draft under `prev_id` and restores the draft for `next_id`.
@@ -351,15 +356,6 @@ impl AppState {
         draft: ComposerDraft,
         behavior: SendBehavior,
     ) {
-        let raw_trimmed = draft.text.trim();
-        if !raw_trimmed.is_empty() {
-            for target_id in &targets {
-                let hist = self.sent_history.entry(target_id.clone()).or_default();
-                if hist.last().map(String::as_str) != Some(raw_trimmed) {
-                    hist.push(raw_trimmed.to_owned());
-                }
-            }
-        }
         let images: Vec<(String, String)> = draft.images.iter()
             .map(|im| (im.base64_png.clone(), "image/png".to_owned()))
             .collect();
@@ -448,6 +444,15 @@ impl AppState {
             return false;
         }
 
+        if !draft.text.trim().is_empty() {
+            if let Some(history) = self.sent_history.get_mut(&agent_id) {
+                history.push(&draft.text);
+            } else {
+                let mut history = self.loaded_prompt_history(&agent_id);
+                history.push(&draft.text);
+                self.sent_history.insert(agent_id.clone(), history);
+            }
+        }
         self.track_manager_prompt(&agent_id, &client_message_id);
         let user_images: Vec<UserImage> = draft.images.iter().map(UserImage::from_pasted).collect();
         self.unanswered.insert(
@@ -608,6 +613,9 @@ impl AppState {
             self.drafts.insert(id.clone(), message);
         } else {
             let (text, sent_id) = sent_prompt.unwrap_or_else(|| (message.text.trim().to_owned(), self.new_message_id()));
+            if !message.text.trim().is_empty() {
+                self.sent_history.entry(id.clone()).or_default().push(&message.text);
+            }
             // The history may have come before this answer, with the message in it.
             let is_shown = self.timelines.get(&id).is_some_and(|tl| tl.last_user_row.is_some());
             if !is_shown && (!text.is_empty() || !message.images.is_empty()) {

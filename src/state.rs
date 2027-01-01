@@ -432,9 +432,10 @@ pub struct AppState {
     pub composer_text: String,
     pub pasted_images: Vec<PastedImage>,
     pub drafts: HashMap<String, ComposerDraft>,
+    pub(crate) transcript_export: Option<crate::transcript_export::PendingExport>,
     /// Per-agent messages sent during this session, for Up/Down history recall.
-    pub sent_history: HashMap<String, Vec<String>>,
-    /// Current Up/Down history index for active agent.
+    pub(crate) sent_history: HashMap<String, crate::prompt_recall::PromptRecall>,
+    /// Current Up/Down history position, counting back from the newest prompt.
     pub history_cursor: Option<usize>,
     /// Draft stashed before Up-arrow history navigation.
     pub history_saved_draft: String,
@@ -856,6 +857,7 @@ impl AppState {
             composer_text: String::new(),
             pasted_images: Vec::new(),
             drafts: HashMap::new(),
+            transcript_export: None,
             sent_history: HashMap::new(),
             history_cursor: None,
             history_saved_draft: String::new(),
@@ -1668,6 +1670,7 @@ impl AppState {
         self.broadcast.clear();
         self.last_connected_hostname = None;
         self.selected_agent_id = None;
+        self.transcript_export = None;
         self.sent_history.clear();
         self.history_cursor = None;
         self.history_saved_draft.clear();
