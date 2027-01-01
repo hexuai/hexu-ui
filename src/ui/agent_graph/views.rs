@@ -7,11 +7,12 @@ use egui::{StrokeKind, pos2, vec2};
 use std::hash::{Hash, Hasher};
 
 mod art;
+pub(super) mod platinum;
 
 const MODES: [(GraphMode, Icon, &str, &str); 5] = [
     (GraphMode::Classic, Icon::Globe, "Classic", "Galaxy and replay"),
     (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
-    (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop icons"),
+    (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop and replay"),
     (GraphMode::Sortie, Icon::Server, "Sortie", "Context and activity"),
     (GraphMode::Spydr, Icon::Hive, "Hive", "Parent connections"),
 ];
