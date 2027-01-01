@@ -2,7 +2,7 @@
 
 ## Tooling, performance, and safety
 
-- Build and test `--locked` (`HOME=/home/maci gust cargo test --locked -j 64`). After editing `src/protocol.rs` or `src/turbopaseo.rs`, also run `cargo test --locked` in `mobile/`.
+- Build and test `--locked` (`gust cargo test --locked -j 64`). After editing `src/protocol.rs` or `src/turbopaseo.rs`, also run `cargo test --locked` in `mobile/`.
 - Only `Cargo.lock` pins `fastframe-*`; update deliberately in a dedicated commit.
 - UI code reaches a backend only via `UiCommand`/`DaemonEvent`; keep wire messages in `src/client/`.
 - Whole-frame UI-thread budget is 1 ms p50/p95. Lists must scale with visible rows, never total length.

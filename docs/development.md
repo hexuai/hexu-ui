@@ -12,8 +12,8 @@
 Run desktop and mobile unit tests:
 
 ```sh
-HOME=/home/maci gust cargo test --locked -j 64
-HOME=/home/maci gust cargo test --manifest-path mobile/Cargo.toml --locked -j 64
+gust cargo test --locked -j 64
+gust cargo test --manifest-path mobile/Cargo.toml --locked -j 64
 ```
 
 Run the WebAssembly host tests and build the browser bundle:

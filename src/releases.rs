@@ -21,7 +21,7 @@ use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const TAG: Option<&str> = option_env!("HEXU_UI_RELEASE");
 /// Names a server that stands in for GitHub, for tests. Any build is older than its releases.
 const STAND_IN: &str = "HEXU_UI_GITHUB";
-const REPO: &str = "maci0/hexu";
+const REPO: &str = "maci0/hexu-ui";
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a check that failed, for example without a network.
