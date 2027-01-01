@@ -44,7 +44,11 @@ Query parameters:
 
 ## Same-origin deployment
 
-Configure your reverse proxy to serve `builds/hexu-ui-web/` (`index.html`, `hexu_ui_web.js`, `hexu_ui_web_bg.wasm`) with `application/wasm` for `.wasm` files. Proxy WebSocket upgrades on the same origin's `/ws` path to `hexu-server`.
+Deploy the entire `builds/hexu-ui-web/` directory. The browser loads `index.html`,
+`hexu_ui_web.js`, `hexu_ui_web_bg.wasm`, and `wasm-plugins.json`. Keep the plugin
+inventory even when it is empty, along with any plugin files it lists.
+Serve `.wasm` files with `application/wasm` and proxy WebSocket upgrades on the
+same origin's `/ws` path to `hexu-server`.
 
 If the static file handler omits the `application/wasm` MIME type, the generated JavaScript loader falls back to `ArrayBuffer` instantiation.
 
