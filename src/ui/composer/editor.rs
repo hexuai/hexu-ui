@@ -147,7 +147,7 @@ fn handle_history_keys(
     if !has_arrow {
         return false;
     }
-    let plain = |m: Modifiers| !(m.shift || m.command || m.alt);
+    let plain = |m: Modifiers| !(m.shift || m.command || m.alt || m.ctrl);
     let cursor = cursor_char_index(ui.ctx(), id);
     let can_up = state.composer_text.is_empty()
         || state.history_cursor.is_some()
@@ -155,42 +155,24 @@ fn handle_history_keys(
     let can_down = state.history_cursor.is_some()
         && (state.composer_text.is_empty() || cursor_on_last_line(&state.composer_text, cursor));
 
-    let up = can_up && ui.input_mut(|i| take_key(&mut i.events, Key::ArrowUp, plain));
-    let down = !up && can_down && ui.input_mut(|i| take_key(&mut i.events, Key::ArrowDown, plain));
-    if !up && !down {
+    let pressed = |key| {
+        ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: pressed_key, pressed: true, modifiers, ..
+                } if *pressed_key == key && plain(*modifiers))
+            })
+        })
+    };
+    let up = can_up && pressed(Key::ArrowUp);
+    let down = !up && can_down && pressed(Key::ArrowDown);
+    if !(up || down) || !state.recall_prompt(agent_id, up) {
         return false;
     }
-
-    let history = state.composer_history_for(agent_id);
-    if history.is_empty() {
-        return false;
-    }
-    if up {
-        let next_idx = match state.history_cursor {
-            None => {
-                state.history_saved_draft = state.composer_text.clone();
-                history.len() - 1
-            }
-            Some(idx) => idx.saturating_sub(1),
-        };
-        state.history_cursor = Some(next_idx);
-        state.composer_text = history[next_idx].clone();
-        set_cursor_to_end(ui.ctx(), id, &state.composer_text);
-        return true;
-    }
-    if down && let Some(idx) = state.history_cursor {
-        if idx + 1 < history.len() {
-            let next_idx = idx + 1;
-            state.history_cursor = Some(next_idx);
-            state.composer_text = history[next_idx].clone();
-        } else {
-            state.history_cursor = None;
-            state.composer_text = std::mem::take(&mut state.history_saved_draft);
-        }
-        set_cursor_to_end(ui.ctx(), id, &state.composer_text);
-        return true;
-    }
-    false
+    let key = if up { Key::ArrowUp } else { Key::ArrowDown };
+    ui.input_mut(|i| take_key(&mut i.events, key, plain));
+    set_cursor_to_end(ui.ctx(), id, &state.composer_text);
+    true
 }
 
 /// The message editor. Returns how to send the message if a send shortcut was pressed.

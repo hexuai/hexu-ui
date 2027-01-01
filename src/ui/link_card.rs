@@ -111,6 +111,15 @@ fn preview(ctx: &egui::Context, link: &str, cwd: &str) -> Option<Arc<Preview>> {
     Some(entry)
 }
 
+/// Concise hover hint for local / `file://` links.
+pub(crate) fn file_link_hover_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Click to view in hexu · Cmd+Click to open externally"
+    } else {
+        "Click to view in hexu · Ctrl+Click to open externally"
+    }
+}
+
 pub(crate) fn link_tooltip(resp: Response, p: &Palette, link: &str, cwd: Option<&str>) {
     if link.is_empty() {
         return;
@@ -124,9 +133,49 @@ pub(crate) fn link_tooltip(resp: Response, p: &Palette, link: &str, cwd: Option<
         if let Some((_, Some(target))) = entry.as_ref().and_then(|e| e.ready.get()) {
             ui.set_max_width(WIDTH.min(ui.ctx().content_rect().width() - 24.0).max(1.0));
             egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| show_card(ui, p, target));
+        } else if crate::browser::is_file_url(link) {
+            show_file_url_tooltip(ui, p, link);
         } else {
             tooltip_text(ui, p, link, None);
         }
+    });
+}
+
+fn show_file_url_tooltip(ui: &mut Ui, p: &Palette, link: &str) {
+    let p = &p.on_own_surface();
+    let max_width = WIDTH.min(ui.ctx().content_rect().width() - 24.0).max(1.0);
+    ui.set_max_width(max_width);
+    let display = if let Some(path) = crate::browser::parse_file_url(link) {
+        let base = home_relative(&path);
+        match crate::browser::parse_line_anchor(link) {
+            Some(crate::browser::LineAnchor {
+                start,
+                end: Some(end),
+            }) => {
+                format!("{base}#L{start}-L{end}")
+            }
+            Some(crate::browser::LineAnchor { start, end: None }) => format!("{base}#L{start}"),
+            None => base,
+        }
+    } else {
+        link.trim().to_owned()
+    };
+    let hint = if crate::browser::is_remote_host(ui.ctx()) {
+        "Remote host file"
+    } else {
+        file_link_hover_hint()
+    };
+    egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let width = ui.available_width();
+        ui.label(wrapped_galley(ui, &display, ui_mono(11.5), p.foreground, width));
+        ui.label(wrapped_galley(
+            ui,
+            hint,
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+            width,
+        ));
     });
 }
 
@@ -411,6 +460,15 @@ fn show_card(ui: &mut Ui, p: &Palette, target: &Target) {
     }
     let path = home_relative(&target.path);
     ui.label(wrapped_galley(ui, &path, ui_mono(11.0), p.foreground_muted, width));
+    if !crate::browser::is_remote_host(ui.ctx()) {
+        ui.label(wrapped_galley(
+            ui,
+            file_link_hover_hint(),
+            ui_font(Weight::Regular, 11.0),
+            p.foreground_extra_muted,
+            width,
+        ));
+    }
 }
 
 /// A line that is too long ends with a mark, like other text that was cut.

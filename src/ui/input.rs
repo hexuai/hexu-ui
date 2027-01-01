@@ -294,6 +294,7 @@ pub(super) fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<
         || state.account_dialog.is_some()
         || bug_reports::is_question_open(state)
         || explorer::is_diff_open(state)
+        || super::turn_changes::preview(ctx).is_some()
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || crate::markdown::is_file_preview_open(ctx)

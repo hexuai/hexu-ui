@@ -49,15 +49,16 @@ pub fn show_timeline_for(
     pane_id: Option<u64>,
     is_active_pane: bool,
 ) {
-    if opts.quote_actions || state.manager_available() {
-        ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
-    }
+    ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
     if is_active_pane
         && let Some((parent_id, subagent_id)) = state.viewing_provider_subagent.clone()
         && parent_id == agent_id
     {
         show_provider_subagent_timeline(ui, state, opts, &parent_id, &subagent_id);
         return;
+    }
+    if is_active_pane {
+        quote_selection_shortcut(ui, state, &agent_id);
     }
     let p = state.palette;
     let anim_time = state.anim_time();
@@ -77,6 +78,7 @@ pub fn show_timeline_for(
         .flatten();
     let overview_shown =
         pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
+    let fork_turn = crate::ui::turn_navigation::can_fork(state, &agent_id);
     let timeline = state.timelines.get_mut(&agent_id);
     if let Some(tl) = &timeline
         && tl.rows.is_empty()
@@ -99,8 +101,12 @@ pub fn show_timeline_for(
         return;
     };
 
-    let mut pending_jump = None;
-    let mut seek_older = false;
+    let previous = crate::ui::turn_navigation::resolve_previous_turn(
+        &mut state.pending_previous_turn, &agent_id, tl, is_active_pane,
+    );
+    let mut pending_jump = previous.row;
+
+    let mut seek_older = previous.fetch;
     if is_active_pane
         && let Some((target, row_id)) = &state.pending_timeline_jump
         && target == &agent_id
@@ -137,6 +143,8 @@ pub fn show_timeline_for(
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
     if let Some(row_id) = pending_jump {
+        tl.restoring = None;
+        tl.stick_to_bottom = false;
         execution_selection.set(Some(row_id));
         execution_jump.set(Some(row_id));
         toggled.set(true);
@@ -153,6 +161,8 @@ pub fn show_timeline_for(
         .get(&agent_id)
         .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
+        turn_navigation: is_active_pane,
+        fork_turn: is_active_pane && fork_turn,
         p: &p,
         agent_id: &agent_id,
         agents: &state.agents,
@@ -462,6 +472,11 @@ pub fn show_timeline_for(
         Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
             apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
+        Some(TimelineAction::PreviousTurn(row)) => {
+            state.jump_to_previous_turn(&agent_id, row);
+            ui.ctx().request_repaint();
+        }
+        Some(TimelineAction::ForkTurn(message_id)) => state.fork_turn(&agent_id, message_id),
         Some(TimelineAction::StopAgent) => {
             state.stop_agent(agent_id);
         }
@@ -525,6 +540,24 @@ fn show_subagent_bar(
     back.clicked()
 }
 
+fn quote_selection_shortcut(ui: &Ui, state: &mut AppState, agent_id: &str) {
+    let shortcut = egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::X,
+    );
+    if !ui.input(|input| input.key_pressed(shortcut.logical_key)) {
+        return;
+    }
+    let matches_agent = |selected: &str| selected == agent_id;
+    let selection = crate::markdown::active_chat_selection(ui.ctx(), matches_agent)
+        .or_else(|| super::quotes::active_label_selection(ui.ctx(), matches_agent));
+    if let Some(text) = selection
+        && ui.input_mut(|input| input.consume_shortcut(&shortcut))
+    {
+        insert_quote_into_composer(state, &text);
+    }
+}
+
 fn show_provider_subagent_timeline(
     ui: &mut Ui,
     state: &mut AppState,
@@ -532,6 +565,8 @@ fn show_provider_subagent_timeline(
     parent_id: &str,
     subagent_id: &str,
 ) {
+    ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
+    quote_selection_shortcut(ui, state, subagent_id);
     let p = state.palette;
     let anim_time = state.anim_time();
     let desc = state
@@ -658,6 +693,8 @@ fn show_provider_subagent_timeline(
         .get(parent_id)
         .map_or(&[][..], Vec::as_slice);
     let ctx = RowContext {
+        turn_navigation: false,
+        fork_turn: false,
         p: &p,
         agent_id: subagent_id,
         agents: &state.agents,
@@ -772,7 +809,7 @@ fn show_provider_subagent_timeline(
         Some(TimelineAction::SetUserBubblePercent { percent, commit }) => {
             apply_user_bubble_percent(ui.ctx(), state, percent, commit);
         }
-        Some(TimelineAction::StopAgent) => {}
+        Some(TimelineAction::StopAgent | TimelineAction::PreviousTurn(_) | TimelineAction::ForkTurn(_)) => {}
         None => {}
     }
 }

@@ -169,7 +169,7 @@ fn summarize_turn(prompt: &TimelineRow, rows: &[TimelineRow], active: bool) -> T
                 out.failed += 1;
                 max_ms = max_opt(max_ms, row_ms);
             }
-            TimelineRowKind::Marker { .. } => {
+            TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. } => {
                 out.total += 1;
                 out.markers += 1;
                 max_ms = max_opt(max_ms, row_ms);
@@ -244,6 +244,10 @@ fn events(rows: &[TimelineRow], now_ms: Option<i64>, by_program: bool) -> Vec<Ev
                     event.label = "Error";
                     event.summary = message;
                     event.failed = true;
+                }
+                TimelineRowKind::Compaction { status, .. } => {
+                    event.kind = EventKind::Marker;
+                    event.label = crate::ui::turn_navigation::compaction_label(status);
                 }
                 TimelineRowKind::Marker { text, .. } => {
                     event.kind = EventKind::Marker;

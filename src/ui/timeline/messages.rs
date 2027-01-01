@@ -29,53 +29,16 @@ struct AttachedFile {
     display_path: String,
 }
 
-fn is_previewable_image_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"
-            )
-        })
-}
-
-fn is_probably_text_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
-        return false;
-    }
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    use std::io::Read as _;
-    let mut sample = [0u8; 4096];
-    let Ok(n) = file.read(&mut sample) else {
-        return false;
-    };
-    !sample[..n].contains(&0) && std::str::from_utf8(&sample[..n]).is_ok()
-}
-
 pub(super) fn open_attached_file(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
-    if !path.is_file() {
-        state.show_toast(
-            Toast::warning("File not found").detail(crate::display::home_relative(&path)),
-        );
+    let external = ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+    if external {
+        let url = crate::browser::path_to_file_url_no_io(&path);
+        if let Err(err) = crate::browser::open_external_url(&url) {
+            state.show_toast(Toast::failed("Could not open the file").detail(err));
+        }
         return;
     }
-    if is_previewable_image_path(&path) {
-        crate::media::open_image_file(ctx, &path);
-        return;
-    }
-    if is_probably_text_file(&path) {
-        crate::markdown::request_file_preview(ctx, path);
-        return;
-    }
-    if let Err(err) = crate::browser::open_external_file(&path) {
-        state.show_toast(Toast::failed("Could not open the file").detail(err));
-    }
+    crate::browser::open_local_file_in_app(ctx, path, None);
 }
 
 fn resolve_candidate_file(raw: &str, cwd: Option<&str>) -> Option<PathBuf> {
@@ -945,6 +908,9 @@ pub(super) fn show_user_message(
         if !copy_source.is_empty() {
             quote_button(&mut child, ctx, copy_source);
         }
+        if ctx.turn_navigation && crate::ui::turn_navigation::previous_button(&mut child, p) {
+            *ctx.action.borrow_mut() = Some(TimelineAction::PreviousTurn(row_id));
+        }
         child.label(time_text(p, time));
     }
 }
@@ -1149,6 +1115,7 @@ pub(super) fn show_message_footer(
     worked_secs: Option<i64>,
     latest: bool,
     metrics: &[AgentMetric],
+    message_id: Option<&str>,
 ) {
     let p = ctx.p;
     let size = Vec2::new(ui.available_width(), FOOTER_HEIGHT);
@@ -1164,8 +1131,14 @@ pub(super) fn show_message_footer(
     child.spacing_mut().item_spacing.x = 2.0;
     copy_button(&mut child, p, "Copy message", source);
     copy_message_link(&mut child, p, ctx.agent_id, row_id);
+    if ctx.fork_turn && !(latest && ctx.live)
+        && let Some(message_id) = message_id.filter(|id| !id.is_empty())
+        && crate::ui::turn_navigation::fork_button(&mut child, p)
+    {
+        *ctx.action.borrow_mut() = Some(TimelineAction::ForkTurn(message_id.to_owned()));
+    }
     let quote_row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
-    if ctx.opts.quote_actions
+    if (ctx.opts.quote_actions || AssistantQuote::has_row_selection(ui, quote_row))
         && let (_, Some(text)) = AssistantQuote::show_button(&mut child, p, quote_row, source)
     {
         *ctx.action.borrow_mut() = Some(TimelineAction::Quote(text));
@@ -1616,6 +1589,8 @@ mod tests {
             quote_actions: false,
         };
         RowContext {
+            turn_navigation: false,
+            fork_turn: false,
             p,
             agent_id: "mgr-1",
             agents,

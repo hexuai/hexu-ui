@@ -90,6 +90,9 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::ForkTurn { agent_id, message_id } => {
+                self.finish_turn_fork(agent_id, message_id, output);
+            }
             Ask::PairingOffer(generation) => {
                 if self.pairing.receive(generation, output) {
                     self.changes.pane(crate::pane::Pane::Conversation);
@@ -356,6 +359,11 @@ impl AppState {
                 match output {
                     Ok(_) => self.show_toast(Toast::done("Project removed")),
                     Err(reason) => self.show_toast(Toast::failed("Project not removed").detail(reason)),
+                }
+            }
+            Ask::TerminalHandoff { .. } => {
+                if let Err(reason) = output {
+                    self.show_toast(Toast::failed("Terminal action failed").detail(reason));
                 }
             }
             Ask::BackgroundWork { agent_id } => match output {
@@ -1618,6 +1626,7 @@ mod tests {
             cwd: "/tmp/proj".into(),
             title: Some("cargo test".into()),
             is_script: None,
+            handoff: None,
         });
         state.active_view = ActiveView::Conversation;
         state.report_presence(true, false);

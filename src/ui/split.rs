@@ -1722,6 +1722,7 @@ mod tests {
                 title: Some("dev@host:~/code/app".into()),
                 cwd: "/tmp/ws".into(),
                 is_script: Some(false),
+                handoff: None,
             },
             TerminalInfo {
                 id: "term-2".into(),
@@ -1729,6 +1730,7 @@ mod tests {
                 title: Some("tests".into()),
                 cwd: "/tmp/ws".into(),
                 is_script: Some(false),
+                handoff: None,
             },
         ];
         state.terminal_tabs.selected = Some("term-1".into());
@@ -1927,6 +1929,7 @@ mod tests {
                 title: Some("ShellOne".into()),
                 cwd: "/tmp/ws".into(),
                 is_script: Some(false),
+                handoff: None,
             },
             TerminalInfo {
                 id: "term-2".into(),
@@ -1934,6 +1937,7 @@ mod tests {
                 title: Some("ShellTwo".into()),
                 cwd: "/tmp/ws".into(),
                 is_script: Some(false),
+                handoff: None,
             },
         ];
         state.terminal_tabs.selected = Some("term-1".into());

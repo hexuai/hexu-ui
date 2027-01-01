@@ -1,4 +1,4 @@
-//! Live, paged views of the same bodies and direct parent links as the galaxy.
+//! Alternate views of the same bodies and links as the galaxy.
 use super::*;
 use crate::pane::{self, Pane};
 use crate::theme::ui_mono;
@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 mod art;
 mod hive;
 pub(super) mod platinum;
+mod sortie;
 pub(super) mod unix3d;
 
 const MODES: [(GraphMode, Icon, &str, &str); 6] = [
@@ -16,7 +17,7 @@ const MODES: [(GraphMode, Icon, &str, &str); 6] = [
     (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
     (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop and replay"),
     (GraphMode::Unix3d, Icon::LayoutGrid, "Unix 3D", "Fly through the filesystem"),
-    (GraphMode::Sortie, Icon::Server, "Sortie", "Context and activity"),
+    (GraphMode::Sortie, Icon::Server, "Sortie", "Cluster traffic and replay"),
     (GraphMode::Spydr, Icon::Hive, "Hive", "Colony and replay"),
 ];
 
@@ -27,6 +28,7 @@ pub(super) struct Roster {
     order: Vec<usize>,
     nodes: Vec<Node>,
     hive: hive::Hive,
+    sortie: sortie::Deck,
 }
 
 #[derive(Default)]
@@ -172,6 +174,9 @@ impl Scene<'_> {
     }
 
     pub(super) fn show_roster(&mut self, ui: &mut Ui) -> Option<String> {
+        if *self.mode == GraphMode::Sortie {
+            return sortie::show(self, ui);
+        }
         let mut roster = std::mem::take(&mut self.graph.view.roster);
         if *self.mode == GraphMode::Spydr {
             let open = hive::show(self, ui, &mut roster);

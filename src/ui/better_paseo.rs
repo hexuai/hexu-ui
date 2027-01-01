@@ -1025,26 +1025,25 @@ fn read_text_preview(path: &Path) -> Result<String, String> {
 
 /// Puts a quoted excerpt in the message box and focuses it.
 pub fn insert_quote_into_composer(state: &mut AppState, text: &str) {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if text.trim().is_empty() {
         return;
     }
-    let quoted = trimmed
-        .lines()
-        .take(40)
-        .map(|l| format!("> {l}"))
-        .collect::<Vec<_>>()
-        .join("\n");
     if !state.composer_text.is_empty() && !state.composer_text.ends_with('\n') {
         state.composer_text.push_str("\n\n");
     } else if !state.composer_text.is_empty() {
         state.composer_text.push('\n');
     }
-    state.composer_text.push_str(&quoted);
-    state.composer_text.push_str("\n\n");
+    state.history_cursor = None;
+    state.history_saved_draft.clear();
+    for line in text.trim_matches(['\r', '\n']).lines() {
+        state.composer_text.push_str("> ");
+        state.composer_text.push_str(line);
+        state.composer_text.push('\n');
+    }
+    state.composer_text.push('\n');
     state.focus_composer = true;
     state.cursor_to_end = true;
-    }
+}
 
 // ---------------------------------------------------------------------------
 // 3. Better Paseo Kanban Tasks Board (with details sidebar + keyboard nav)
