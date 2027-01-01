@@ -1,4 +1,4 @@
-//! Live, paged views of the same bodies and direct parent links as the galaxy.
+//! Alternate views of the same bodies and links as the galaxy.
 use super::*;
 use crate::pane::{self, Pane};
 use crate::theme::ui_mono;
@@ -7,12 +7,13 @@ use egui::{StrokeKind, pos2, vec2};
 use std::hash::{Hash, Hasher};
 
 mod art;
+mod sortie;
 
 const MODES: [(GraphMode, Icon, &str, &str); 5] = [
     (GraphMode::Classic, Icon::Globe, "Classic", "Galaxy and replay"),
     (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
     (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop icons"),
-    (GraphMode::Sortie, Icon::Server, "Sortie", "Context and activity"),
+    (GraphMode::Sortie, Icon::Server, "Sortie", "Cluster traffic and replay"),
     (GraphMode::Spydr, Icon::Hive, "Hive", "Parent connections"),
 ];
 
@@ -22,6 +23,7 @@ pub(super) struct Roster {
     pub(super) version: u64,
     order: Vec<usize>,
     nodes: Vec<Node>,
+    sortie: sortie::Deck,
 }
 
 #[derive(Default)]
@@ -167,6 +169,9 @@ impl Scene<'_> {
     }
 
     pub(super) fn show_roster(&mut self, ui: &mut Ui) -> Option<String> {
+        if *self.mode == GraphMode::Sortie {
+            return sortie::show(self, ui);
+        }
         let mut roster = std::mem::take(&mut self.graph.view.roster);
         roster.sync(self.state, self.graph);
         let view = &mut self.graph.view;
