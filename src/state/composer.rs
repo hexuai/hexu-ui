@@ -40,26 +40,18 @@ pub(super) struct UnansweredEntry {
 }
 
 impl AppState {
-    fn loaded_prompt_history(&self, agent_id: &str) -> crate::prompt_recall::PromptRecall {
-        crate::prompt_recall::PromptRecall::from_history(
-            self.timelines.get(agent_id).into_iter().flat_map(|timeline| {
-                timeline.rows.iter().rev().filter_map(|row| match &row.kind {
-                    TimelineRowKind::User { text, sent: None, .. } if !text.trim().is_empty() => {
-                        Some(text.as_str())
-                    }
-                    _ => None,
-                })
-            }),
-        )
-    }
-
     pub(crate) fn recall_prompt(&mut self, agent_id: &str, older: bool) -> bool {
-        let fallback;
-        let history = if let Some(history) = self.sent_history.get(agent_id) {
-            history
-        } else {
-            fallback = self.loaded_prompt_history(agent_id);
-            &fallback
+        use crate::prompt_recall::PromptRecall;
+
+        let loaded = self.timelines.get(agent_id).into_iter().flat_map(|timeline| {
+            timeline.rows.iter().rev().filter_map(|row| match &row.kind {
+                TimelineRowKind::User { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+                _ => None,
+            })
+        });
+        let history = match self.sent_history.get(agent_id) {
+            Some(history) => history.with_fallback(loaded),
+            None => PromptRecall::from_history(loaded),
         };
         history.step(
             older,
@@ -445,13 +437,7 @@ impl AppState {
         }
 
         if !draft.text.trim().is_empty() {
-            if let Some(history) = self.sent_history.get_mut(&agent_id) {
-                history.push(&draft.text);
-            } else {
-                let mut history = self.loaded_prompt_history(&agent_id);
-                history.push(&draft.text);
-                self.sent_history.insert(agent_id.clone(), history);
-            }
+            self.sent_history.entry(agent_id.clone()).or_default().push(&draft.text);
         }
         self.track_manager_prompt(&agent_id, &client_message_id);
         let user_images: Vec<UserImage> = draft.images.iter().map(UserImage::from_pasted).collect();

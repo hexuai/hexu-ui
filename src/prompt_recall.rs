@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 const CAPACITY: usize = 100;
 
@@ -30,6 +30,17 @@ impl PromptRecall {
             }
         }
         Self(ring)
+    }
+
+    pub(crate) fn with_fallback<'a>(&'a self, newest: impl Iterator<Item = &'a str>) -> Self {
+        let local: HashSet<_> = self.0.iter().map(|text| text.trim()).collect();
+        Self::from_history(
+            self.0
+                .iter()
+                .rev()
+                .map(String::as_str)
+                .chain(newest.filter(|text| !local.contains(text.trim()))),
+        )
     }
 
     pub(crate) fn step(
@@ -87,6 +98,15 @@ mod tests {
             assert_eq!(text, expected);
         }
         assert!(!ring.step(false, &mut cursor, &mut draft, &mut text));
+    }
+
+    #[test]
+    fn recall_includes_history_loaded_after_the_first_send() {
+        let mut sent = PromptRecall::default();
+        sent.push("first local");
+        sent.push("second local");
+        let history = sent.with_fallback(["second local", "first local", "older"].into_iter());
+        assert_eq!(history.0, ["older", "first local", "second local"]);
     }
 
     #[test]
