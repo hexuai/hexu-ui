@@ -4,7 +4,8 @@ use std::path::Path;
 
 // Full settings snapshots and multiline edits execute on the background
 // plugin thread. Keep the smaller preview budget for screen-only clients.
-const SETTINGS_FUEL: u64 = 60_000_000;
+const SETTINGS_FUEL: u64 = 12_000_000;
+const SETTINGS_FUEL_PER_BYTE: u64 = 1024;
 
 /// Desktop only. Never pass the native client's workspace, agent list, other
 /// plugins' settings or draft to an untrusted module.
@@ -68,7 +69,11 @@ impl Client {
             }
         }
         let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
-        let budget = if self.aliases { SETTINGS_FUEL } else { FUEL };
+        let budget = if self.aliases {
+            SETTINGS_FUEL + bytes.len().min(MESSAGE_BYTES) as u64 * SETTINGS_FUEL_PER_BYTE
+        } else {
+            FUEL
+        };
         let reply = self.guest.call(&bytes, budget)?;
         let Reply {
             generation,
@@ -273,6 +278,8 @@ mod tests {
         let prompt = "Review the source. ".repeat(27_500);
         root["settings"]["aliases"]["aliases"] = json!({"big": &prompt});
         root["event"] = json!({"kind":"press","id":"t:big"});
+        client.eval(&root.to_string()).unwrap();
+        root["event"] = json!({"kind":"input","id":"search","value":"source"});
         let frame = client.eval(&root.to_string()).unwrap();
         let crate::plugin_aot::PluginUiNode::Vstack { children, .. } = &frame.screens[0].tree else {
             panic!("expected alias screen");
@@ -281,6 +288,7 @@ mod tests {
             node,
             crate::plugin_aot::PluginUiNode::Text { text, .. } if text == &prompt
         )));
+        root["event"] = json!({"kind":"press","id":"t:big"});
         client.eval(&root.to_string()).unwrap();
         root["event"] = json!({"kind":"press","id":"c:big"});
         let frame = client.eval(&root.to_string()).unwrap();
@@ -352,8 +360,8 @@ mod tests {
             std::hint::black_box(client.eval(&request).unwrap());
         });
         println!(
-            "fuel {}",
-            SETTINGS_FUEL - client.guest.store.get_fuel().unwrap()
+            "remaining fuel {}",
+            client.guest.store.get_fuel().unwrap()
         );
         root["event"] = json!({"kind":"command","id":"/a","value":"all","gen":1});
         let event = root.to_string();
