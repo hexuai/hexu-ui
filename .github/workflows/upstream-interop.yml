@@ -36,7 +36,9 @@ jobs:
           ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libgl1-mesa-dri libegl1 libasound2-dev xvfb
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libgl1-mesa-dev libgl1-mesa-dri libegl1 libasound2-dev xvfb
           npm install --global bun@1.3.10
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
