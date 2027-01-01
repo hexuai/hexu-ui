@@ -640,7 +640,7 @@ fn image_preview_scrollwheel_zooms_without_scrolling_conversation() {
     );
 }
 
-fn assert_chat_copy_with_composer_focus(select_draft: bool, expected: &str) {
+fn chat_with_transcript_selection() -> (egui::Context, AppState) {
     let (ctx, mut state) = test_ctx_and_state();
     state.config.animate_interface = false;
     state.focus_composer = true;
@@ -688,7 +688,22 @@ fn assert_chat_copy_with_composer_focus(select_draft: bool, expected: &str) {
     run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(end)]);
     run_pass(&ctx, &mut state, vec![button(end, false)]);
     assert!(crate::markdown::has_active_selection(&ctx));
+    (ctx, state)
+}
 
+#[test]
+fn quote_shortcut_appends_the_transcript_selection_to_the_draft() {
+    let (ctx, mut state) = chat_with_transcript_selection();
+    run_pass(
+        &ctx,
+        &mut state,
+        super::press_with(Key::X, Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT),
+    );
+    assert_eq!(state.composer_text, "Composer draft\n\n> Transcript selection\n\n");
+}
+
+fn assert_chat_copy_with_composer_focus(select_draft: bool, expected: &str) {
+    let (ctx, mut state) = chat_with_transcript_selection();
     let composer = crate::ui::composer::composer_id();
     ctx.memory_mut(|memory| memory.request_focus(composer));
     if select_draft {

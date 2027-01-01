@@ -49,15 +49,16 @@ pub fn show_timeline_for(
     pane_id: Option<u64>,
     is_active_pane: bool,
 ) {
-    if opts.quote_actions || state.manager_available() {
-        ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
-    }
+    ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
     if is_active_pane
         && let Some((parent_id, subagent_id)) = state.viewing_provider_subagent.clone()
         && parent_id == agent_id
     {
         show_provider_subagent_timeline(ui, state, opts, &parent_id, &subagent_id);
         return;
+    }
+    if is_active_pane {
+        quote_selection_shortcut(ui, state, &agent_id);
     }
     let p = state.palette;
     let anim_time = state.anim_time();
@@ -539,6 +540,24 @@ fn show_subagent_bar(
     back.clicked()
 }
 
+fn quote_selection_shortcut(ui: &Ui, state: &mut AppState, agent_id: &str) {
+    let shortcut = egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::X,
+    );
+    if !ui.input(|input| input.key_pressed(shortcut.logical_key)) {
+        return;
+    }
+    let matches_agent = |selected: &str| selected == agent_id;
+    let selection = crate::markdown::active_chat_selection(ui.ctx(), matches_agent)
+        .or_else(|| super::quotes::active_label_selection(ui.ctx(), matches_agent));
+    if let Some(text) = selection
+        && ui.input_mut(|input| input.consume_shortcut(&shortcut))
+    {
+        insert_quote_into_composer(state, &text);
+    }
+}
+
 fn show_provider_subagent_timeline(
     ui: &mut Ui,
     state: &mut AppState,
@@ -546,6 +565,8 @@ fn show_provider_subagent_timeline(
     parent_id: &str,
     subagent_id: &str,
 ) {
+    ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
+    quote_selection_shortcut(ui, state, subagent_id);
     let p = state.palette;
     let anim_time = state.anim_time();
     let desc = state
