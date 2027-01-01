@@ -114,7 +114,17 @@ pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
         "muse" => Cow::Borrowed("Muse Code"),
         "grok" => Cow::Borrowed("Grok Build"),
         "grok-cloud" => Cow::Borrowed("Grok Build Cloud"),
-        _ => Cow::Owned(capitalize(id)),
+        "pi" => Cow::Borrowed("Pi"),
+        "omp" => Cow::Borrowed("OMP"),
+        "glm" => Cow::Borrowed("GLM"),
+        "zai" | "z-ai" => Cow::Borrowed("Z.ai"),
+        "kimi" => Cow::Borrowed("Kimi"),
+        "minimax" => Cow::Borrowed("MiniMax"),
+        "openrouter" => Cow::Borrowed("OpenRouter"),
+        _ => match id.strip_suffix("-cloud").filter(|base| !base.is_empty()) {
+            Some(base) => Cow::Owned(format!("{} Cloud", provider_label_cow(base))),
+            None => Cow::Owned(capitalize(id)),
+        },
     }
 }
 
@@ -354,6 +364,28 @@ pub fn clock_time(iso: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_fallback_labels_match_cloud_variants() {
+        for (id, label) in [
+            ("claude", "Claude"),
+            ("codex", "Codex"),
+            ("antigravity", "Antigravity"),
+            ("opencode", "OpenCode"),
+            ("grok", "Grok Build"),
+            ("pi", "Pi"),
+            ("omp", "OMP"),
+            ("microagent", "Microagent"),
+            ("glm", "GLM"),
+            ("kimi", "Kimi"),
+            ("minimax", "MiniMax"),
+            ("openrouter", "OpenRouter"),
+        ] {
+            assert_eq!(provider_label(id), label);
+            assert_eq!(provider_label(&format!("{id}-cloud")), format!("{label} Cloud"));
+            assert_eq!(provider_entry_name(id, Some("Custom account")), "Custom account");
+        }
+    }
 
     #[test]
     fn a_reason_starts_with_a_capital_unless_a_name_does_not() {
