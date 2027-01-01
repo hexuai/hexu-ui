@@ -715,6 +715,17 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 UiCommand::WatchManager(next) => {
                                     pending_ops.extend(requests.watch_manager(next).into_iter().map(TpC2sOp::RawJson));
                                 }
+                                UiCommand::ManagerUiState { plugin_id, snapshot } => {
+                                    if let Ok(input) = serde_json::to_value(snapshot) {
+                                        let req_id = next_req_id("prpc");
+                                        let method = "manager.ui_state.update";
+                                        pending_ops.push(TpC2sOp::RawJson(build_plugin_rpc_invoke(&req_id, &plugin_id, method, input)));
+                                        requests.plugin_rpcs.insert(
+                                            req_id,
+                                            PluginRpcRequest { plugin_id, method: method.into(), refresh_usage: false },
+                                        );
+                                    }
+                                }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
                                     let refresh_usage =

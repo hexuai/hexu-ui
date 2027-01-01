@@ -12,45 +12,118 @@ use serde_json::json;
 use std::sync::Arc;
 use crate::time::{Duration, Instant};
 
-#[test]
-fn the_plugins_see_the_app_again_only_after_a_change() {
-    let config = AppConfig {
-        experimental_aot_plugins: true,
-        ..AppConfig::default()
-    };
-    let mut state = AppState::new(
-        String::new(),
-        None,
-        ThemeKind::HexuDark,
-        fastframe_text::detect(),
-        None,
-        config,
-    );
-    let ctx = egui::Context::default();
-    state.feed_aot_plugins(&ctx, false);
-    let first = state.aot_feed.input.clone();
-    let quarter = state.aot_feed.built.and_then(|at| at.checked_sub(Duration::from_secs(1)));
-    state.aot_feed.built = quarter;
-    state.feed_aot_plugins(&ctx, false);
-    assert!(Arc::ptr_eq(&first, &state.aot_feed.input));
-    state.feed_aot_plugins(&ctx, true);
-    assert!(!Arc::ptr_eq(&first, &state.aot_feed.input));
-    // A second event shortly after waits, and the choice of an agent does not.
-    let second = state.aot_feed.input.clone();
-    state.feed_aot_plugins(&ctx, true);
-    assert!(Arc::ptr_eq(&second, &state.aot_feed.input));
-    state.selected_agent_id = Some("a".into());
-    state.feed_aot_plugins(&ctx, false);
-    assert!(!Arc::ptr_eq(&second, &state.aot_feed.input));
+fn feed_json(state: &mut AppState) -> serde_json::Value {
+    state.update_aot_input();
+    serde_json::from_str(state.aot_feed.input.as_ref().unwrap().json()).unwrap()
+}
 
+#[test]
+fn streaming_and_ping_events_keep_the_exact_aot_input_revision() {
+    let (mut state, _sent) = daybreak_chat();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    state.client.as_mut().unwrap().event_rx = event_rx;
+    let ctx = egui::Context::default();
+    state.update_aot_input();
+    let first = state.aot_feed.input.clone().unwrap();
+    for event in [
+        DaemonEvent::Rtt(Duration::from_millis(1)),
+        DaemonEvent::TimelineStreamItem {
+            agent_id: "a".into(),
+            live: LiveItem {
+                item: item(json!({ "type": "assistant_message", "text": "streamed token" })),
+                timestamp: "2026-12-30T10:00:00Z".into(),
+                at: None,
+                turn_id: None,
+                turn_metrics: Vec::new(),
+            },
+        },
+    ] {
+        event_tx.send(event).unwrap();
+        assert!(state.drain_daemon_events(&ctx));
+        state.feed_aot_plugins(&ctx);
+        assert!(first.same_revision(state.aot_feed.input.as_ref().unwrap()));
+    }
+    // Fast deltas can change fields whose seconds never reach the plugin input.
+    state.agents.get_mut("a").unwrap().snapshot.updated_at = Some("2026-12-30T10:00:01Z".into());
+    state.update_aot_input();
+    let minute = state.aot_feed.input.clone().unwrap();
+    state.agents.get_mut("a").unwrap().snapshot.updated_at = Some("2026-12-30T10:00:59Z".into());
+    state.update_aot_input();
+    assert!(minute.same_revision(state.aot_feed.input.as_ref().unwrap()));
+}
+
+#[test]
+fn changes_refresh_only_the_affected_aot_sections() {
+    let (mut state, _sent) = daybreak_chat();
+    let before = feed_json(&mut state);
+    let agents = state.aot_feed.agents.clone().unwrap();
+    let settings = state.aot_feed.settings.clone().unwrap();
+    state.workspaces.insert("w".into(), serde_json::from_value(json!({ "id": "w", "name": "main" })).unwrap());
+    let after = feed_json(&mut state);
+    assert_ne!(before["versions"]["workspaces"], after["versions"]["workspaces"]);
+    assert_eq!(after["workspaces"]["w"]["name"], "main");
+    assert!(Arc::ptr_eq(&agents, state.aot_feed.agents.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&settings, state.aot_feed.settings.as_ref().unwrap()));
+    let workspaces = state.aot_feed.workspaces.clone().unwrap();
+
+    state.agents.get_mut("a").unwrap().snapshot.title = Some("renamed".into());
+    assert_eq!(feed_json(&mut state)["agents"]["a"]["title"], "renamed");
+    assert!(!Arc::ptr_eq(&agents, state.aot_feed.agents.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&workspaces, state.aot_feed.workspaces.as_ref().unwrap()));
+    state.workspaces.get_mut("w").unwrap().status = "running".into();
+    assert_eq!(feed_json(&mut state)["workspaces"]["w"]["status"], "running");
+
+    state.aliases.revision = "r1".into();
+    state.aliases.aliases.insert("a".into(), "do work".into());
+    assert_eq!(feed_json(&mut state)["settings"]["aliases"]["aliases"]["a"], "do work");
+    state.plugin_settings_cache.insert("aliases".into(), ("r2".into(), json!({"aliases":{"a":"overridden"}})));
+    let override_input = feed_json(&mut state);
+    assert_eq!(override_input["settings"]["aliases"]["aliases"]["a"], "overridden");
+    assert_eq!(override_input["settingsRevisions"]["aliases"], "r2");
+    let override_revision = state.aot_feed.input.clone().unwrap();
+    state.aliases.aliases.insert("a".into(), "fallback".into());
+    state.update_aot_input();
+    assert!(override_revision.same_revision(state.aot_feed.input.as_ref().unwrap()));
+    state.plugin_settings_cache.clear();
+    assert_eq!(feed_json(&mut state)["settings"]["aliases"]["aliases"]["a"], "fallback");
+
+    state.empty_projects.push(serde_json::from_value(json!({"projectId":"p","projectDisplayName":"Empty"})).unwrap());
+    assert_eq!(feed_json(&mut state)["projects"][0]["displayName"], "Empty");
+    state.projects.insert("p".into(), serde_json::from_value(json!({"projectId":"p","projectDisplayName":"Live"})).unwrap());
+    assert_eq!(feed_json(&mut state)["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(feed_json(&mut state)["projects"][0]["displayName"], "Live");
+
+    state.daemon_url = "ws://localhost:6767".into();
+    state.config.hosts.push(crate::config::SavedHost {
+        id: "h".into(), label: "Local".into(), ws_url: state.daemon_url.clone(), ..Default::default()
+    });
+    let online = feed_json(&mut state);
+    assert_eq!(online["host"], json!({"serverId":"h","id":"h","label":"Local","status":"online"}));
+    state.connection = ConnectionState::Disconnected(String::new());
+    assert_eq!(feed_json(&mut state)["hosts"][0]["status"], "offline");
+    let theme = feed_json(&mut state)["theme"].clone();
+    state.palette.status_danger = egui::Color32::BLUE;
+    assert_ne!(feed_json(&mut state)["theme"], theme);
+
+    state.selected_workspace_id = Some("w".into());
+    state.selected_agent_id = Some("a".into());
     state.composer_text = "chat".into();
+    let chat = feed_json(&mut state);
+    assert_eq!(chat["workspaceId"], "w");
+    assert_eq!(chat["agentId"], "a");
+    assert_eq!(chat["composerText"], "chat");
+    state.frame_now_secs += 60;
+    assert_eq!(feed_json(&mut state)["minute"], chat["minute"].as_i64().unwrap() + 1);
+    state.aot_viewport_width = 500.0;
+    assert_eq!(feed_json(&mut state)["layout"], json!({"width":500.0,"compact":true}));
+
     state.open_new_agent_in_workspace(Some("w".into()));
     state.new_workspace.prompt = "/shot".into();
-    state.feed_aot_plugins(&ctx, false);
-    let input: serde_json::Value = serde_json::from_str(&state.aot_feed.input).unwrap();
+    let input = feed_json(&mut state);
     assert!(input["agentId"].is_null());
     assert_eq!(input["workspaceId"], "w");
     assert_eq!(input["composerText"], "/shot");
+    let ctx = egui::Context::default();
     let effect = crate::plugin_aot::PluginEffect::SetComposerText { text: "expanded".into() };
     state.apply_aot_effects("p", vec![effect], &ctx);
     assert_eq!(state.new_workspace.prompt, "expanded");

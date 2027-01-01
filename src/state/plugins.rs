@@ -7,42 +7,116 @@ use crate::client::{PluginNews, UiCommand};
 use crate::display::plural;
 use crate::plugin_facts;
 use crate::plugins::{AliasChange, AliasCompressSummary, AliasCompression, StuckAgent, SubscriptionsStateView};
-use crate::protocol::AgentStatus;
+use crate::protocol::{AgentSnapshot, AgentStatus, ProjectDescriptor, WorkspaceDescriptor};
+use crate::plugin_aot::{InputWriter, RunInput};
 use crate::toast::Toast;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 use std::sync::Arc;
 use crate::time::{Duration, Instant};
 
 pub(super) const SUBSCRIPTIONS_INTERVAL: Duration = Duration::from_secs(15);
 pub(super) const ALIAS_COMPRESSION_SUB_START: u64 = 1 << 62;
 
-/// What the compiled plugins last got to see of the app.
-pub(super) struct AotFeed {
-    input: Arc<str>,
-    built: Option<Instant>,
-    /// A hash of what the user looks at.
-    place: u64,
-    minute: i64,
-    composer_text: String,
-    /// Whether the app changed since.
-    stale: bool,
-    /// Whether a plugin's own request was answered since.
-    answered: bool,
+/// One immutable revision of a section. Only the plugin runner encodes it on native.
+struct Section<T> {
+    data: T,
+    encoded: OnceLock<Vec<crate::plugin_aot::EncodedSection>>,
 }
 
-impl Default for AotFeed {
-    fn default() -> Self {
-        Self {
-            input: Arc::from(""),
-            built: None,
-            place: 0,
-            minute: 0,
-            composer_text: String::new(),
-            stale: true,
-            answered: false,
+impl<T> Section<T> {
+    fn refresh(
+        slot: &mut Option<Arc<Self>>,
+        unchanged: impl FnOnce(&T) -> bool,
+        snapshot: impl FnOnce() -> T,
+    ) -> bool {
+        if slot.as_ref().is_some_and(|section| unchanged(&section.data)) {
+            return false;
         }
+        *slot = Some(Arc::new(Self { data: snapshot(), encoded: OnceLock::new() }));
+        true
+    }
+}
+
+type Workspaces = Vec<(String, WorkspaceDescriptor, AgentStatus)>;
+type Agents = Vec<(String, AgentSnapshot)>;
+type Settings = BTreeMap<String, (String, Value)>;
+type Aliases = (String, BTreeMap<String, String>);
+
+/// The snapshot stays current even during a plugin's cooldown. Encoding is deferred until a run.
+#[derive(Default)]
+pub(super) struct AotFeed {
+    workspaces: Option<Arc<Section<Workspaces>>>,
+    agents: Option<Arc<Section<Agents>>>,
+    agents_revision: Option<u64>,
+    projects: Option<Arc<Section<Vec<ProjectDescriptor>>>>,
+    settings: Option<Arc<Section<(Settings, Option<Aliases>)>>>,
+    context: Option<Arc<Section<Value>>>,
+    input: Option<RunInput>,
+    urgent: bool,
+}
+
+impl AotFeed {
+    fn input(&self, event: Option<Value>, answers: Vec<Value>) -> RunInput {
+        let workspaces = self.workspaces.as_ref().unwrap().clone();
+        let agents = self.agents.as_ref().unwrap().clone();
+        let projects = self.projects.as_ref().unwrap().clone();
+        let settings = self.settings.as_ref().unwrap().clone();
+        let context = self.context.as_ref().unwrap().clone();
+        RunInput::new(move || {
+            let mut input = InputWriter::new();
+            for sections in [
+                context.encoded.get_or_init(|| context.data.as_object().unwrap().iter()
+                    .map(|(key, value)| crate::plugin_aot::EncodedSection::new(key, value)).collect()),
+                workspaces.encoded.get_or_init(|| {
+                    let rows: serde_json::Map<_, _> = workspaces.data.iter().map(|(id, ws, status)| {
+                        let status = match status {
+                            AgentStatus::NeedsInput => "needs_input",
+                            AgentStatus::Failed => "failed",
+                            AgentStatus::RateLimited => "rate_limited",
+                            AgentStatus::Running => "running",
+                            AgentStatus::Unread => "unread",
+                            AgentStatus::Idle => "idle",
+                        };
+                        (id.clone(), plugin_facts::workspace(ws, status))
+                    }).collect();
+                    vec![crate::plugin_aot::EncodedSection::new("workspaces", &rows)]
+                }),
+                agents.encoded.get_or_init(|| {
+                    let rows: serde_json::Map<_, _> = agents.data.iter().map(|(id, agent)| {
+                        (id.clone(), plugin_facts::agent(agent))
+                    }).collect();
+                    vec![crate::plugin_aot::EncodedSection::new("agents", &rows)]
+                }),
+                projects.encoded.get_or_init(|| {
+                    let list: Vec<_> = projects.data.iter().map(plugin_facts::project).collect();
+                    vec![crate::plugin_aot::EncodedSection::new("projects", &list)]
+                }),
+                settings.encoded.get_or_init(|| {
+                    let (settings, aliases) = &settings.data;
+                    let mut values: serde_json::Map<_, _> = settings.iter().map(|(id, (_, value))| (id.clone(), value.clone())).collect();
+                    let mut revisions: serde_json::Map<_, _> = settings.iter().map(|(id, (rev, _))| (id.clone(), json!(rev))).collect();
+                    if let Some((revision, aliases)) = aliases {
+                        values.insert("aliases".into(), json!({ "aliases": aliases }));
+                        revisions.insert("aliases".into(), json!(revision));
+                    }
+                    vec![
+                        crate::plugin_aot::EncodedSection::new("settings", &values),
+                        crate::plugin_aot::EncodedSection::new("settingsRevisions", &revisions),
+                    ]
+                }),
+            ] {
+                for section in sections {
+                    input.push(section);
+                }
+            }
+            input.push(&crate::plugin_aot::EncodedSection::new("answers", &answers));
+            if let Some(event) = event {
+                input.push(&crate::plugin_aot::EncodedSection::new("event", &event));
+            }
+            input.finish()
+        })
     }
 }
 
@@ -395,46 +469,68 @@ impl AppState {
 
     /// Serializes live app state (including active theme palette and optional UI event) for Porffor AOT plugins.
     /// The event comes with the run of the plugin that it was made in.
-    pub fn build_aot_input_json(
-        &self,
-        event: Option<(u64, &crate::plugin_aot::PluginUiEvent)>,
-        answers: &[serde_json::Value],
-    ) -> String {
+    /// Capture only changed sections. State comparisons use the same projections as the encoder.
+    fn refresh_aot_input(&self, feed: &mut AotFeed) {
+        let mut changed = Section::refresh(&mut feed.workspaces, |old| {
+            old.len() == self.workspaces.len() && old.iter().all(|(id, previous, status)| {
+                self.workspaces.get(id).is_some_and(|ws| {
+                    *status == self.workspace_status(id) && plugin_facts::same_workspace(previous, ws)
+                })
+            })
+        }, || self.workspaces.iter().map(|(id, ws)| {
+            (id.clone(), ws.clone(), self.workspace_status(id))
+        }).collect());
+        let revision = self.agents.revision();
+        if feed.agents_revision != Some(revision) {
+            changed |= Section::refresh(&mut feed.agents, |old| {
+                old.len() == self.agents.len() && old.iter().all(|(id, previous)| {
+                    self.agents.get(id).is_some_and(|entry| plugin_facts::same_agent(previous, &entry.snapshot))
+                })
+            }, || self.agents.iter().map(|(id, entry)| (id.clone(), entry.snapshot.clone())).collect());
+            feed.agents_revision = Some(revision);
+        }
+        let projects = || {
+            self.projects.values().chain(self.empty_projects.iter()
+                .filter(|project| !self.projects.contains_key(&project.project_id)))
+        };
+        changed |= Section::refresh(&mut feed.projects, |old| {
+            let mut current = projects();
+            old.iter().all(|project| current.next().is_some_and(|other| plugin_facts::same_project(project, other)))
+                && current.next().is_none()
+        }, || projects().cloned().collect());
+        let fallback = (!self.plugin_settings_cache.contains_key("aliases"))
+            .then_some((&self.aliases.revision, &self.aliases.aliases));
+        changed |= Section::refresh(&mut feed.settings, |(settings, aliases)| {
+            *settings == self.plugin_settings_cache
+                && aliases.as_ref().map(|(rev, values)| (rev, values)) == fallback
+        }, || (self.plugin_settings_cache.clone(), fallback.map(|(rev, values)| (rev.clone(), values.clone()))));
+
+        let context = self.aot_context();
+        feed.urgent |= feed.context.as_ref().is_none_or(|previous| {
+            ["workspaceId", "agentId", "layout", "openScreen", "sortieExplorer", "theme"]
+                .iter().any(|&key| previous.data[key] != context[key])
+        });
+        if feed.context.as_ref().is_none_or(|previous| previous.data != context) {
+            feed.context = Some(Arc::new(Section { data: context, encoded: OnceLock::new() }));
+            changed = true;
+        }
+        if changed {
+            feed.input = Some(feed.input(None, Vec::new()));
+        }
+    }
+
+    fn update_aot_input(&mut self) {
+        let mut feed = std::mem::take(&mut self.aot_feed);
+        self.refresh_aot_input(&mut feed);
+        self.aot_feed = feed;
+    }
+
+    fn aot_context(&self) -> Value {
         let p = &self.palette;
         let hex = |c: egui::Color32| {
             let c = crate::plugin_aot::opaque(p, c);
             format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
         };
-        let mut workspaces_map = serde_json::Map::new();
-        for (id, ws) in &self.workspaces {
-            let status = match self.workspace_status(id) {
-                AgentStatus::NeedsInput => "needs_input",
-                AgentStatus::Failed => "failed",
-                AgentStatus::RateLimited => "rate_limited",
-                AgentStatus::Running => "running",
-                AgentStatus::Unread => "unread",
-                AgentStatus::Idle => "idle",
-            };
-            workspaces_map.insert(id.clone(), plugin_facts::workspace(ws, status));
-        }
-        let mut agents_map = serde_json::Map::new();
-        for (id, entry) in &self.agents {
-            agents_map.insert(id.clone(), plugin_facts::agent(&entry.snapshot));
-        }
-        let mut settings_map = serde_json::Map::new();
-        let mut revisions_map = serde_json::Map::new();
-        for (sid, (rev, vals)) in &self.plugin_settings_cache {
-            settings_map.insert(sid.clone(), vals.clone());
-            revisions_map.insert(sid.clone(), json!(rev));
-        }
-        settings_map
-            .entry("aliases".to_owned())
-            .or_insert_with(|| json!({ "aliases": self.aliases.aliases }));
-        revisions_map
-            .entry("aliases".to_owned())
-            .or_insert_with(|| json!(self.aliases.revision));
-        let empty = self.empty_projects.iter().filter(|prj| !self.projects.contains_key(&prj.project_id));
-        let projects_list: Vec<_> = self.projects.values().chain(empty).map(plugin_facts::project).collect();
         let now_secs = self.frame_now_secs;
         let connection = match self.connection {
             ConnectionState::Connected(_) => "online",
@@ -471,7 +567,7 @@ impl AppState {
         );
         let viewport_w = self.aot_viewport_width.max(320.0);
         let draft = self.active_view == ActiveView::NewWorkspace;
-        let mut root = json!({
+        json!({
             "workspaceId": if draft { &self.new_workspace.workspace_id } else { &self.selected_workspace_id },
             "agentId": self.selected_agent_id.as_deref().filter(|_| !draft),
             "composerText": if draft { &self.new_workspace.prompt } else { &self.composer_text },
@@ -499,20 +595,13 @@ impl AppState {
                     "statusDanger": hex(p.status_danger),
                 },
             },
-            "workspaces": workspaces_map,
-            "agents": agents_map,
-            "projects": projects_list,
-            "settings": settings_map,
-            "settingsRevisions": revisions_map,
             "openScreen": self.open_aot_screen_id().map(|(_, screen_id)| screen_id),
             "sortieExplorer": self.sortie_explorer_input(),
-            "answers": answers,
-        });
-        if let Some(ev) = event
-            && let Some(obj) = root.as_object_mut()
-        {
-            let (run, ev) = ev;
-            let ev_json = match ev {
+        })
+    }
+
+    fn aot_event(run: u64, ev: &crate::plugin_aot::PluginUiEvent) -> Value {
+        match ev {
                 crate::plugin_aot::PluginUiEvent::Press(id) => {
                     json!({ "kind": "press", "id": id, "gen": run })
                 }
@@ -526,10 +615,7 @@ impl AppState {
                 crate::plugin_aot::PluginUiEvent::Command { id, args } => {
                     json!({ "kind": "command", "id": id, "value": args, "gen": run })
                 }
-            };
-            obj.insert("event".into(), ev_json);
         }
-        crate::plugin_aot::input_with_versions(&root)
     }
 
     /// Dispatches an interactive UI event into a loaded AOT plugin and executes returned host effects.
@@ -539,9 +625,13 @@ impl AppState {
         event: &crate::plugin_aot::PluginUiEvent,
         ctx: &egui::Context,
     ) {
+        if !self.aot_plugins.is_loaded(plugin_id) {
+            return;
+        }
         let run = self.aot_plugins.output_for(plugin_id).map_or(0, |out| out.run);
-        let input = self.build_aot_input_json(Some((run, event)), &[]);
-        self.aot_plugins.run_now(plugin_id, input.into(), Some(event), ctx);
+        self.update_aot_input();
+        let input = self.aot_feed.input(Some(Self::aot_event(run, event)), Vec::new());
+        self.aot_plugins.run_now(plugin_id, input, Some(event), ctx);
     }
 
     /// Sends a compiled plugin's request, or rejects it when disconnected.
@@ -800,8 +890,8 @@ impl AppState {
     }
 
     /// Polls finished Porffor builds, loads cached `.so` plugins, and compiles and runs plugins
-    /// when state changes. `had_events` says that the daemon sent something since the last frame.
-    pub fn poll_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
+    /// when the facts they receive change.
+    pub fn poll_aot_plugins(&mut self, ctx: &egui::Context) {
         for (plugin_id, res) in self.aot_plugins.poll_compiles(self.config.experimental_aot_plugins) {
             self.compile_changed(&plugin_id);
             match res {
@@ -851,7 +941,7 @@ impl AppState {
         }
         self.sync_aot_subscriptions();
         if self.aot_plugins.any_loaded() {
-            self.feed_aot_plugins(ctx, had_events);
+            self.feed_aot_plugins(ctx);
         }
     }
 
@@ -871,51 +961,8 @@ impl AppState {
     }
 
     /// Runs the compiled plugins once the app has changed.
-    fn feed_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
-        /// Minimum interval between state snapshots (each takes a few ms).
-        const LEAST_WAIT: Duration = Duration::from_millis(250);
-        // What the user just changed shows at once, and all else soon.
-        let draft = self.active_view == ActiveView::NewWorkspace;
-        let composer_text = if draft { &self.new_workspace.prompt } else { &self.composer_text };
-        let place = {
-            let mut hasher = std::hash::DefaultHasher::new();
-            draft.hash(&mut hasher);
-            if draft {
-                self.new_workspace.workspace_id.hash(&mut hasher);
-            }
-            self.selected_workspace_id.hash(&mut hasher);
-            self.selected_agent_id.hash(&mut hasher);
-            self.aot_viewport_width.to_bits().hash(&mut hasher);
-            self.palette.surface0.hash(&mut hasher);
-            self.palette.accent.hash(&mut hasher);
-            self.open_aot_screen_id().hash(&mut hasher);
-            if let Some(workspace) = self.sortie_explorer_workspace() {
-                workspace.hash(&mut hasher);
-                self.sortie_explorer_width().to_bits().hash(&mut hasher);
-            }
-            hasher.finish()
-        };
-        let feed = &mut self.aot_feed;
-        let urgent = feed.place != place || feed.answered;
-        feed.stale |= had_events
-            || urgent
-            || feed.minute != self.frame_now_secs / 60
-            || feed.composer_text != *composer_text;
-        let waited = feed.built.map_or(Duration::MAX, |at| at.elapsed());
-        if feed.stale && (urgent || waited >= LEAST_WAIT) {
-            let input = self.build_aot_input_json(None, &[]);
-            self.aot_feed = AotFeed {
-                input: input.into(),
-                built: Some(Instant::now()),
-                place,
-                minute: self.frame_now_secs / 60,
-                composer_text: composer_text.clone(),
-                stale: false,
-                answered: false,
-            };
-        } else if feed.stale {
-            ctx.request_repaint_after(LEAST_WAIT - waited);
-        }
+    fn feed_aot_plugins(&mut self, ctx: &egui::Context) {
+        self.update_aot_input();
         let open = self.open_aot_screen_id().map(|(plugin_id, _)| plugin_id.to_owned());
         for (plugin_id, event) in std::mem::take(&mut self.plugin_events) {
             self.dispatch_aot_event(&plugin_id, &event, ctx);
@@ -928,10 +975,13 @@ impl AppState {
                 self.aot_answers.insert(plugin_id, answers);
                 continue;
             }
-            let input = self.build_aot_input_json(None, &answers);
-            self.aot_plugins.run_now(&plugin_id, input.into(), None, ctx);
+            if self.aot_plugins.is_loaded(&plugin_id) {
+                let input = self.aot_feed.input(None, answers);
+                self.aot_plugins.run_now(&plugin_id, input, None, ctx);
+            }
         }
-        let input = &self.aot_feed.input;
+        let urgent = std::mem::take(&mut self.aot_feed.urgent);
+        let input = self.aot_feed.input.as_ref().unwrap();
         if let Some(wait) = self.aot_plugins.run_due(input, urgent, open.as_deref(), ctx) {
             ctx.request_repaint_after(wait);
         }
@@ -1128,8 +1178,6 @@ impl AppState {
         self.aot_calls.remove(&("sortie".into(), call));
         if let Ok(reply) = &result {
             self.handle_plugin_rpc_response("sortie", "sessions.list", false, reply.clone());
-        } else {
-            self.aot_feed.answered = true;
         }
         self.answer_plugin("sortie".into(), call, result);
     }
@@ -1234,7 +1282,6 @@ impl AppState {
         refresh_usage: bool,
         output: serde_json::Value,
     ) {
-        self.aot_feed.answered = true;
         if (plugin_id, method) != ("sortie", "manager.open") {
             self.plugin_rpc_cache.insert(method.to_owned(), output.clone());
         }
