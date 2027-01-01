@@ -1765,7 +1765,6 @@ mod tests {
     use crate::protocol::ServerInfo;
     use crate::theme::ThemeKind;
     use crate::ui::visual_ask::model::VisualAskKind;
-    use std::collections::HashSet;
 
     fn test_window() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
         let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
