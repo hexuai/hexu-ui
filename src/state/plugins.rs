@@ -85,10 +85,44 @@ impl ViewFacts<'_> {
 
 type ThemeColors = [(&'static str, egui::Color32); 12];
 
+/// Compare host configuration before resolving URLs. Only the projected host facts reach the plugin.
+#[derive(Default)]
+struct HostSources {
+    connection: &'static str,
+    url: String,
+    hostname: Option<String>,
+    saved: Vec<[String; 4]>,
+}
+
+impl HostSources {
+    fn matches(&self, state: &AppState) -> bool {
+        self.connection == state.aot_connection_status()
+            && self.url == state.daemon_url
+            && self.hostname == state.last_connected_hostname
+            && self.saved.len() == state.config.hosts.len()
+            && self.saved.iter().zip(&state.config.hosts)
+                .all(|(old, host)| old.each_ref().map(String::as_str) == Self::fields(host))
+    }
+
+    fn capture(state: &AppState) -> Self {
+        Self {
+            connection: state.aot_connection_status(),
+            url: state.daemon_url.clone(),
+            hostname: state.last_connected_hostname.clone(),
+            saved: state.config.hosts.iter().map(|host| Self::fields(host).map(str::to_owned)).collect(),
+        }
+    }
+
+    fn fields(host: &crate::config::SavedHost) -> [&str; 4] {
+        [&host.id, &host.label, &host.ws_url, &host.status]
+    }
+}
+
 /// The snapshot stays current even during a plugin's cooldown. Encoding is deferred until a run.
 #[derive(Default)]
 pub(super) struct AotFeed {
     workspaces: Option<Arc<Section<Workspaces>>>,
+    workspaces_revision: Option<(u64, u64)>,
     agents: Option<Arc<Section<Agents>>>,
     agents_revision: Option<u64>,
     projects: Option<Arc<Section<Vec<ProjectDescriptor>>>>,
@@ -96,6 +130,7 @@ pub(super) struct AotFeed {
     view: Option<Arc<Section<ViewFacts<'static>>>>,
     theme: Option<Arc<Section<ThemeColors>>>,
     hosts: Option<Arc<Section<(Value, Vec<Value>)>>>,
+    host_sources: HostSources,
     input: Option<RunInput>,
     urgent: bool,
 }
@@ -526,23 +561,28 @@ impl AppState {
     /// The event comes with the run of the plugin that it was made in.
     /// Capture only changed sections. State comparisons use the same projections as the encoder.
     fn refresh_aot_input(&self, feed: &mut AotFeed) {
-        let mut changed = Section::refresh(&mut feed.workspaces, |old| {
-            old.len() == self.workspaces.len() && old.iter().all(|(id, row)| {
-                let (previous, status) = row.as_ref();
-                self.workspaces.get(id).is_some_and(|ws| {
-                    *status == self.workspace_status(id) && plugin_facts::same_workspace(previous, ws)
+        let mut changed = false;
+        let revision = (self.workspaces.revision(), self.workspace_index.revision());
+        if feed.workspaces_revision != Some(revision) {
+            changed = Section::refresh(&mut feed.workspaces, |old| {
+                old.len() == self.workspaces.len() && old.iter().all(|(id, row)| {
+                    let (previous, status) = row.as_ref();
+                    self.workspaces.get(id).is_some_and(|ws| {
+                        *status == self.workspace_status(id) && plugin_facts::same_workspace(previous, ws)
+                    })
                 })
-            })
-        }, |old| {
-            let previous: HashMap<_, _> = old.into_iter().flatten().map(|(id, row)| (id, row)).collect();
-            self.workspaces.iter().map(|(id, ws)| {
-                let status = self.workspace_status(id);
-                let row = previous.get(id).copied().filter(|row| {
-                    row.1 == status && plugin_facts::same_workspace(&row.0, ws)
-                });
-                (id.clone(), row.cloned().unwrap_or_else(|| Arc::new((ws.clone(), status))))
-            }).collect()
-        });
+            }, |old| {
+                let previous: HashMap<_, _> = old.into_iter().flatten().map(|(id, row)| (id, row)).collect();
+                self.workspaces.iter().map(|(id, ws)| {
+                    let status = self.workspace_status(id);
+                    let row = previous.get(id).copied().filter(|row| {
+                        row.1 == status && plugin_facts::same_workspace(&row.0, ws)
+                    });
+                    (id.clone(), row.cloned().unwrap_or_else(|| Arc::new((ws.clone(), status))))
+                }).collect()
+            });
+            feed.workspaces_revision = Some(revision);
+        }
         let revision = self.agents.revision();
         if feed.agents_revision != Some(revision) {
             changed |= Section::refresh(&mut feed.agents, |old| {
@@ -588,7 +628,14 @@ impl AppState {
         let theme_changed = Section::refresh(&mut feed.theme, |old| *old == colors, |_| colors);
         changed |= theme_changed;
         feed.urgent |= theme_changed;
-        changed |= Section::refresh(&mut feed.hosts, |(host, hosts)| self.aot_hosts_match(host, hosts), |_| self.aot_hosts());
+        if !feed.host_sources.matches(self) {
+            feed.host_sources = HostSources::capture(self);
+            let hosts = self.aot_hosts();
+            if feed.hosts.as_ref().is_none_or(|old| old.data != hosts) {
+                feed.hosts = Some(Arc::new(Section { data: hosts, encoded: OnceLock::new() }));
+                changed = true;
+            }
+        }
 
         if changed {
             feed.input = Some(feed.input(None, Vec::new()));
@@ -650,30 +697,6 @@ impl AppState {
             "saved"
         } else {
             &host.status
-        }
-    }
-
-    fn aot_hosts_match(&self, host: &Value, hosts: &[Value]) -> bool {
-        if hosts.len() != self.config.hosts.len() {
-            return false;
-        }
-        let mut current_host = None;
-        for (saved, previous) in self.config.hosts.iter().zip(hosts) {
-            let current = saved.is_at(&self.daemon_url);
-            if current && current_host.is_none() {
-                current_host = Some(previous);
-            }
-            if previous["id"] != saved.id || previous["label"] != saved.label
-                || previous["status"] != self.aot_saved_host_status(saved, current)
-            {
-                return false;
-            }
-        }
-        match current_host {
-            Some(current) => host == current,
-            None => host["serverId"].is_null() && host["id"] == self.daemon_url
-                && host["label"] == self.last_connected_hostname.as_ref().unwrap_or(&self.daemon_url).as_str()
-                && host["status"] == self.aot_connection_status(),
         }
     }
 

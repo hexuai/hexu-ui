@@ -342,11 +342,11 @@ pub struct AppState {
     pub project_icons: HashMap<String, (String, Arc<[u8]>)>,
     pub project_icons_version: u64,
     project_icon_colors: HashMap<String, egui::Color32>,
-    pub workspaces: HashMap<String, WorkspaceDescriptor>,
+    pub workspaces: crate::tracked::Tracked<HashMap<String, WorkspaceDescriptor>>,
     /// Pre-parsed Unix seconds for each workspace's own timestamp (rebuilt in `rebuild_sorted_workspaces`).
     workspace_own_updated_secs: HashMap<String, i64>,
     /// O(1) per-workspace agent index (rebuilt in `rebuild_sorted_agents`).
-    workspace_index: HashMap<String, WorkspaceIndex>,
+    workspace_index: crate::tracked::Tracked<HashMap<String, WorkspaceIndex>>,
     pub empty_projects: Vec<ProjectDescriptor>,
     /// Every workspace, in the order of the sidebar.
     pub sorted_workspace_ids: Vec<String>,
@@ -806,9 +806,9 @@ impl AppState {
             project_icons: HashMap::new(),
             project_icons_version: 0,
             project_icon_colors: HashMap::new(),
-            workspaces: HashMap::new(),
+            workspaces: Default::default(),
             workspace_own_updated_secs: HashMap::new(),
-            workspace_index: HashMap::new(),
+            workspace_index: Default::default(),
             empty_projects: Vec::new(),
             sorted_workspace_ids: Vec::new(),
             workspaces_version: 0,
