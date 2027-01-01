@@ -56,6 +56,8 @@ pub struct ServerFeatures {
     pub skill_management: bool,
     #[serde(default)]
     pub terminal_create_with_id: bool,
+    #[serde(default)]
+    pub terminal_handoff: bool,
     #[serde(default, rename = "terminal-palette-ownership")]
     pub terminal_palette_ownership: bool,
     #[serde(default)]
@@ -2883,6 +2885,23 @@ pub struct TerminalInfo {
     pub title: Option<String>,
     #[serde(default)]
     pub is_script: Option<bool>,
+    #[serde(default)]
+    pub handoff: Option<TerminalHandoffInfo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalControlOwner {
+    Agent,
+    User,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalHandoffInfo {
+    pub owner: TerminalControlOwner,
+    pub can_promote: bool,
+    pub promoted: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

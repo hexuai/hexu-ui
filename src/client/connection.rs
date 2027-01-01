@@ -1515,6 +1515,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             | Ask::EnablePluginsForManager(_)
                             | Ask::InstallManager(_)
                             | Ask::Rename { .. }
+                            | Ask::TerminalHandoff { .. }
                             | Ask::Daybreak { .. }
                             | Ask::CompactDaemonDatabase { .. }
                             | Ask::ArchiveWorkspace { .. }

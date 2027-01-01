@@ -405,6 +405,7 @@ fn show_session_in_slot(
     look: Look,
     auto_focus: bool,
 ) {
+    super::terminal_handoff::show(ui, state, &id);
     let chrome = state.palette;
     let term = look.terminal;
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);

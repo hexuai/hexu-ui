@@ -76,6 +76,10 @@ pub enum Ask {
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
+    TerminalHandoff {
+        terminal_id: String,
+        owner: Option<crate::protocol::TerminalControlOwner>,
+    },
     Rename { target: RenameTarget, name: String },
     /// Sessions of a provider that Paseo does not list, for the search that `generation` counts.
     ImportableSessions { provider: String, cwd: Option<String>, query: String, limit: u32, generation: u64 },
