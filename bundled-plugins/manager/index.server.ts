@@ -106,7 +106,7 @@ function migrateLegacyManagerDataDir(dataDir: string): void {
   if (!existsSync(legacyDir)) return;
   try {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    for (const file of ["state.json", "memories.json"]) {
+    for (const file of ["state.json", "memory.json"]) {
       const src = path.join(legacyDir, file);
       const dst = path.join(dataDir, file);
       if (existsSync(src) && !existsSync(dst)) {

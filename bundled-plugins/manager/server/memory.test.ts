@@ -396,3 +396,22 @@ describe("Pluggable Manager memory backends", () => {
     await expect(slowBackend.list()).rejects.toThrow(/timed out/);
   });
 });
+
+describe("Manager data from the paseo-manager plugin", () => {
+  const startAndStop = (dataDir: string) =>
+    contribute({ dataDir, paseo: {}, handle() {}, addHook: () => () => {} } as unknown as PluginServerContext)();
+
+  test("keeps the saved memories and never overwrites newer ones", async () => {
+    const root = makeTempDir();
+    const dataDir = path.join(root, "manager");
+    await new JsonMemoryBackend(path.join(root, "paseo-manager")).remember({ key: "editor", value: "helix" });
+
+    startAndStop(dataDir);
+    const migrated = new JsonMemoryBackend(dataDir);
+    expect((await migrated.list()).entries.map((entry) => entry.value)).toEqual(["helix"]);
+
+    await migrated.remember({ key: "editor", value: "zed" });
+    startAndStop(dataDir);
+    expect((await new JsonMemoryBackend(dataDir).list()).entries.map((entry) => entry.value)).toEqual(["zed"]);
+  });
+});

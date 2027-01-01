@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Database } from "bun:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
 import type { statisticsQuery, StatisticsResult } from "../shared/surface";
 
@@ -557,9 +557,9 @@ function unavailableResult(params: {
   };
 }
 
-function readTableColumns(db: Database, table: "usage" | "contexts" | "agents" | "projects"): Set<string> {
+function readTableColumns(db: DatabaseSync, table: "usage" | "contexts" | "agents" | "projects"): Set<string> {
   if (!ALLOWED_TABLES.has(table)) return new Set();
-  const rows = db.query(`PRAGMA table_info('${table}')`).all() as Array<{ name?: unknown }>;
+  const rows = db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name?: unknown }>;
   const cols = new Set<string>();
   for (const row of rows) {
     if (typeof row.name === "string") cols.add(row.name);
@@ -748,11 +748,11 @@ export function queryStatistics(
     });
   }
 
-  let db: Database | null = null;
+  let db: DatabaseSync | null = null;
   try {
-    db = new Database(dbPath, { readonly: true, create: false });
+    db = new DatabaseSync(dbPath, { readOnly: true });
     const foundRows = db
-      .query(
+      .prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('usage', 'contexts', 'agents', 'projects')",
       )
       .all() as Array<{ name: string }>;
@@ -846,9 +846,9 @@ export function queryStatistics(
       hasPriceTable: priceTable.status === "ok",
     };
 
-    const latestDbRow = db.query("SELECT MAX(slot) AS max_slot FROM usage").get() as {
-      max_slot: number | null;
-    } | null;
+    const latestDbRow = db.prepare("SELECT MAX(slot) AS max_slot FROM usage").get() as
+      | { max_slot: number | null }
+      | undefined;
     const latestDbRecordedAt =
       typeof latestDbRow?.max_slot === "number"
         ? isoFromSeconds(latestDbRow.max_slot * SLOT_SECS)
@@ -989,7 +989,7 @@ export function queryStatistics(
       (where.length > 0 ? ` WHERE ${where.join(" AND ")}` : "") +
       " ORDER BY u.slot ASC";
 
-    const rows = db.query(sql).all(...params) as Array<Record<string, unknown>>;
+    const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
     const priceCache = new Map<string, ModelPrice | null>();
     const getPrice = (vendor: string, model: string, fast: boolean): ModelPrice | null => {
       const cacheKey = `${vendor}\0${model}\0${fast ? 1 : 0}`;
