@@ -326,6 +326,8 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let anchor = Anchor::of(ui, egui::Id::unique("test_anchor"));
                 let row_ctx = RowContext {
+                    turn_navigation: false,
+                    fork_turn: false,
                     p: &p,
                     agent_id: "parent",
                     agents: &agents,
@@ -482,6 +484,8 @@ mod tests {
                 |ui| {
                     let anchor = Anchor::of(ui, egui::Id::unique(("shell_badge_test", live, now_secs)));
                     let row_ctx = RowContext {
+                        turn_navigation: false,
+                        fork_turn: false,
                         p: &p,
                         agent_id: "agent-shell",
                         agents: &agents,

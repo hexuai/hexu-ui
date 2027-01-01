@@ -50,7 +50,10 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
     let composer = egui::Panel::bottom("paseo_new_composer_panel")
         .frame(egui::Frame::new().fill(p.surface0))
         .show_separator_line(false)
-        .show(ui, |ui| create = show_message_box(ui, state, &p));
+        .show(ui, |ui| {
+            super::turn_navigation::show_fork_context(ui, state, &p);
+            create = show_message_box(ui, state, &p);
+        });
 
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(p.surface0))

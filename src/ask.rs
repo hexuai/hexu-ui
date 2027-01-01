@@ -60,6 +60,7 @@ pub enum Ask {
     WithdrawQueued { agent_id: String, message_id: String, edit: bool, fallback_text: Option<String> },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
+    ForkTurn { agent_id: String, message_id: String },
     Commands(CommandTarget),
     /// Files and folders in `cwd` that match `query`.
     Files { cwd: String, query: String },

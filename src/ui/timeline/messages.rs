@@ -945,6 +945,9 @@ pub(super) fn show_user_message(
         if !copy_source.is_empty() {
             quote_button(&mut child, ctx, copy_source);
         }
+        if ctx.turn_navigation && crate::ui::turn_navigation::previous_button(&mut child, p) {
+            *ctx.action.borrow_mut() = Some(TimelineAction::PreviousTurn(row_id));
+        }
         child.label(time_text(p, time));
     }
 }
@@ -1149,6 +1152,7 @@ pub(super) fn show_message_footer(
     worked_secs: Option<i64>,
     latest: bool,
     metrics: &[AgentMetric],
+    message_id: Option<&str>,
 ) {
     let p = ctx.p;
     let size = Vec2::new(ui.available_width(), FOOTER_HEIGHT);
@@ -1164,6 +1168,12 @@ pub(super) fn show_message_footer(
     child.spacing_mut().item_spacing.x = 2.0;
     copy_button(&mut child, p, "Copy message", source);
     copy_message_link(&mut child, p, ctx.agent_id, row_id);
+    if ctx.fork_turn && !(latest && ctx.live)
+        && let Some(message_id) = message_id.filter(|id| !id.is_empty())
+        && crate::ui::turn_navigation::fork_button(&mut child, p)
+    {
+        *ctx.action.borrow_mut() = Some(TimelineAction::ForkTurn(message_id.to_owned()));
+    }
     let quote_row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
     if ctx.opts.quote_actions
         && let (_, Some(text)) = AssistantQuote::show_button(&mut child, p, quote_row, source)
@@ -1616,6 +1626,8 @@ mod tests {
             quote_actions: false,
         };
         RowContext {
+            turn_navigation: false,
+            fork_turn: false,
             p,
             agent_id: "mgr-1",
             agents,

@@ -414,8 +414,8 @@ fn repeated_todo_and_compaction_updates_share_a_row() {
         tl.rows.iter().map(|r| &r.kind).collect::<Vec<_>>().as_slice(),
         [
             TimelineRowKind::Todo { items },
-            TimelineRowKind::Marker { text, .. },
-        ] if items.len() == 2 && text == "Context compacted"
+            TimelineRowKind::Compaction { status, .. },
+        ] if items.len() == 2 && status == "completed"
     ));
 }
 

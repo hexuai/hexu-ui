@@ -333,7 +333,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             let images = match &mut cmd {
                                 UiCommand::SendMessage { images, .. } => Some(images),
                                 UiCommand::SwitchProvider(params) => Some(&mut params.images),
-                                UiCommand::CreateAgent(params) => Some(&mut params.images),
+                                UiCommand::CreateAgent(params) | UiCommand::CreateFork { params, .. } => Some(&mut params.images),
                                 UiCommand::CreateWorkspace(params) => {
                                     params.agent.as_mut().map(|agent| &mut agent.images)
                                 }
@@ -1104,6 +1104,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                     let request_id = next_req_id("send");
                                     if matches!(&other,
                                         UiCommand::CloseTerminal { .. }
+                                        | UiCommand::CreateFork { .. }
                                         | UiCommand::PluginEnable { .. }
                                         | UiCommand::PluginDisable { .. }
                                         | UiCommand::PluginReload { .. }
