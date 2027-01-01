@@ -1,5 +1,31 @@
 # Testing
 
+## Manager coverage
+
+`src/manager/coverage.rs` fails when a control of the app is out of reach of the
+Manager. It reads views, Explorer tabs, settings pages, daemon requests and menu
+actions from the source and looks each one up in `src/manager/surfaces.json`:
+
+- `reachable`: the Manager action that does the same, with the controls it covers.
+- `USER_ONLY_SURFACES`: controls that stay with the user, each with the reason.
+- `PAGE_CONTROLS`: enums of a single page that are not listed one by one. Their
+  daemon requests are checked as `UiCommand` and `Ask`.
+
+Views, tabs and settings pages need no entry if the Manager can open them by
+name. A settings page also needs an entry in the plugin's `settings-guide.ts`.
+The check sees enums and settings fields. It does not see a button that only
+changes local state without one.
+
+```sh
+gust cargo test --locked --lib manager::coverage
+```
+
+`bundled-plugins/manager` is a copy of `plugins/manager` in
+[hexuai/hexu](https://github.com/hexuai/hexu). Change it there, run
+`bun scripts/sync-manager.ts` in that checkout, and open both pull requests from
+branches of the same name, so that each is checked against the other. Merge both
+together. The `hexu` workflow also compares them once a day.
+
 ## Stock upstream Paseo compatibility
 
 On Linux, install the development tools in [Development](development.md), plus

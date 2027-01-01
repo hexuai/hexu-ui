@@ -275,13 +275,6 @@ impl Menu {
     }
 }
 
-/// Returns stable debug keys for every command in `Command::ALL` and `Command::SYSTEM`
-/// so Manager parity tests fail if a new command is added without being accounted for.
-#[cfg(test)]
-pub(crate) fn command_parity_keys() -> Vec<String> {
-    Command::all_commands().map(|cmd| format!("{cmd:?}")).collect()
-}
-
 /// Shows the commands of `menu` and runs the one that is picked. A page that is turned off has no
 /// row, and a command that has nothing to act on is grey.
 pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {

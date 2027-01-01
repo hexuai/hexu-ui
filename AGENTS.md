@@ -12,6 +12,7 @@ Every prompt, skill, system instruction, and tool/schema description shipped to 
 - Whole-frame UI-thread budget is 1 ms p50/p95. Lists must scale with visible rows, never total length.
 - Cross-frame caches MUST key every input read, bound size, and prove hits with a test.
 - Prefer `src/ui/widgets.rs`; use `Palette` colors rather than literals (except art, brand marks, charts).
+- A new control needs an entry in `src/manager/surfaces.json`: its Manager action, or why it stays with the user. See [Manager coverage](docs/testing.md#manager-coverage).
 - Confirm destructive actions via `loss.rs`, `confirm_removal`, or `confirm_dialog`.
 - Under `cfg!(test)`, disable or isolate settings/state/cache writes and sound. Never stop/restart port 6767.
 - Pin workflow actions by commit SHA; macOS jobs MUST set `continue-on-error: true` and `publish` MUST NOT depend on them.

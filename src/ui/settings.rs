@@ -294,6 +294,23 @@ fn find_target(target: &str) -> Option<(SettingsSection, SettingsLevel)> {
     Some((section, section.minimum()))
 }
 
+/// The labels of all pages, for the check of what the Manager reaches.
+#[cfg(test)]
+pub(crate) fn page_labels() -> impl Iterator<Item = &'static str> {
+    SettingsSection::ALL.into_iter().map(SettingsSection::label)
+}
+
+/// The label of the page that `name` opens.
+#[cfg(test)]
+pub(crate) fn named_page(name: &str) -> Option<&'static str> {
+    SettingsSection::named(name).map(SettingsSection::label)
+}
+
+#[cfg(test)]
+pub(crate) fn has_target(target: &str) -> bool {
+    find_target(target).is_some()
+}
+
 /// Declarative descriptor for an experimental feature toggle.
 /// Add future experimental flags here to expose them in Settings -> Experimental,
 /// reset-all handling, and live pane invalidation.

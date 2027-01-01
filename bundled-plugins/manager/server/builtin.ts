@@ -5,7 +5,7 @@ import type { PaseoApi } from "./context";
 import { boundedResult } from "./plugin-actions";
 import { preview } from "./targets";
 
-const reads = new Set(["schedule_logs", "background_work", "subagents", "runtime", "profiles", "aliases", "focus_sets", "speech_models", "cleanup_targets", "cleanup_scan"]);
+const reads = new Set(["schedule_logs", "background_work", "questions", "live_sessions", "subagents", "runtime", "profiles", "aliases", "focus_sets", "speech_models", "cleanup_targets", "cleanup_scan"]);
 
 export async function builtin(
   _paseo: PaseoApi,

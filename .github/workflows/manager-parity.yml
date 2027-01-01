@@ -1,0 +1,49 @@
+name: Manager copy
+
+on:
+  pull_request:
+    paths:
+      - bundled-plugins/manager/**
+      - src/manager/surfaces.json
+      - .github/workflows/manager-parity.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manager-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  copy:
+    name: Manager copy matches hexu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: bundled-plugins/manager
+      # A change to both repositories is checked together if its branches have the same name.
+      - name: Choose the hexu branch
+        id: hexu
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          ref=main
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code https://github.com/hexuai/hexu "refs/heads/$BRANCH" >/dev/null; then
+            ref=$BRANCH
+          fi
+          echo "Checking against hexu $ref"
+          printf 'ref=refs/heads/%s\n' "$ref" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: hexuai/hexu
+          ref: ${{ steps.hexu.outputs.ref }}
+          path: .deps/hexu
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
+      - run: bun .deps/hexu/scripts/sync-manager.ts --check .

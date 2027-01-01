@@ -93,7 +93,7 @@ impl AppState {
             (domain, action),
             ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore"
                     | "set_auto_optimize" | "set_agent_priority" | "set_cpu_limit" | "set_disk_limit")
-                | ("layout", "close_tab" | "close_other_tabs" | "close_tabs_right")
+                | ("layout", "close_tab" | "close_other_tabs" | "close_tabs_left" | "close_tabs_right")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
                 | ("views", "archive" | "arena_launch" | "arena_stop" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
@@ -281,7 +281,7 @@ impl AppState {
                 self.close_other_tabs(&id);
                 return Ok(json!({ "active": self.selected_agent_id, "tabs": self.visual_workspace_tabs() }));
             }
-            "close_tabs_right" => {
+            "close_tabs_left" | "close_tabs_right" => {
                 let id = match p["agentId"].as_str() {
                     Some(id) => tab(id)?,
                     None => self
@@ -290,7 +290,11 @@ impl AppState {
                         .ok_or("No active tab in this workspace.")
                         .and_then(&tab)?,
                 };
-                self.close_tabs_to_right(&id);
+                if action == "close_tabs_left" {
+                    self.close_tabs_to_left(&id);
+                } else {
+                    self.close_tabs_to_right(&id);
+                }
                 return Ok(json!({ "active": self.selected_agent_id, "tabs": self.visual_workspace_tabs() }));
             }
             "reopen_closed_tabs" => {
@@ -916,6 +920,28 @@ impl AppState {
                     self.jump_to_timeline_row(agent, row);
                 }
                 return Ok(data);
+            }
+            "timeline_fork" => {
+                let agent = field(p, "agentId")?;
+                if !self.agents.contains_key(agent) {
+                    return Err("Unknown agent.");
+                }
+                let prompt = p.get("promptRowId").map(|_| timeline_row(p, "promptRowId")).transpose()?;
+                let Some(timeline) = self.timelines.get(agent).filter(|t| !t.rows.is_empty()) else {
+                    self.fetch_timeline(agent);
+                    return Ok(json!({"loading":true}));
+                };
+                let running = self.agent_status(agent) == AgentStatus::Running;
+                let message = crate::ui::turn_navigation::fork_message(&timeline.rows, prompt, running)?;
+                if self.pending_turn_fork.is_some() {
+                    return Err("Another fork is pending.");
+                }
+                self.select_agent(agent.into());
+                self.fork_turn(agent, message);
+                if self.pending_turn_fork.is_none() {
+                    return Err("Fork unavailable, or a new chat draft is open.");
+                }
+                return Ok(json!({"forkRequested":true}));
             }
             "usage_summary" => return self.manager_usage(p),
             "profiles" => {
@@ -1937,8 +1963,8 @@ mod tests {
         assert_eq!(r["ok"], true);
         assert_eq!(r["data"]["zoomPercent"], 100);
 
-        // Guarded close_other_tabs / close_tabs_right refuse without confirm: true.
-        for action in ["close_other_tabs", "close_tabs_right"] {
+        // Closing several tabs is refused without confirm: true.
+        for action in ["close_other_tabs", "close_tabs_left", "close_tabs_right"] {
             let unconfirmed = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "layout", "action": action }));
             assert_eq!(unconfirmed["ok"], false, "{action} must require confirmation");
         }
@@ -2003,143 +2029,6 @@ mod tests {
         assert_eq!(r["ok"], true);
         assert_eq!(r["data"]["open"], true);
         assert_eq!(r["data"]["query"], "vibe");
-    }
-
-    #[test]
-    fn every_command_palette_command_is_accounted_for_in_manager() {
-        /// Every `Command::ALL` and `Command::SYSTEM` entry must be either exposed via a Manager
-        /// tool/setting/surface action OR explicitly documented here with rationale.
-        const EXPOSED_COMMANDS: &[&str] = &[
-            "NewWorkspace",
-            "NewAgentInWorkspace",
-            "AddProject",
-            "StopAgent",
-            "TogglePinWorkspace",
-            "CloseTab",
-            "CloseOtherTabs",
-            "ReopenClosedTabs",
-            "NewTabGroup",
-            "RemoveTabFromGroup",
-            "SplitHorizontal",
-            "SplitVertical",
-            "SplitWithTerminal",
-            "SplitWithBrowser",
-            "SplitWithCua",
-            "ToggleMaximizePane",
-            "CloseSplitPane",
-            "UnsplitAll",
-            "NextSplitPane",
-            "PrevSplitPane",
-            "ToggleBroadcastAll",
-            "BroadcastSplitPanes",
-            "ClearBroadcast",
-            "ArchiveAgent",
-            "ArchiveWorkspace",
-            "Open(Tasks)",
-            "Open(Schedules)",
-            "Open(Spydr)",
-            "Open(VisualAsk)",
-            "Open(Arena)",
-            "Open(Skills)",
-            "Open(Aliases)",
-            "Open(AgentGraph)",
-            "Open(Map)",
-            "Open(Processes)",
-            "Open(Statistics)",
-            "Open(Subscriptions)",
-            "Open(ImportSessions)",
-            "Open(Sweep)",
-            "Open(Cleanup)",
-            "Open(Yolo)",
-            "Open(BugReports)",
-            "StepWorkspace { back: true }",
-            "StepWorkspace { back: false }",
-            "NextFocusSet",
-            "ExplorerTab(Files)",
-            "ExplorerTab(Changes)",
-            "ExplorerTab(Tasks)",
-            "ExplorerTab(Disk)",
-            "ExplorerTab(Processes)",
-            "ExplorerTab(Subagents)",
-            "ExplorerTab(Board)",
-            "ExplorerTab(Sortie)",
-            "ExplorerTab(Cua)",
-            "ExplorerTab(Memory)",
-            "TerminalTabs",
-            "ToggleQuickTerminal",
-            "BrowserTabs",
-            "CuaDesktopTab",
-            "NextAttention",
-            "NextTab",
-            "PrevTab",
-            "ToggleDictation",
-            "ToggleSidebar",
-            "ToggleTasksCard",
-            "ToggleExplorer",
-            "Find",
-            "ToggleFocus",
-            "ToggleOverview",
-            "CycleTheme",
-            "ToggleZen",
-            "Density(Compact)",
-            "Density(Default)",
-            "Density(Comfortable)",
-            "ContentWidth(Narrow)",
-            "ContentWidth(Default)",
-            "ContentWidth(Wide)",
-            "ContentWidth(Full)",
-            "SidebarSort(StatusPriority)",
-            "SidebarSort(UpdatedAt)",
-            "SidebarSort(CreatedAt)",
-            "SidebarSort(AlphabeticalAsc)",
-            "SidebarSort(AlphabeticalDesc)",
-            "ZoomIn",
-            "ZoomOut",
-            "ZoomReset",
-            "Refresh",
-            "Settings",
-            "ExperimentalSettings",
-            "SetupWizard",
-            "FeatureTour",
-            "LocalDaemonControl",
-            "LocalDaemonDoctor",
-            "ToggleHud",
-            "Stroll",
-            "ToggleVibeMode",
-            "ToggleYoloMode",
-        ];
-
-        const EXCLUDED_COMMANDS: &[(&str, &str)] = &[
-            ("CopyWorkspacePath", "Copies directly to OS clipboard; Manager reads workspace paths via manager_active_ui/manager_context_snapshot"),
-            ("FocusComposer", "Interactive keyboard cursor focus inside local window"),
-            ("LocalDaemonStart", "Host daemon process lifecycle stays operator-controlled"),
-            ("LocalDaemonStop", "Host daemon process lifecycle stays operator-controlled (hosts active agents incl. Manager)"),
-            ("LocalDaemonRestart", "Host daemon process lifecycle stays operator-controlled (hosts active agents incl. Manager)"),
-            ("LocalDaemonLogs", "Daemon log viewer UI; diagnostics read via manager_system_action hexu_status/hexu_doctor"),
-            ("Restart", "Desktop process restart stays operator-controlled"),
-        ];
-
-        let exposed: HashSet<&str> = EXPOSED_COMMANDS.iter().copied().collect();
-        let excluded: HashSet<&str> = EXCLUDED_COMMANDS.iter().map(|(k, _)| *k).collect();
-        assert!(
-            exposed.is_disjoint(&excluded),
-            "Command listed in both EXPOSED_COMMANDS and EXCLUDED_COMMANDS"
-        );
-
-        let all_keys = crate::ui::command_center::command_parity_keys();
-        let all_set: HashSet<&str> = all_keys.iter().map(String::as_str).collect();
-        for key in &all_keys {
-            assert!(
-                exposed.contains(key.as_str()) || excluded.contains(key.as_str()),
-                "Command `{key}` is neither exposed in Manager nor documented in EXCLUDED_COMMANDS"
-            );
-        }
-        for key in exposed.union(&excluded) {
-            assert!(
-                all_set.contains(key),
-                "Stale command `{key}` no longer exists in Command::ALL / Command::SYSTEM"
-            );
-        }
     }
 
     #[test]

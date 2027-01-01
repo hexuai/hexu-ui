@@ -360,7 +360,7 @@ describe("actions of plugins", () => {
 
   test("unconfirmed mutations and previews never reach the window", async () => {
     const { bridge, sent } = answering({});
-    const reads = new Set(["runtime", "schedule_logs", "subagents", "background_work", "profiles", "aliases",
+    const reads = new Set(["runtime", "schedule_logs", "subagents", "background_work", "questions", "live_sessions", "profiles", "aliases",
       "focus_sets", "speech_models", "cleanup_targets", "cleanup_scan"]);
     for (const action of builtinAction.input.shape.action.options) {
       if (reads.has(action)) continue;
@@ -1170,7 +1170,7 @@ describe("Vibe Mode vibe_options regression and full control coverage", () => {
 
     // Guarded layout controls refuse without confirmation.
     const beforeGuarded = events.length;
-    for (const action of ["close_other_tabs", "close_tabs_right"] as const) {
+    for (const action of ["close_other_tabs", "close_tabs_left", "close_tabs_right"] as const) {
       expect((await layout(api, bridge, { action })).requiresConfirmation).toBe(true);
       expect((await layout(api, bridge, { action, confirm: true, dryRun: true })).dryRun).toBe(true);
     }

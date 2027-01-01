@@ -25,6 +25,25 @@ fn source_workspace<'a>(state: &'a AppState, agent_id: &str) -> Option<&'a str> 
     state.workspaces.contains_key(id).then_some(id)
 }
 
+/// The message that ends the turn of `prompt`, or the latest turn. A turn that still runs has no end yet.
+pub(crate) fn fork_message(
+    rows: &[crate::state::TimelineRow],
+    prompt: Option<u64>,
+    running: bool,
+) -> Result<String, &'static str> {
+    let (_, turn, latest) = super::execution_timeline::prompt_turn(rows, prompt)?;
+    if running && latest {
+        return Err("The turn is still running.");
+    }
+    turn.iter()
+        .rev()
+        .find_map(|row| match &row.kind {
+            TimelineRowKind::Assistant { message_id: Some(id), .. } if !id.is_empty() => Some(id.clone()),
+            _ => None,
+        })
+        .ok_or("The turn has no reply to fork from.")
+}
+
 impl AppState {
     pub(crate) fn fork_turn(&mut self, agent_id: &str, message_id: String) {
         if !can_fork(self, agent_id) || self.pending_turn_fork.is_some() || self.creating {

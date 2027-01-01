@@ -1696,6 +1696,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_ends_at_the_reply_of_a_finished_turn() {
+        use crate::ui::turn_navigation::fork_message;
+        let mut timeline = AgentTimeline::new("fork");
+        let item = |value| serde_json::from_value(value).unwrap();
+        timeline.push_item(item(json!({"type":"user_message","text":"first"})), "2026-01-01T00:00:00Z", None);
+        timeline.push_item(item(json!({"type":"assistant_message","text":"reply","messageId":"m1"})), "2026-01-01T00:00:01Z", None);
+        timeline.push_item(item(json!({"type":"user_message","text":"second"})), "2026-01-01T00:00:02Z", None);
+        let first = timeline.rows[0].id;
+        assert_eq!(fork_message(&timeline.rows, Some(first), true).unwrap(), "m1");
+        assert!(fork_message(&timeline.rows, None, true).is_err());
+        assert!(fork_message(&timeline.rows, None, false).is_err());
+    }
+
+    #[test]
     fn summary_counts_categories_and_span_without_allocating_events() {
         let mut timeline = AgentTimeline::new("summary");
         timeline.push_item(
