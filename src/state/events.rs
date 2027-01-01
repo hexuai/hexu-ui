@@ -531,6 +531,8 @@ impl AppState {
                         }
                     } else if self.manager_surface_call(&plugin_id, call) {
                         self.answer_manager_surface(ctx, &method, call, output);
+                    } else if plugin_id == crate::ui::composer::freeze::PLUGIN && self.freeze.pending(call) {
+                        crate::ui::composer::freeze::answered(self, output);
                     } else if plugin_id == crate::board::PLUGIN && matches!(method.as_str(), "post" | "pin") {
                         self.answer_board_write(call, method == "pin", output);
                     } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
@@ -559,7 +561,9 @@ impl AppState {
                     }
                 }
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
-                    if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN) && sub >= super::schedules::COMPRESSION_SUB_START {
+                    if plugin_id == crate::ui::composer::freeze::PLUGIN && self.freeze.watching(sub) {
+                        crate::ui::composer::freeze::news(self, news);
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN) && sub >= super::schedules::COMPRESSION_SUB_START {
                         self.schedule_compression_news(sub, news);
                     } else if crate::plugins::same_plugin_id(&plugin_id, crate::manager::PLUGIN)
                         && sub >= super::plugins::ALIAS_COMPRESSION_SUB_START

@@ -3,6 +3,7 @@ mod broadcast;
 mod buttons;
 mod daybreak;
 mod editor;
+pub(crate) mod freeze;
 mod heartbeats;
 mod layout;
 mod markdown;
