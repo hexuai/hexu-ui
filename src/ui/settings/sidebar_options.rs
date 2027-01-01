@@ -218,6 +218,10 @@ mod tests {
         click(&mut config, "Views & insights");
         assert!(config.sidebar.hidden_categories.contains(&ToolCategory::Views));
         click(&mut config, "Reset sidebar defaults");
+        click(&mut config, "Cancel");
+        assert!(config.sidebar.pinned_tools.contains("hexu-ui-map"), "asking changes nothing");
+        click(&mut config, "Reset sidebar defaults");
+        click(&mut config, "Reset sidebar");
         assert_eq!(config.sidebar, Default::default());
         assert!(action.sidebar_reset && action.config_changed);
     }
