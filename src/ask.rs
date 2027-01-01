@@ -65,7 +65,7 @@ pub enum Ask {
     Files { cwd: String, query: String },
     /// Where the history of an agent has `query`, from `cursor` on.
     FindInHistory { agent_id: String, query: String, cursor: Option<u64> },
-    SearchConversation { agent_id: String, query: String, generation: u64 },
+    SearchTranscripts { query: String, generation: u64, limit: usize },
     /// What an archive of the workspaces would stop or delete, for a removal that waits for it.
     InspectArchive { removal: Removal, workspace_ids: Vec<String> },
     /// Archives a workspace. The warnings of the daemon stop it unless it is forced.

@@ -8,6 +8,7 @@ pub mod browser;
 #[cfg(hexu_ui_ghostty)]
 mod cell_lines;
 pub mod command_center;
+pub(crate) mod transcript_search;
 pub mod completions;
 pub mod daemon_settings;
 pub mod composer;

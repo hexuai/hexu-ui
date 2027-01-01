@@ -1581,7 +1581,7 @@ pub(super) fn handle_inbound_session_value(
             let flag = |key: &str| payload.get(key).and_then(Value::as_bool).unwrap_or(false);
             let page = TimelinePage {
                 entries: rows,
-                is_older: false,
+                is_older: payload["direction"] == "before" && !flag("reset"),
                 start,
                 end,
                 has_older: flag("hasOlder"),

@@ -1,4 +1,3 @@
-use crate::ask::Ask;
 use crate::client::UiCommand;
 use crate::display::{model_name, relative_time, single_line_summary};
 use crate::motion::Pill;
@@ -8,7 +7,7 @@ use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
 use crate::keybindings::ShortcutAction;
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
+use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab};
 use crate::plugin_aot::AotPluginTheme;
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::theme_list::{ThemeGroup, ThemeGroups, ThemeRef, plugin_theme_name};
@@ -29,12 +28,14 @@ use egui::{
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use crate::time::{Duration, Instant};
+use crate::time::Duration;
 
 pub(crate) mod spoken;
+pub use super::transcript_search::ConversationSearch;
+use super::transcript_search::{Hit, id_score, open_hit, search_conversations};
 
 const PANEL_WIDTH: f32 = 660.0;
 /// Page Up/Down step size in rows.
@@ -988,132 +989,13 @@ impl Command {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ConversationSearch {
-    generation: u64,
-    revision: u64,
-    query: String,
-    ready_at: Option<Instant>,
-    /// What to look for, the most telling first. Agents that said more of it are listed first.
-    terms: Vec<String>,
-    remaining: VecDeque<(String, String)>,
-    pending: usize,
-    failed: bool,
-    matches: Vec<ConversationMatch>,
-}
-
-#[derive(Clone, Debug)]
-struct ConversationMatch {
-    agent_id: String,
-    seq: u64,
-    /// What `seq` is a place of.
-    term: String,
-    /// How many of the terms the conversation has.
-    hits: usize,
-}
-
-impl ConversationSearch {
-    pub fn clear(&mut self) {
-        self.generation += 1;
-        self.revision += 1;
-        self.query.clear();
-        self.ready_at = None;
-        self.remaining.clear();
-        self.failed = false;
-        self.matches.clear();
-    }
-
-    pub fn reset_connection(&mut self) {
-        self.clear();
-        self.pending = 0;
-    }
-
-    /// What was found in the conversation of an agent.
-    fn found_term(&self, agent_id: &str) -> Option<&str> {
-        self.matches.iter().find(|found| found.agent_id == agent_id).map(|found| found.term.as_str())
-    }
-
-    pub fn answer(
-        &mut self,
-        agent_id: String,
-        term: String,
-        generation: u64,
-        output: Result<serde_json::Value, String>,
-    ) {
-        self.pending = self.pending.saturating_sub(1);
-        if generation != self.generation {
-            return;
-        }
-        match output {
-            Ok(answer) => {
-                if let Some(seq) = answer["locations"][0]["seq"].as_u64() {
-                    match self.matches.iter_mut().find(|found| found.agent_id == agent_id) {
-                        Some(found) => {
-                            found.hits += 1;
-                            self.matches.sort_by_key(|found| std::cmp::Reverse(found.hits));
-                        }
-                        None => self.matches.push(ConversationMatch { agent_id, seq, term, hits: 1 }),
-                    }
-                    self.revision += 1;
-                }
-            }
-            Err(_) => self.failed = true,
-        }
-    }
-
-    fn busy(&self) -> bool {
-        self.ready_at.is_some() || !self.remaining.is_empty() || self.pending > 0
-    }
-}
-
-fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: CommandScope, query: &str) {
-    let query = if matches!(scope, CommandScope::All | CommandScope::Conversations)
-        && state.features().agent_history_search
-    {
-        query.trim()
-    } else {
-        ""
-    };
-    let search = &mut state.command_center.conversation_search;
-    if search.query != query {
-        search.clear();
-        if !query.is_empty() {
-            search.query.push_str(query);
-            search.terms = crate::navigate::memory_terms(query);
-            search.ready_at = Some(Instant::now() + Duration::from_millis(250));
-        }
-    }
-    if query.is_empty() {
-        return;
-    }
-    if let Some(delay) = search.ready_at.and_then(|at| at.checked_duration_since(Instant::now())) {
-        ctx.request_repaint_after(delay);
-        return;
-    }
-    if search.ready_at.take().is_some() {
-        for term in &search.terms {
-            search.remaining.extend(state.sorted_agent_ids.iter().map(|id| (id.clone(), term.clone())));
-        }
-    }
-    const PARALLEL_SEARCHES: usize = 4;
-    while state.command_center.conversation_search.pending < PARALLEL_SEARCHES {
-        let search = &mut state.command_center.conversation_search;
-        let Some((agent_id, query)) = search.remaining.pop_front() else {
-            break;
-        };
-        search.pending += 1;
-        let generation = search.generation;
-        state.ask(Ask::SearchConversation { agent_id, query, generation });
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
     Profile { id: String, title: String, summary: String, icon: Icon },
     Account { id: String, title: String, icon: Icon, action: super::plugins::AccountAction },
     Workspace(String),
     Agent(String),
-    Conversation { agent_id: String, seq: u64 },
+    Conversation(Hit),
     DiffFile {
         path: String,
         status: String,
@@ -1153,10 +1035,11 @@ impl Item {
                 .workspaces
                 .get(id)
                 .map_or("", |ws| ws.title_across_projects()),
-            Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state
+            Self::Agent(id) => state
                 .agents
                 .get(id)
                 .map_or("", |agent| agent.snapshot.display_title()),
+            Self::Conversation(hit) => hit.title(state),
             Self::DiffFile { path, .. } => path.rsplit('/').next().unwrap_or(path),
             Self::ExplorerFile { name, .. } => name,
             Self::Command(command) => command.label_for(state),
@@ -1193,7 +1076,7 @@ impl Item {
                     crate::display::home_relative(std::path::Path::new(dir))
                 }
             }),
-            Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state.agents.get(id).map(|entry| {
+            Self::Agent(id) | Self::Conversation(Hit { agent_id: id, .. }) => state.agents.get(id).map(|entry| {
                 let provider = crate::display::provider_name(&state.providers, &entry.snapshot.provider);
                 match entry.snapshot.model.as_deref() {
                     Some(m) if !m.is_empty() => {
@@ -1517,19 +1400,20 @@ fn parse_scope_and_query(explicit: CommandScope, raw: &str) -> (CommandScope, &s
 }
 
 /// Scores texts against one query. Reuses its buffers, as each frame scores everything in the list.
-struct Matcher {
+pub(super) struct Matcher {
     query: Vec<char>,
     query_ascii: Vec<u8>,
     is_ascii: bool,
     single_ascii_word: bool,
     text: Vec<char>,
     lower: Vec<char>,
+    source_indices: Vec<usize>,
     /// Where the letters of the query are in the text that was scored last.
     marked: Vec<usize>,
 }
 
 impl Matcher {
-    fn new(query: &str) -> Self {
+    pub(super) fn new(query: &str) -> Self {
         let is_ascii = query.is_ascii();
         let query_ascii = if is_ascii {
             query.bytes().map(|b| b.to_ascii_lowercase()).collect()
@@ -1543,13 +1427,14 @@ impl Matcher {
             is_ascii,
             text: Vec::new(),
             lower: Vec::new(),
+            source_indices: Vec::new(),
             marked: Vec::new(),
         }
     }
 
     /// The score without the matched characters.
     fn score_only(&mut self, text: &str) -> Option<i32> {
-        let Self { query, query_ascii, is_ascii, text: chars, lower, marked, .. } = self;
+        let Self { query, query_ascii, is_ascii, text: chars, lower, source_indices, marked, .. } = self;
         if query.is_empty() {
             marked.clear();
             return Some(0);
@@ -1576,21 +1461,29 @@ impl Matcher {
         chars.clear();
         chars.extend(text.chars());
         lower.clear();
-        lower.extend(chars.iter().map(|c| {
-            if c.is_ascii() {
-                c.to_ascii_lowercase()
-            } else {
-                c.to_lowercase().next().unwrap_or(*c)
+        source_indices.clear();
+        for (index, ch) in chars.iter().enumerate() {
+            for folded in ch.to_lowercase() {
+                lower.push(folded);
+                source_indices.push(index);
             }
-        }));
+        }
         let is_letter = |letter: usize, at: usize| lower[at] == query[letter];
-        let starts_word = |at| is_word_boundary(chars, at);
-        score_letters(query.len(), chars.len(), find_contiguous(lower, query), marked, is_letter, starts_word)
+        let starts_word = |at: usize| {
+            let index = source_indices[at];
+            (at == 0 || source_indices[at - 1] != index) && is_word_boundary(chars, index)
+        };
+        let score = score_letters(query.len(), lower.len(), find_contiguous(lower, query), marked, is_letter, starts_word)?;
+        for index in &mut *marked {
+            *index = source_indices[*index];
+        }
+        marked.dedup();
+        Some(score)
     }
 
     /// Returns the score and the indices of the matched characters in `text`. Prefers exact
     /// matches, prefixes, contiguous substrings, and word-boundary hits.
-    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
+    pub(super) fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
         let score = self.score_only(text)?;
         Some((score, self.marked.clone()))
     }
@@ -1920,12 +1813,13 @@ fn matching_sections_with_hint(
     let mut matcher = Matcher::new(query);
 
     let include_workspaces = matches!(scope, CommandScope::All | CommandScope::Workspaces);
+    let only_agents = scope == CommandScope::Conversations && has_query;
     let include_commands = matches!(scope, CommandScope::All | CommandScope::Commands);
     let include_files =
         scope == CommandScope::Files || (scope == CommandScope::All && has_query);
     let include_themes = matches!(scope, CommandScope::All | CommandScope::Themes);
 
-    let mut matched_agents_out = (record_indices && include_workspaces && has_query).then(Vec::new);
+    let mut matched_agents_out = (record_indices && (include_workspaces || only_agents) && has_query).then(Vec::new);
     let mut matched_workspaces_out =
         (record_indices && include_workspaces && has_query && !state.workspaces.is_empty())
             .then(Vec::new);
@@ -1934,7 +1828,7 @@ fn matching_sections_with_hint(
     // 1. Workspaces & Agents
     let mut workspaces: Vec<ScoredItem> = Vec::new();
     let mut agents: Vec<ScoredItem> = Vec::new();
-    if include_workspaces {
+    if include_workspaces || only_agents {
         let from_listed = !(has_query || scope == CommandScope::Workspaces);
         let searched = if from_listed {
             &state.listed_agent_ids
@@ -1958,7 +1852,9 @@ fn matching_sections_with_hint(
                     entry.snapshot.provider.as_str(),
                     entry.snapshot.model.as_deref().unwrap_or(""),
                 ];
-                if let Some(score) = matcher.candidate_parts(title, &parts) {
+                let session_id = entry.snapshot.runtime_info.as_ref().and_then(|info| info.session_id.as_deref());
+                let id_match = id_score(query, id).max(session_id.and_then(|id| id_score(query, id)));
+                if let Some(score) = id_match.or_else(|| matcher.candidate_parts(title, &parts)) {
                     agent_lengths |= length_bit(title);
                     agent_hits.push((score, idx as u32));
                 }
@@ -1978,7 +1874,13 @@ fn matching_sections_with_hint(
         if let Some(out) = &mut matched_agents_out {
             out.extend(agent_hits.iter().map(|&(_, idx)| idx));
         }
-        if state.workspaces.is_empty() {
+        if only_agents {
+            rank_hits(&mut agent_hits);
+            agents = agent_hits.into_iter().map(|(score, idx)| ScoredItem {
+                row: RowRef::Agent { idx, from_listed },
+                score,
+            }).collect();
+        } else if state.workspaces.is_empty() {
             if has_query {
                 rank_hits(&mut agent_hits);
             }
@@ -2328,10 +2230,9 @@ fn matching_sections_with_hint(
 
     let search = &state.command_center.conversation_search;
     if matches!(scope, CommandScope::All | CommandScope::Conversations) && search.query == query.trim() {
-        let items: Vec<_> = search.matches.iter()
-            .filter(|found| state.agents.contains_key(&found.agent_id))
+        let items: Vec<_> = search.hits()
             .map(|found| ScoredItem {
-                row: RowRef::owned(Item::Conversation { agent_id: found.agent_id.clone(), seq: found.seq }),
+                row: RowRef::owned(Item::Conversation(found.clone())),
                 score: 0,
             })
             .collect();
@@ -2616,7 +2517,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         Some(Item::Command(_)) | Some(Item::Account { .. } | Item::AotCommand { .. }) => "run",
         Some(Item::Theme(_) | Item::PluginTheme { .. }) => "apply",
         Some(Item::DiffFile { .. }) => "view diff",
-        Some(Item::Conversation { .. }) => "open match",
+        Some(Item::Conversation(_)) => "open match",
         Some(Item::ExplorerFile { is_dir: false, .. }) => "preview",
         _ => "open",
     };
@@ -2624,7 +2525,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     let footer_context = if !search.query.is_empty() && search.busy() {
         Some("Searching conversations".to_owned())
     } else if !search.query.is_empty() && search.failed {
-        Some("Some conversations could not be searched".to_owned())
+        Some("Showing matches from loaded conversations".to_owned())
+    } else if search.more {
+        Some("More conversations match. Refine your search".to_owned())
     } else {
         selected_item.as_ref().and_then(|item| item.footer_context(state))
     };
@@ -3116,14 +3019,8 @@ fn show_sections(
         let rect = Rect::from_min_size(Pos2::new(left_x, origin.y + LIST_PAD), Vec2::new(inner_w, empty_h));
         let search = &state.command_center.conversation_search;
         let searching = !search.query.is_empty() && search.busy();
-        let msg = if scope == CommandScope::Conversations && !state.features().agent_history_search {
-            if matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
-                "This daemon cannot search conversations"
-            } else {
-                "Connect to a daemon to search conversations"
-            }
-        } else if scope == CommandScope::Conversations && clean_query.is_empty() {
-            "Search messages across your agents"
+        let msg = if scope == CommandScope::Conversations && clean_query.is_empty() {
+            "Search messages, session titles or IDs"
         } else if searching {
             "Searching conversations"
         } else if scope == CommandScope::Files && state.selected_directory().is_none() {
@@ -3283,8 +3180,8 @@ fn show_sections(
                 }
                 let fill = if selected { selected_fill(p) } else { hover_fill(p) };
                 let p = &p.in_row_on(selected || hot, p.surface1.blend(fill));
-                if let Item::Conversation { agent_id, .. } = &item {
-                    paint_conversation(ui, state, p, agent_id, clean_query, rect, selected);
+                if let Item::Conversation(hit) = &item {
+                    paint_conversation(ui, state, p, hit, rect, selected);
                 } else {
                     paint_item(ui, state, p, &item, &matches, rect, asks);
                 }
@@ -3415,52 +3312,15 @@ fn paint_theme_chip(ui: &Ui, p: &Palette, center: Pos2, colors: &[Palette]) {
     paint_sample(ui.painter(), rect, colors, p.border_accent);
 }
 
-/// `asks` marks a command that waits to be chosen again.
-fn conversation_excerpt(state: &AppState, agent_id: &str, query: &str) -> Option<[String; 3]> {
-    let needle = crate::ui::find::fold(query);
-    let timeline = state.timelines.get(agent_id)?;
-    if needle.is_empty() {
-        return None;
-    }
-    for row in timeline.rows.iter().rev().take(24) {
-        let text = match &row.kind {
-            TimelineRowKind::User { text, .. } => text,
-            TimelineRowKind::Assistant { md, .. } => &md.source,
-            _ => continue,
-        };
-        let summary = single_line_summary(text, 1600);
-        let folded = crate::ui::find::fold(&summary);
-        let Some(at) = find_contiguous(&folded, &needle) else {
-            continue;
-        };
-        let start = at.saturating_sub(14);
-        let content: Vec<_> = summary.chars().collect();
-        let end = at + needle.len();
-        let limit = (end + 70).min(content.len());
-        let mut before = if start > 0 { "…".to_owned() } else { String::new() };
-        before.extend(&content[start..at]);
-        let matched = content[at..end].iter().collect();
-        let mut after: String = content[end..limit].iter().collect();
-        if limit < content.len() {
-            after.push('…');
-        }
-        return Some([before, matched, after]);
-    }
-    None
-}
-
 fn paint_conversation(
     ui: &Ui,
     state: &AppState,
     p: &Palette,
-    agent_id: &str,
-    query: &str,
+    hit: &Hit,
     rect: Rect,
     selected: bool,
 ) {
-    let Some(entry) = state.agents.get(agent_id) else {
-        return;
-    };
+    let entry = state.agents.get(&hit.agent_id);
     let cy = rect.center().y;
     let tint = p.accent_bright;
     let icon_at = Pos2::new(rect.left() + 21.0, cy);
@@ -3478,7 +3338,10 @@ fn paint_conversation(
     let secondary_y = cy + ui_row(9.0);
     let secondary_font = ui_font(Weight::Regular, 12.0);
     let mut title_right = right;
-    if let Some(secs) = entry.updated_secs.filter(|_| right - left > 200.0) {
+    if let Some(entry) = entry
+        && let Some(secs) = entry.updated_secs
+        && right - left > 200.0
+    {
         let age = relative_time(secs, state.frame_now_secs);
         let label = cached_no_wrap_galley(ui.painter(), &age, secondary_font.clone(), p.foreground_muted);
         let x = right - label.size().x;
@@ -3493,27 +3356,20 @@ fn paint_conversation(
         ui.painter().galley(Pos2::new(x, y), label, p.foreground_extra_muted);
         title_right = x - 12.0;
     }
-    let query = state.command_center.conversation_search.found_term(agent_id).unwrap_or(query);
     paint_truncated_text(
-        ui.painter(), left, title_y, title_right - left, entry.snapshot.display_title(),
+        ui.painter(), left, title_y, title_right - left, hit.title(state),
         ui_font(Weight::Medium, 14.0), p.foreground,
     );
 
-    if let Some(excerpt) = conversation_excerpt(state, agent_id, query) {
-        let mut job = LayoutJob::default();
-        job.wrap = TextWrapping::truncate_at_width((right - left).max(0.0));
-        for (text, color) in excerpt.iter().zip([p.foreground_muted, tint, p.foreground_muted]) {
-            job.append(text, 0.0, TextFormat::simple(secondary_font.clone(), color));
-        }
-        let galley = ui.painter().layout_job(job);
-        let y = row_galley_top(ui.painter(), secondary_y, &galley);
-        ui.painter().galley(Pos2::new(left, y), galley, p.foreground_muted);
+    let snippet = if hit.snippet.is_empty() {
+        entry.map_or("", |entry| entry.project_label.as_str())
     } else {
-        paint_truncated_text(
-            ui.painter(), left, secondary_y, right - left, &entry.project_label,
-            secondary_font, p.foreground_muted,
-        );
-    }
+        &hit.snippet
+    };
+    paint_truncated_text(
+        ui.painter(), left, secondary_y, right - left, snippet,
+        secondary_font, p.foreground_muted,
+    );
 }
 
 fn paint_item(
@@ -3571,7 +3427,7 @@ fn paint_item(
                 p,
             );
         }
-        Item::Conversation { .. } => {}
+        Item::Conversation(_) => {}
         Item::Agent(id) => {
             let Some(entry) = state.agents.get(id) else {
                 return;
@@ -3831,14 +3687,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
     let command = match item {
         Item::Workspace(id) => return state.select_workspace(id),
         Item::Agent(id) => return state.select_agent(id),
-        Item::Conversation { agent_id, seq } => {
-            let search = &state.command_center.conversation_search;
-            let query = search.found_term(&agent_id).unwrap_or(&search.query).to_owned();
-            state.select_agent(agent_id.clone());
-            state.focus_composer = false;
-            state.find.open_history_match(agent_id, query, seq);
-            return;
-        }
+        Item::Conversation(hit) => return open_hit(state, hit),
         Item::DiffFile { path, .. } => {
             state.focus_mode = false;
             state.show_right_explorer = true;
@@ -4489,56 +4338,22 @@ mod tests {
     }
 
     #[test]
-    fn conversation_matches_use_the_current_query_and_scope() {
-        assert_eq!(CommandScope::All.next(), CommandScope::Conversations);
-        assert_eq!(CommandScope::Conversations.prev(), CommandScope::All);
+    fn conversation_scope_matches_session_ids_and_multilingual_titles() {
+        assert_eq!(Matcher::new("İ").score("İstanbul").unwrap().1, vec![0]);
+        assert_eq!(Matcher::new("東京").score("Deploy 東京").unwrap().1, vec![7, 8]);
         let mut state = test_state();
         let snapshot = AgentSnapshot {
-            id: "agent".into(),
-            title: Some("Unrelated title".into()),
+            id: "agent-a39f".into(),
+            title: Some("東京デプロイ Équipe".into()),
+            runtime_info: Some(crate::protocol::AgentRuntimeInfo { session_id: Some("session-b688".into()) }),
             ..Default::default()
         };
         state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
-
-        let search = &mut state.command_center.conversation_search;
-        search.clear();
-        search.query = "login error".into();
-        let reply = || Ok(serde_json::json!({ "locations": [{ "seq": 42 }] }));
-        search.answer("agent".into(), "login error".into(), search.generation - 1, reply());
-        assert!(search.matches.is_empty());
-        search.answer("agent".into(), "login error".into(), search.generation, reply());
-
-        let expected = Item::Conversation { agent_id: "agent".into(), seq: 42 };
-        let contains_match = |state, query| {
-            matching_items(state, query).iter().any(|(label, items)| {
-                *label == "Conversations" && items.contains(&expected)
-            })
-        };
-        assert!(contains_match(&state, "login error"));
-        assert!(!contains_match(&state, "different query"));
-        assert!(!contains_match(&state, "@login error"));
+        state.rebuild_sorted_agents();
         state.command_center.scope = CommandScope::Conversations;
-        assert_eq!(
-            matching_items(&state, "login error"),
-            [("Conversations", vec![expected.clone()])]
-        );
-
-        run(&egui::Context::default(), &mut state, expected);
-        assert_eq!(state.selected_agent_id.as_deref(), Some("agent"));
-        assert!(state.find.open);
-        assert_eq!(state.find.query, "login error");
-    }
-
-    #[test]
-    fn conversations_with_more_of_the_remembered_words_come_first() {
-        let mut search = ConversationSearch::default();
-        let reply = || Ok(serde_json::json!({ "locations": [{ "seq": 7 }] }));
-        for (agent, term) in [("a", "shoreline"), ("b", "shoreline"), ("b", "fixed")] {
-            search.answer(agent.into(), term.into(), 0, reply());
+        for query in ["agent-a39f", "A39", "b688", "東デ", "éq"] {
+            assert_eq!(matching_items(&state, query), [("Agents", vec![Item::Agent("agent-a39f".into())])]);
         }
-        let order: Vec<_> = search.matches.iter().map(|found| (found.agent_id.as_str(), found.hits)).collect();
-        assert_eq!(order, [("b", 2), ("a", 1)]);
-        assert_eq!(search.found_term("b"), Some("shoreline"));
     }
 
     #[test]

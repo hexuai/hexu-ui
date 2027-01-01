@@ -2839,7 +2839,7 @@ fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     ui.vertical_centered(|ui| {
         if filtered {
             ui.label(muted(p, "No matching workspaces"));
-            if state.features().agent_history_search {
+            if state.features().search.transcripts || !state.timelines.is_empty() {
                 ui.add_space(12.0);
                 let search = TextButton::new(ButtonKind::Secondary, "Search conversations").icon(Icon::Search);
                 if search.show(ui, p).clicked() {
