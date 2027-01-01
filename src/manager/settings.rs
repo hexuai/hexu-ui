@@ -773,8 +773,8 @@ impl AppState {
                     _ => return Err("Provide either a value or unset."),
                 };
                 if scope != "daemon"
-                    && let Some((_, key)) =
-                        local_keys(&doc).find(|(_, name)| local_key_matches(name, key))
+                    && let Some((_, _, key)) =
+                        local_keys(&doc).find(|(_, _, name)| local_key_matches(name, key))
                 {
                     let old = node(&doc, &key).cloned().ok_or("Unknown hexu setting.")?;
                     self.change_manager_local(ctx, &key, value, &themes)?;
@@ -1152,7 +1152,7 @@ mod tests {
             assert!(listed, "{key}");
         }
         assert_eq!(
-            local_rows(&doc, &[], "agent graph")[0]["validValues"],
+            local_rows(&doc, &[], "agentGraphMode")[0]["validValues"],
             json!(["classic", "guild", "platinum", "sortie", "hive", "unix3d"])
         );
         let config = change_config(&AppConfig::default(), "agentGraphMode", &json!("guild"), &[]).unwrap();

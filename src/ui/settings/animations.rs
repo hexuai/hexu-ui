@@ -1,5 +1,5 @@
 use super::{
-    card, group_heading, ping_row, row_rule, search, setting_row, setting_row_with, toggle_switch,
+    card, group_heading, ping_row, row_rule, setting_row, toggle_switch,
 };
 use crate::config::AppConfig;
 use crate::icons::Icon;

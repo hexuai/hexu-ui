@@ -4041,6 +4041,11 @@ mod tests {
         state.plugins = serde_json::from_value(json!([
             {"id": "agent-freeze", "status": "disabled"}, {"id": "shared-board", "status": "disabled"},
         ])).unwrap();
+        state.voice_models.loaded = true;
+        state.voice_models.models = vec![crate::protocol::LocalSpeechModel {
+            id: "gguf-cohere-transcribe-2.0-nano-q8".into(), kind: "stt".into(), label: "Cohere".into(),
+            is_default: true, status: "installed".into(), ..Default::default()
+        }];
         state.daemon_control = daemon_control::tests::seeded_state(true);
         (ctx, state)
     }
@@ -4134,7 +4139,10 @@ mod tests {
                 show_screen(&ctx, &mut state, 1100.0);
             }
             for (role, label, _) in show_screen(&ctx, &mut state, 1100.0).nodes {
-                if role == egui::accesskit::Role::CheckBox {
+                // The switches of the sidebar show or hide a row with the name of its tool. Bug reports turns
+                // its plugin on and off on its own page too.
+                let is_listed = section == SettingsSection::Sidebar || label == "Bug reports";
+                if role == egui::accesskit::Role::CheckBox && !is_listed {
                     let other = seen.insert(label.clone(), section);
                     assert!(other.is_none_or(|other| other == section), "{label} is in {other:?} and {section:?}");
                 }
@@ -4526,7 +4534,7 @@ mod tests {
             *time += 0.1;
             let mut action = SettingsAction::default();
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1800.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 4000.0))),
                 time: Some(*time),
                 events,
                 ..Default::default()
@@ -4683,6 +4691,7 @@ mod tests {
         assert!(!config.auto_optimize);
         config.auto_optimize = true;
         assert_eq!(enabled_experimental_count(&config), 4);
+        let (_, controls, _) = run_frame(&ctx, &mut config, &mut time, Vec::new());
 
         let round_trip: AppConfig =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();

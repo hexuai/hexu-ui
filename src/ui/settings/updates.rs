@@ -430,6 +430,70 @@ pub(in crate::ui::settings) fn show(
     show_restart_confirm_dialog(ui, p, hexu_updates, local_agents);
 }
 
+pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, updates: &mut HexuUpdatesState) {
+    if config.dismiss_self_install {
+        return;
+    }
+    let installer = &mut updates.installer;
+    installer.check(ui.ctx());
+    let Some(plan) = &installer.plan else { return };
+    let destination = plan.destination.display().to_string();
+    let bin = plan.bin.display().to_string();
+    let missing_path = plan.missing_path;
+    card(ui, p, |ui| {
+        if let Some(progress) = installer.progress {
+            ui.strong(progress);
+            ui.label(muted(p, if installer.installed || progress == CLI_DOWNLOAD_PROGRESS { &bin } else { &destination }));
+            return;
+        }
+        if installer.installed {
+            ui.strong("hexu is installed");
+            ui.label(muted(p, &destination));
+            if let Some(error) = &installer.cli_error {
+                ui.add_space(6.0);
+                notice(ui, p, Icon::TriangleAlert, Tone::Warning, &format!("Could not install the hexu CLI. {error}"));
+            } else {
+                ui.label(muted(p, format!("The hexu CLI is ready in {bin}.")));
+            }
+            if missing_path {
+                ui.label(muted(p, format!("For terminal commands, add {bin} to PATH.")));
+            }
+        } else {
+            ui.strong("Keep hexu on this computer");
+            ui.label(muted(p, format!("Install the app at {destination} and the hexu CLI in {bin}.")));
+        }
+        if let Some(error) = &installer.error {
+            ui.add_space(6.0);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, &format!("Could not install hexu. {error}"));
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if installer.installed {
+                if installer.cli_error.is_some()
+                    && TextButton::new(ButtonKind::Secondary, "Retry hexu CLI").show(ui, p).clicked()
+                {
+                    installer.install(ui.ctx());
+                }
+                if TextButton::new(ButtonKind::Primary, "Relaunch hexu").show(ui, p).clicked() {
+                    installer.relaunch = true;
+                }
+            } else if TextButton::new(ButtonKind::Primary, "Install hexu").show(ui, p).clicked() {
+                installer.install(ui.ctx());
+            }
+            let later = if installer.installed { "Done" } else { "Not now" };
+            if TextButton::new(ButtonKind::Ghost, later).show(ui, p).clicked() {
+                installer.plan = None;
+            }
+            if !installer.installed && TextButton::new(ButtonKind::Ghost, "Don’t ask again").show(ui, p).clicked() {
+                installer.plan = None;
+                config.dismiss_self_install = true;
+                config.save();
+            }
+        });
+    });
+    ui.add_space(12.0);
+}
+
 const AUTOMATIC: &str = "Update and restart automatically";
 
 /// Tells which release automatic updates leave out, and why. Returns whether to install it again.

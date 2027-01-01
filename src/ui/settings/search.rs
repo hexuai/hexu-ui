@@ -73,13 +73,13 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         Sidebar,
-        "Sections",
-        "order move top level visibility show hide inbox working tasks card tools expand collapse remember default startup pin manager chat shortcut tabs rail",
+        "Tools & categories",
+        "customize customise configure category groups show hide visibility pin unpin favorites favourites badges counts reset defaults automation skills shortcuts views insights system accounts safety cleanup plugins",
     ),
     group(
         Sidebar,
-        "Tools & categories",
-        "customize customise configure category groups show hide visibility pin unpin favorites favourites badges counts reset defaults automation skills shortcuts views insights system accounts safety cleanup plugins",
+        "Sections",
+        "order move top level visibility show hide inbox working tasks card tools expand collapse remember default startup pin manager chat shortcut tabs rail",
     ),
     group(Sidebar, "Workspace list details", "agents subagents cpu use nest projects grouping nested workspaces"),
     group(
@@ -636,7 +636,8 @@ mod tests {
             let target = Target { heading: item.heading, picked_on: Some(0), is_missing: false };
             ctx.data_mut(|d| d.insert_temp(target_id(), target));
             show_screen(&ctx, &mut state, 1100.0);
-            let target = ctx.data_mut(|d| d.remove_temp::<Target>(target_id())).unwrap();
+            let target = ctx.data(|d| d.get_temp::<Target>(target_id())).unwrap();
+            ctx.data_mut(|d| d.remove::<Target>(target_id()));
             assert!(target.picked_on.is_none(), "{} leads nowhere", item.heading);
             !target.is_missing
         };

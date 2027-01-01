@@ -157,7 +157,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
   },
   {
     id: "chat-composer",
-    title: "Chat, Send Behavior & Tool Display",
+    title: "Chat: Default Agent, Sending & Tool Display",
     category: "conversations",
     settingsSection: "chat",
     pingTarget: "settings.chat",
