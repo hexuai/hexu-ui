@@ -18,6 +18,9 @@ env:
 
 jobs:
   hexu-ui:
+    permissions:
+      contents: read
+      actions: read
     name: Package hexu-ui for ${{ matrix.label }}
     runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
@@ -116,7 +119,7 @@ jobs:
         if: matrix.host == 'linux-x64'
         run: |
           packages=(
-            binutils squashfs-tools zstd mesa-vulkan-drivers xauth xvfb weston
+            binutils jq squashfs-tools zstd mesa-vulkan-drivers xauth xvfb weston
             libxi6 libxcursor1 libxrandr2 libxkbcommon0 libxkbcommon-x11-0
             libwayland-client0 libegl1 libgl1 libx11-xcb1 libxcb-render0
             libxcb-shape0 libxcb-xfixes0 libfontconfig1 libdbus-1-3
@@ -155,8 +158,7 @@ jobs:
         if: matrix.host == 'linux-x64'
         shell: bash
         run: |
-          key=$({
-            git rev-parse HEAD
+          tools=$({
             rustc -vV
             cc --version
             zig version
@@ -164,10 +166,16 @@ jobs:
             printf '%s\n' "${CARGO_PROFILE_RELEASE_LTO:-fat}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-$(nproc)}"
             dpkg-query -W mesa-vulkan-drivers libgl1 libegl1 libxkbcommon-x11-0 xvfb weston
           } | sha256sum | cut -d ' ' -f 1)
+          # Keep retry caches revision-specific. Only release artifacts can cross revisions.
+          key=$(printf '%s\n' "$GITHUB_SHA" "$tools" | sha256sum | cut -d ' ' -f 1)
+          tree=$(git ls-files --stage -z -- . ':!docs/**' ':!README.md' ':!AGENTS.md' \
+            ':!.github/workflows/ci*.yml' | sha256sum | cut -d ' ' -f 1)
+          profile=$(printf '%s\n' "$tree" "$tools" | sha256sum | cut -d ' ' -f 1)
           cache_dir="$HOME/.cache/hexu-ci/pgo-profiles/$key"
           printf 'HEXU_UI_PGO_PROFILE_CACHE=%s\n' "$cache_dir" >> "$GITHUB_ENV"
           {
             printf 'key=hexu-ui-linux-pgo-v1-%s\n' "$key"
+            printf 'artifact=hexu-ui-training-v1-%s\n' "$profile"
             printf 'path=%s\n' "$cache_dir"
             if [[ -f "$cache_dir/SHA256SUMS" ]]; then echo 'local=true'; fi
           } >> "$GITHUB_OUTPUT"
@@ -177,9 +185,40 @@ jobs:
         with:
           path: ${{ steps.pgo_inputs.outputs.path }}
           key: ${{ steps.pgo_inputs.outputs.key }}
+      - name: Find a matching profile from a successful release tag
+        id: prior
+        if: >-
+          matrix.host == 'linux-x64' && github.ref_type == 'tag' &&
+          steps.pgo_inputs.outputs.local != 'true' && steps.pgo_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.pgo_inputs.outputs.artifact }}
+        run: |
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          get() { curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "$api/$1"; }
+          get "workflows/release.yml/runs?status=success&event=push&per_page=20" > "$RUNNER_TEMP/runs.json"
+          get "artifacts?name=$ARTIFACT&per_page=20" | jq -r --slurpfile runs "$RUNNER_TEMP/runs.json" '
+            [.artifacts[] | select(.expired == false and .size_in_bytes < 134217728) | .workflow_run.id] as $ids |
+            first($runs[0].workflow_runs[] |
+              select(.head_branch | test("^hexu-ui-v[0-9]+[.][0-9]+[.][0-9]+(-[1-9][0-9]*)?$")) |
+              .id | select(IN($ids[])) | "run-id=\(.)")' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        id: prior_download
+        if: steps.prior.outputs.run-id != ''
+        continue-on-error: true
+        with:
+          name: ${{ steps.pgo_inputs.outputs.artifact }}
+          path: ${{ runner.temp }}/prior-training
+          run-id: ${{ steps.prior.outputs.run-id }}
+          github-token: ${{ github.token }}
       - name: Build and verify Linux binary and AppImage
         if: matrix.host == 'linux-x64'
         run: |
+          if [[ '${{ steps.prior_download.outcome }}' == success ]]; then
+            export HEXU_UI_PGO_PREVIOUS="$RUNNER_TEMP/prior-training"
+          fi
           make -j2 dist appimage HEXU_UI_PGO=1
           (cd dist && sha256sum -c ./*.sha256)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -202,6 +241,18 @@ jobs:
         with:
           path: ${{ steps.pgo_inputs.outputs.path }}
           key: ${{ steps.pgo_inputs.outputs.key }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: matrix.host == 'linux-x64' && github.event_name == 'push' && github.ref_type == 'tag'
+        continue-on-error: true
+        with:
+          name: ${{ steps.pgo_inputs.outputs.artifact }}
+          path: |
+            ${{ steps.pgo_inputs.outputs.path }}/hexu-ui.profdata
+            ${{ steps.pgo_inputs.outputs.path }}/start.txt
+            ${{ steps.pgo_inputs.outputs.path }}/SHA256SUMS
+            ${{ steps.pgo_inputs.outputs.path }}/start.bytes
+          retention-days: 14
+          overwrite: true
       - name: Build and verify Windows x64
         if: matrix.host == 'windows-x64'
         shell: bash

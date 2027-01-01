@@ -43,3 +43,5 @@ make web
 1. Bump `version` in `Cargo.toml`.
 2. Tag `hexu-ui-vX.Y.Z` (or `hexu-ui-vX.Y.Z-N`) and push.
 3. `.github/workflows/release.yml` builds Linux x64 PGO + AppImage on `sortie`, Flatpak on `ubuntu-24.04`, Windows x64 via `cargo xwin`, and optional universal macOS DMG, publishing verified `SHA256SUMS`.
+
+Linux retries check the exact revision first. A tag can also reuse a successful tag's Linux training profile and startup function list when the tool versions and tracked inputs match. The key ignores only `docs/`, the root README and agent instructions, and CI workflows named `ci*.yml`. Changes to the crate version, source, lockfile, release workflow or build scripts retrain. A missing or damaged profile, failed profile-use build or loss of more than 1% of the reference `.text.start` bytes triggers fresh training. Both paths use the same release optimizer and linker. Run `bun test scripts/hexu-ui-pgo-cache.test.ts scripts/hexu-ui-link.test.ts` to check the guards.
