@@ -83,6 +83,11 @@ impl Ask {
                 "projectId": project_id,
                 "force": force.then_some(true),
             }),
+            Self::TerminalHandoff { terminal_id, owner } => json!({
+                "type": "terminal.handoff.apply.request",
+                "terminalId": terminal_id,
+                "action": owner.map_or_else(|| json!("promote"), |owner| json!(owner)),
+            }),
             Self::BackgroundWork { agent_id } => json!({
                 "type": "agent.background_work.list.request",
                 "agentId": agent_id,
@@ -200,6 +205,25 @@ mod tests {
     fn sent(ask: &Ask) -> Value {
         let text = ask.message("r1");
         serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn terminal_handoff_preserves_the_selected_action() {
+        use crate::protocol::TerminalControlOwner;
+
+        for (owner, action) in [
+            (Some(TerminalControlOwner::User), "user"),
+            (Some(TerminalControlOwner::Agent), "agent"),
+            (None, "promote"),
+        ] {
+            let ask = Ask::TerminalHandoff { terminal_id: "t1".into(), owner };
+            assert_eq!(sent(&ask), json!({
+                "type": "terminal.handoff.apply.request",
+                "terminalId": "t1",
+                "action": action,
+                "requestId": "r1",
+            }));
+        }
     }
 
     #[test]

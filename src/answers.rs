@@ -358,6 +358,11 @@ impl AppState {
                     Err(reason) => self.show_toast(Toast::failed("Project not removed").detail(reason)),
                 }
             }
+            Ask::TerminalHandoff { .. } => {
+                if let Err(reason) = output {
+                    self.show_toast(Toast::failed("Terminal action failed").detail(reason));
+                }
+            }
             Ask::BackgroundWork { agent_id } => match output {
                 Ok(answer) => self.take_background_work(agent_id, list(&answer, "items")),
                 Err(reason) => self.keep_unchecked_tab(&agent_id, &reason),
@@ -1618,6 +1623,7 @@ mod tests {
             cwd: "/tmp/proj".into(),
             title: Some("cargo test".into()),
             is_script: None,
+            handoff: None,
         });
         state.active_view = ActiveView::Conversation;
         state.report_presence(true, false);
