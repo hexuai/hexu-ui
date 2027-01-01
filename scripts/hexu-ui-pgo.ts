@@ -8,6 +8,7 @@
 import { $ } from "bun";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { restoreTrainingProfile, saveTrainingProfile } from "./hexu-ui-pgo-cache.ts";
 
 const [folder] = Bun.argv.slice(2);
 if (!folder) {
@@ -34,6 +35,7 @@ const work = join(target, "pgo");
 const [raw, home, profile, startRaw] = ["raw", "home", "hexu-ui.profdata", "start"].map((name) =>
   join(work, name),
 );
+const startFunctions = join(work, "start.txt");
 rmSync(work, { recursive: true, force: true });
 for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
 
@@ -52,19 +54,34 @@ const built = join(target, host, "release/hexu-ui");
 // enables `cfg(feature = "bench")` in build.rs for both the lib and bin targets without changing Cargo's
 // crate metadata hash. The linker of the system, because `zig cc` refuses the options for counting.
 const linkerVariable = `CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_LINKER`;
-await build([`-Cprofile-generate=${raw}`], { [linkerVariable]: "cc", HEXU_UI_PGO_BENCH: "1" });
-await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-session.ts")} ${built}`.quiet();
-await $`${built} --bench-digest`.quiet().env({
-  PATH: process.env.PATH ?? "",
-  HOME: home,
-  HEXU_HOME: join(home, "hexu"),
-  XDG_CONFIG_HOME: join(home, "config"),
-  XDG_STATE_HOME: join(home, "state"),
-  XDG_CACHE_HOME: join(home, "cache"),
-  XDG_DATA_HOME: join(home, "data"),
-});
-await $`${profdata} merge -o ${profile} ${raw}`;
-const linking = process.platform === "linux" ? await startLinking() : {};
+const linux = process.platform === "linux";
+const trainingCache = linux ? process.env.HEXU_UI_PGO_PROFILE_CACHE : undefined;
+if (trainingCache && restoreTrainingProfile(trainingCache, work)) {
+  console.log("Restored Linux PGO training profile and startup function list");
+} else {
+  const started = performance.now();
+  await build([`-Cprofile-generate=${raw}`], { [linkerVariable]: "cc", HEXU_UI_PGO_BENCH: "1" });
+  await $`${process.execPath} ${join(import.meta.dir, "hexu-ui-session.ts")} ${built}`.quiet();
+  await $`${built} --bench-digest`.quiet().env({
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    HEXU_HOME: join(home, "hexu"),
+    XDG_CONFIG_HOME: join(home, "config"),
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    XDG_DATA_HOME: join(home, "data"),
+  });
+  await $`${profdata} merge -o ${profile} ${raw}`;
+  if (linux) await startLinking();
+  if (trainingCache) saveTrainingProfile(trainingCache, work);
+  console.log(`PGO instrumentation and training: ${((performance.now() - started) / 1000).toFixed(1)}s`);
+}
+const linking = linux ? {
+  [linkerVariable]: join(import.meta.dir, "hexu-ui-link.ts"),
+  HEXU_UI_LINKER: process.env[linkerVariable] ?? "cc",
+  HEXU_UI_NM: existsSync(bundled) ? join(bundled, "../llvm-nm") : "nm",
+  HEXU_UI_START_FUNCTIONS: startFunctions,
+} : {};
 await build(
   [
     `-Cprofile-use=${profile}`,
@@ -86,7 +103,7 @@ mkdirSync(join(target, "release"), { recursive: true });
 cpSync(built, join(target, "release/hexu-ui"));
 
 /** Records which functions starts run, and gives the environment with which hexu-ui-link.ts puts them together. */
-async function startLinking(): Promise<Record<string, string>> {
+async function startLinking(): Promise<void> {
   const LLVM_PROFILE_FILE = join(startRaw, "%p-%m.profraw");
   // A window that shows agents and a conversation.
   const session = join(import.meta.dir, "hexu-ui-session.ts");
@@ -127,12 +144,5 @@ async function startLinking(): Promise<Record<string, string>> {
     .filter(Boolean)
     .map((line) => line.replace(/^.*;/, ""));
   if (functions.length === 0) throw new Error("the profile of the starts names no functions");
-  const list = join(work, "start.txt");
-  writeFileSync(list, functions.join("\n"));
-  return {
-    [linkerVariable]: join(import.meta.dir, "hexu-ui-link.ts"),
-    HEXU_UI_LINKER: process.env[linkerVariable] ?? "cc",
-    HEXU_UI_NM: existsSync(bundled) ? join(bundled, "../llvm-nm") : "nm",
-    HEXU_UI_START_FUNCTIONS: list,
-  };
+  writeFileSync(startFunctions, functions.join("\n"));
 }

@@ -136,6 +136,33 @@ jobs:
           fi
           unzip -oq "$bun_zip" -d "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Identify the Linux PGO training inputs
+        id: pgo_inputs
+        if: matrix.host == 'linux-x64'
+        shell: bash
+        run: |
+          key=$({
+            git rev-parse HEAD
+            rustc -vV
+            cc --version
+            zig version
+            bun --version
+            printf '%s\n' "${CARGO_PROFILE_RELEASE_LTO:-fat}" "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-$(nproc)}"
+            dpkg-query -W mesa-vulkan-drivers libgl1 libegl1 libxkbcommon-x11-0 xvfb weston
+          } | sha256sum | cut -d ' ' -f 1)
+          cache_dir="$HOME/.cache/hexu-ci/pgo-profiles/$key"
+          printf 'HEXU_UI_PGO_PROFILE_CACHE=%s\n' "$cache_dir" >> "$GITHUB_ENV"
+          {
+            printf 'key=hexu-ui-linux-pgo-v1-%s\n' "$key"
+            printf 'path=%s\n' "$cache_dir"
+            if [[ -f "$cache_dir/SHA256SUMS" ]]; then echo 'local=true'; fi
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: pgo_cache
+        if: matrix.host == 'linux-x64' && steps.pgo_inputs.outputs.local != 'true'
+        with:
+          path: ${{ steps.pgo_inputs.outputs.path }}
+          key: ${{ steps.pgo_inputs.outputs.key }}
       - name: Build and verify Linux binary and AppImage
         if: matrix.host == 'linux-x64'
         run: |
@@ -146,6 +173,21 @@ jobs:
           printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
           test "$(dist/hexu-ui-linux-x64 --version)" = "hexu-ui $version"
           test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/hexu-ui-linux-x64.AppImage --version)" = "hexu-ui $version"
+      - name: Verify the PGO cache contents
+        id: pgo_ready
+        if: ${{ !cancelled() && matrix.host == 'linux-x64' && steps.pgo_cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          if [[ -n "${HEXU_UI_PGO_PROFILE_CACHE:-}" && -f "$HEXU_UI_PGO_PROFILE_CACHE/SHA256SUMS" ]] && (
+            cd "$HEXU_UI_PGO_PROFILE_CACHE" && sha256sum --quiet --check SHA256SUMS
+          ); then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.pgo_ready.outputs.ready == 'true' }}
+        with:
+          path: ${{ steps.pgo_inputs.outputs.path }}
+          key: ${{ steps.pgo_inputs.outputs.key }}
       - name: Build and verify Windows x64
         if: matrix.host == 'windows-x64'
         shell: bash
