@@ -215,7 +215,7 @@ const GROUPS: &[Destination] = &[
         group(
             LocalDaemon,
             "Resource limits and hexu config",
-            "launcher memory cpu ram mounts swap tasks sandbox configuration reset workspace containment cgroup systemd job process group ulimit tmpfs bind var tmp npm scratch cache ugit worktrees root",
+            "launcher memory cpu ram mounts swap tasks sandbox configuration reset workspace containment cgroup systemd job process group ulimit tmpfs bind hide directory shadows .agents skills bubblewrap read-only var tmp npm scratch cache ugit worktrees root",
         ),
     ),
     at(Expert, group(LocalDaemon, "Migration check", "hexu migrate other installations path services conflicts safe fixes")),
@@ -600,6 +600,8 @@ mod tests {
             ("hexu workspace-sandbox", "Resource limits and hexu config", Expert),
             ("var-tmp-mount", "Resource limits and hexu config", Expert),
             ("hexu worktrees-root", "Resource limits and hexu config", Expert),
+            ("directory shadows", "Resource limits and hexu config", Expert),
+            ("hide .agents skills", "Resource limits and hexu config", Expert),
             ("migration conflicts", "Migration check", Expert),
             ("vsync", "Frame rate", Expert),
             ("fps hud", "Frame timing", Expert),
