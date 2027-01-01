@@ -498,9 +498,17 @@ mod tests {
         })
     }
 
+    /// A text that is not part of a longer one, such as the label of a button that the help names too.
+    fn exact(out: &FullOutput, text: &str) -> Option<Pos2> {
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+    }
+
     fn click(ctx: &egui::Context, state: &mut AppState, text: &str) -> FullOutput {
-        let pos =
-            label(&frame(ctx, state, vec![]), text).unwrap_or_else(|| panic!("missing {text}"));
+        let out = frame(ctx, state, vec![]);
+        let pos = exact(&out, text).or_else(|| label(&out, text)).unwrap_or_else(|| panic!("missing {text}"));
         frame(ctx, state, vec![Event::PointerMoved(pos)]);
         let button = |pressed| Event::PointerButton {
             pos,
@@ -570,7 +578,7 @@ mod tests {
         let before = frame(&ctx, &mut state, vec![]);
         assert!(label(&before, HEADING).is_some());
         assert!(label(&before, "Anyone with this link").is_some());
-        assert!(label(&before, "Copy pairing link").is_some());
+        assert!(exact(&before, "Copy pairing link").is_some());
         assert!(sent.try_recv().is_err());
         click(&ctx, &mut state, "Show QR code");
         let UiCommand::Ask(ask @ Ask::PairingOffer(_)) = sent.try_recv().unwrap() else {
@@ -612,7 +620,7 @@ mod tests {
                 .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == LINK))
         );
         assert!(state.toast_text().is_some_and(|text| text.starts_with("Copied pairing link")));
-        assert!(label(&frame(&ctx, &mut state, vec![]), "Copied").is_some());
+        assert!(exact(&frame(&ctx, &mut state, vec![]), "Copied").is_some());
         state.config.clipboard_sync.enabled = true;
         state.config.clipboard_sync.exclude_sensitive = false;
         assert!(matches!(
@@ -677,7 +685,7 @@ mod tests {
         let (ctx, mut state, mut sent) = with_relay(json!({"enabled": false, "state": "off"}));
         let off = frame(&ctx, &mut state, vec![]);
         assert!(label(&off, "Relay off").is_some());
-        assert!(label(&off, "Copy pairing link").is_none());
+        assert!(exact(&off, "Copy pairing link").is_none());
         assert!(label(&off, "pair --relay").is_none(), "the switch replaces the command");
 
         flip(&ctx, &mut state);
@@ -687,7 +695,7 @@ mod tests {
         assert!(label(&frame(&ctx, &mut state, vec![]), "Turning on").is_some());
         state.take_answer(ask, Ok(json!({"relay": {"enabled": true, "state": "connecting"}})));
         let on = frame(&ctx, &mut state, vec![]);
-        assert!(label(&on, "Connecting").is_some() && label(&on, "Copy pairing link").is_some());
+        assert!(label(&on, "Connecting").is_some() && exact(&on, "Copy pairing link").is_some());
 
         // The state is asked for again until the relay is connected.
         state.pairing.relay.checked_at = None;
