@@ -1436,7 +1436,16 @@ fn parse_json<T: DeserializeOwned>(text: &str, label: &str) -> Result<T, Trouble
     Err(Trouble::Failed(format!("Could not read the {label} reply. {error}")))
 }
 
-/// Extracts `error.message` and optional `error.hint` from `hexu`'s JSON error output.
+/// Begins the line of an [`error_detail`] that holds the hint of `hexu`.
+const HINT: &str = "\nHint: ";
+
+/// An [`error_detail`] apart from its hint line, which is empty if `hexu` gave none.
+pub(crate) fn split_hint(detail: &str) -> (&str, &str) {
+    detail.split_at(detail.find(HINT).unwrap_or(detail.len()))
+}
+
+/// What `hexu` says went wrong. It writes notes, and the error as JSON on the last line. A hint goes
+/// on a line of its own.
 pub(crate) fn error_detail(text: &str) -> String {
     let text = text.rsplit_once(STARTED).map_or(text, |(_, text)| text.trim());
     if text.is_empty() {
@@ -1451,7 +1460,7 @@ pub(crate) fn error_detail(text: &str) -> String {
         && let Some(message) = err.get("message").and_then(|m| m.as_str())
     {
         return match err.get("hint").and_then(|h| h.as_str()).filter(|h| !h.is_empty()) {
-            Some(hint) => format!("{message} ({hint})"),
+            Some(hint) => format!("{message}{HINT}{hint}"),
             None => message.to_owned(),
         };
     }
@@ -1602,7 +1611,7 @@ pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
                 let latest = crate::releases::latest_tag(&crate::releases::github_base())?;
                 Ok(fallback_update_check(local, &latest))
             } else {
-                Err(message_of(&text))
+                Err(error_detail(&text))
             }
         }
     }
@@ -1753,7 +1762,7 @@ fn run_streaming(
     if status.success() {
         Ok(stdout)
     } else {
-        Err(message_of(if stderr.trim().is_empty() { &stdout } else { &stderr }))
+        Err(error_detail(if stderr.trim().is_empty() { &stdout } else { &stderr }))
     }
 }
 
@@ -1774,7 +1783,7 @@ pub fn reload_daemon(local: &Local) -> Result<(), String> {
     let words = ["reload", "--home", local.report.home.as_str(), "--json"];
     let mut command = in_shell(hexu.as_os_str(), &folder, &words);
     cpu_limit::run_within(&mut command, START)
-        .map_err(|error| reload_error(message_of(&crate::display::error_text(&error))))?;
+        .map_err(|error| reload_error(error_detail(&crate::display::error_text(&error))))?;
     wait_until_ready(Report::runs_hexu)
 }
 
@@ -1795,7 +1804,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
     let hexu = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "hexu.exe" } else { "hexu" });
     let mut command = in_shell(hexu.as_os_str(), &folder, words);
     let done = cpu_limit::run_within(&mut command, START)
-        .map_err(|error| message_of(&crate::display::error_text(&error)));
+        .map_err(|error| error_detail(&crate::display::error_text(&error)));
     let Some(unit) = &local.service else {
         done?;
         return wait_until_ready(Report::runs_hexu);
@@ -1804,9 +1813,10 @@ pub fn switch(local: &Local) -> Result<(), String> {
         if unit == UNIT {
             return error;
         }
+        let (error, hint) = split_hint(&error);
         match go_back(unit) {
-            Ok(()) => format!("{error}. {unit} runs again"),
-            Err(back) => format!("{error}. Going back failed too: {back}"),
+            Ok(()) => format!("{error}. {unit} runs again{hint}"),
+            Err(back) => format!("{error}. Going back failed too: {back}{hint}"),
         }
     })
 }
@@ -1861,17 +1871,6 @@ fn wait_until_ready(is_wanted: impl Fn(&Report) -> bool) -> Result<(), String> {
             _ => std::thread::sleep(Duration::from_millis(500)),
         }
     }
-}
-
-/// What `hexu` says went wrong. It writes notes, and the error as JSON on the last line.
-fn message_of(text: &str) -> String {
-    let text = text.rsplit_once(STARTED).map_or(text, |(_, text)| text.trim());
-    if text.is_empty() {
-        return "hexu ended without a message".to_owned();
-    }
-    let reply: Option<serde_json::Value> = text.lines().last().and_then(|line| serde_json::from_str(line).ok());
-    let message = reply.as_ref().and_then(|reply| reply["error"]["message"].as_str());
-    message.unwrap_or(text).to_owned()
 }
 
 /// The user's shell, if it takes commands like `sh` does.
@@ -2028,8 +2027,13 @@ mod tests {
     #[test]
     fn an_error_of_hexu_is_the_message_in_its_reply() {
         let text = "target: ~/.paseo\n{\"error\":{\"code\":\"conflict\",\"message\":\"the port is in use\"}}";
-        assert_eq!(message_of(text), "the port is in use");
-        assert_eq!(message_of("no such file"), "no such file");
+        assert_eq!(error_detail(text), "the port is in use");
+        assert_eq!(error_detail("no such file"), "no such file");
+        let hinted = "note\n{\"error\":{\"message\":\"the port is in use\",\"hint\":\"stop paseo.service\"}}\n";
+        let detail = error_detail(hinted);
+        assert_eq!(detail, "the port is in use\nHint: stop paseo.service");
+        assert_eq!(split_hint(&detail), ("the port is in use", "\nHint: stop paseo.service"));
+        assert_eq!(split_hint("no such file\nmore"), ("no such file\nmore", ""));
     }
 
     #[cfg(unix)]
@@ -2038,11 +2042,11 @@ mod tests {
         let words = ["-c", "echo 'the port is in use' >&2; exit 1"];
         let mut command = in_shell(OsStr::new("/bin/sh"), "HEXU_PREFIX=/tools", &words);
         let error = cpu_limit::run_within(&mut command, CHECK).unwrap_err().to_string();
-        assert_eq!(message_of(&error), "the port is in use");
+        assert_eq!(error_detail(&error), "the port is in use");
         let mut command = in_shell(OsStr::new("/bin/sh"), "HEXU_PREFIX=/tools", &["-c", "exit 3"]);
         let error = cpu_limit::run_within(&mut command, CHECK).unwrap_err().to_string();
-        assert_eq!(message_of(&error), "hexu ended without a message");
-        assert_eq!(message_of(&format!("bash: no job control in this shell\n{STARTED}\nno such file")), "no such file");
+        assert_eq!(error_detail(&error), "hexu ended without a message");
+        assert_eq!(error_detail(&format!("bash: no job control in this shell\n{STARTED}\nno such file")), "no such file");
     }
 
     #[cfg(target_os = "linux")]
@@ -2286,7 +2290,7 @@ mod tests {
     #[test]
     fn error_detail_reads_hexu_json_error_and_hint() {
         let stderr = "target: ~/.paseo\n{\"error\":{\"kind\":\"usage\",\"message\":\"bad value \\\"1M\\\"\",\"hint\":\"memory is at least 256M\"}}";
-        assert_eq!(error_detail(stderr), "bad value \"1M\" (memory is at least 256M)");
+        assert_eq!(error_detail(stderr), "bad value \"1M\"\nHint: memory is at least 256M");
     }
 
     #[test]
@@ -2410,7 +2414,7 @@ esac
         let err = cli.config_set("memory", "bad").unwrap_err();
         assert_eq!(
             err,
-            Trouble::Failed("hexu config failed: bad value \"bad\" (use 16G or 80%)".into())
+            Trouble::Failed("hexu config failed: bad value \"bad\"\nHint: use 16G or 80%".into())
         );
         assert_eq!(cli.config_unset("memory").unwrap().value, "80%");
         assert_eq!(cli.releases().unwrap().rollback_target().unwrap().directory, "rel-1");
