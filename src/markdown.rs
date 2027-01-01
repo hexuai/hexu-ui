@@ -986,7 +986,9 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
             }
             FilePreviewBody::Loaded(FilePreviewContent::Text(document)) => {
                 if source {
-                    let scroll_line = state.pending_scroll_line.take();
+                    let scroll_line = (!ui.is_sizing_pass())
+                        .then(|| state.pending_scroll_line.take())
+                        .flatten();
                     let highlight_range = state
                         .anchor
                         .map(|a| (a.start, a.end.unwrap_or(a.start)));
@@ -1032,9 +1034,25 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
             }
         }
     };
+    let pos = (screen.center() - size * 0.5).floor();
+    let layer = egui::LayerId::new(egui::Order::Foreground, panel);
+    // The viewport already gives the overlay its size, so it can paint on the opening frame.
+    if egui::AreaState::load(ctx, panel).is_none_or(|state| state.size.is_none()) {
+        ctx.memory_mut(|memory| {
+            memory.areas_mut().set_state(
+                layer,
+                egui::AreaState {
+                    pivot_pos: Some(pos),
+                    size: Some(size),
+                    ..egui::AreaState::default()
+                },
+            );
+        });
+    }
     egui::Area::new(panel)
-        .order(egui::Order::Foreground)
-        .fixed_pos((screen.center() - size * 0.5).floor())
+        .order(layer.order)
+        .fixed_pos(pos)
+        .fade_in(false)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(p.surface1)

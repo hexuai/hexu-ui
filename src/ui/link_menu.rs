@@ -1048,7 +1048,14 @@ mod tests {
             });
             assert!(
                 find_text_containing(&out, "Line number 10 content").is_some(),
-                "file preview should display line 10 in source view",
+                "file preview should display line 10 in source view on the opening frame",
+            );
+            let out = run_frame(&ctx, &mut time, vec![], |ui| {
+                crate::markdown::show_file_preview(ui.ctx(), &p, style);
+            });
+            assert!(
+                find_text_containing(&out, "Line number 10 content").is_some(),
+                "file preview should keep displaying line 10 in source view",
             );
             assert!(browser::take_test_opened_external().is_empty());
         }
