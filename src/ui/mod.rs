@@ -58,6 +58,7 @@ pub mod scratch;
 pub mod session_import;
 pub(crate) mod remote_devices;
 pub mod settings;
+pub(crate) mod mcp_settings;
 pub(crate) mod shader;
 #[cfg(all(test, feature = "bench"))]
 pub(crate) use shader::offscreen as benchmark_offscreen;

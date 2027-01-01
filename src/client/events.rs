@@ -402,6 +402,7 @@ pub enum DaemonEvent {
         stream_offset: Option<u64>,
     },
     TerminalEnded { generation: u64, error: Option<String> },
+    McpClientReply { request_id: String, reply: super::mcp::Reply },
     PluginsListed(Vec<PluginListItem>),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
     PluginLogsLoaded {

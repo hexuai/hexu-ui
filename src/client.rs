@@ -13,6 +13,7 @@ pub(crate) mod steer_queue;
 #[cfg(not(target_arch = "wasm32"))]
 mod connection;
 mod events;
+pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod inbound;
 #[cfg(not(target_arch = "wasm32"))]

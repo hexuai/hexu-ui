@@ -139,6 +139,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             models: &mut state.voice_models,
             drafts: &mut state.voice_drafts,
         },
+        &mut state.mcp_settings,
         settings::PluginsView {
             connected: tone == ConnectionTone::Connected,
             manager_install,
@@ -178,6 +179,12 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     if new_chat != agent_choice {
         state.new_workspace.choose_agent(new_chat);
+    }
+    if let Some(command) = action.mcp_command
+        && !state.try_send_cmd(command)
+    {
+        state.mcp_settings.send_failed();
+        ui.ctx().request_repaint();
     }
     if let Some(plan) = action.install_microvm {
         state.start_microvm_install(ui.ctx(), plan);

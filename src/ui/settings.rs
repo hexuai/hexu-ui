@@ -98,6 +98,7 @@ enum SettingsSection {
     Git,
     BugReports,
     Plugins,
+    Mcp,
     Connection,
     LocalDaemon,
     Performance,
@@ -107,7 +108,7 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Appearance,
         Self::Typography,
         Self::Animations,
@@ -121,6 +122,7 @@ impl SettingsSection {
         Self::Manager,
         Self::Skills,
         Self::Plugins,
+        Self::Mcp,
         Self::Budgets,
         Self::Git,
         Self::Connection,
@@ -137,7 +139,7 @@ impl SettingsSection {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications | Self::Updates => SettingsLevel::Simple,
             Self::Animations | Self::Sidebar | Self::Keybindings | Self::BetterPaseo | Self::Voice | Self::Agents
-            | Self::Manager | Self::Skills | Self::Plugins | Self::Budgets | Self::Connection | Self::LocalDaemon
+            | Self::Manager | Self::Skills | Self::Plugins | Self::Mcp | Self::Budgets | Self::Connection | Self::LocalDaemon
             | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Performance | Self::Doctor => SettingsLevel::Expert,
             Self::Experimental => SettingsLevel::Experimental,
@@ -152,7 +154,7 @@ impl SettingsSection {
         match self {
             Self::Appearance | Self::Animations | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
-            Self::Agents | Self::Manager | Self::Skills | Self::Plugins | Self::Budgets | Self::Git => ("settings/work/closed", "Agent workflow"),
+            Self::Agents | Self::Manager | Self::Skills | Self::Plugins | Self::Mcp | Self::Budgets | Self::Git => ("settings/work/closed", "Agent workflow"),
             Self::Connection | Self::LocalDaemon => ("settings/hosts/closed", "Hosts"),
             Self::Updates | Self::BugReports | Self::Performance | Self::Doctor | Self::Experimental => ("settings/system/closed", "System"),
         }
@@ -176,6 +178,7 @@ impl SettingsSection {
             Self::Git => "Git",
             Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
+            Self::Mcp => "MCP",
             Self::Connection => "Connection",
             Self::LocalDaemon => "Local daemon",
             Self::Performance => "Performance",
@@ -203,6 +206,7 @@ impl SettingsSection {
             Self::Git => Icon::GitBranch,
             Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
+            Self::Mcp => Icon::Network,
             Self::Connection => Icon::Plug,
             Self::LocalDaemon => Icon::SquareTerminal,
             Self::Performance => Icon::Monitor,
@@ -448,6 +452,7 @@ pub struct VoiceParams<'a> {
 /// Actions emitted by `show_settings_screen` for the host shell to apply.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsAction {
+    pub(crate) mcp_command: Option<crate::client::UiCommand>,
     pub start_setup: bool,
     pub start_tour: bool,
     pub theme_changed: Option<ThemeKind>,
@@ -684,7 +689,7 @@ pub struct Build<'a> {
 
 /// Full-view structured Settings screen with left section navigation.
 #[allow(clippy::too_many_arguments)]
-pub fn show_settings_screen(
+pub(super) fn show_settings_screen(
     ui: &mut Ui,
     config: &mut AppConfig,
     palette: &Palette,
@@ -695,6 +700,7 @@ pub fn show_settings_screen(
     hexu_updates: &mut updates::HexuUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
+    mcp: &mut super::mcp_settings::State,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
@@ -796,6 +802,7 @@ pub fn show_settings_screen(
                 hexu_updates,
                 daemon,
                 voice,
+                mcp,
                 plugins_view,
                 lan_view,
                 paseo_skills_host,
@@ -867,6 +874,7 @@ pub fn show_settings_screen(
                 hexu_updates,
                 daemon,
                 voice,
+                mcp,
                 plugins_view,
                 lan_view,
                 paseo_skills_host,
@@ -1041,6 +1049,7 @@ fn show_section_body(
     hexu_updates: &mut updates::HexuUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
+    mcp: &mut super::mcp_settings::State,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
@@ -1120,6 +1129,11 @@ fn show_section_body(
             action.bug_report = todo;
         }
         SettingsSection::Plugins => plugin_settings::show(ui, config, p, plugins_view, action),
+        SettingsSection::Mcp => {
+            action.mcp_command = super::mcp_settings::show(
+                ui, p, mcp, daemon.connected && daemon.features.mcp_lifecycle && !cfg!(target_arch = "wasm32"),
+            );
+        }
         SettingsSection::Connection => {
             show_connection_section(
                 ui,
@@ -4025,6 +4039,7 @@ mod tests {
         let mut info = crate::protocol::ServerInfo::default();
         let features = &mut info.features;
         for feature in [
+            &mut features.mcp_lifecycle,
             &mut features.agent_profiles, &mut features.agent_config_apply, &mut features.clipboard_sync,
             &mut features.daemon_status_rpc, &mut features.lan_pairing, &mut features.metadata_generation_instructions,
             &mut features.plugin_registry, &mut features.skill_management, &mut features.speech_settings,
@@ -4258,7 +4273,7 @@ mod tests {
         use SettingsLevel::{Expert, Simple, Standard};
         use SettingsSection::{
             Agents, Animations, Appearance, BetterPaseo, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
-            LocalDaemon, Manager, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
+            LocalDaemon, Manager, Mcp, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
         };
         let config: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.settings_level, Standard);
@@ -4267,7 +4282,7 @@ mod tests {
             (Standard, "Display", &[Animations, Sidebar, Keybindings]),
             (Simple, "Conversations", &[Chat, Notifications]),
             (Standard, "Conversations", &[BetterPaseo, Voice]),
-            (Standard, "Agent workflow", &[Agents, Manager, Skills, Plugins, Budgets]),
+            (Standard, "Agent workflow", &[Agents, Manager, Skills, Plugins, Mcp, Budgets]),
             (Expert, "Agent workflow", &[Git]),
             (Standard, "Hosts", &[Connection, LocalDaemon]),
             (Simple, "System", &[Updates]),

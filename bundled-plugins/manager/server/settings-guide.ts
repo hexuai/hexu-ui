@@ -254,6 +254,20 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     tags: ["skills", "instructions", "reconcile", "hexu-ui"],
   },
   {
+    id: "mcp",
+    title: "MCP Servers",
+    category: "workflow",
+    settingsSection: "mcp",
+    pingTarget: "settings.mcp",
+    configPath: null,
+    configKey: null,
+    cli: null,
+    shortcut: null,
+    summary:
+      "Preview MCP servers configured on the connected host and test their connections. Testing a stdio server runs its command on the host.",
+    tags: ["mcp", "servers", "tools", "connection"],
+  },
+  {
     id: "hive",
     title: "Hive Multi-Agent Task Orchestrator",
     category: "workflow",
