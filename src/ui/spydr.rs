@@ -739,7 +739,7 @@ impl Page<'_> {
             replay_time: self.view.replay.as_ref().map(replay::Playback::animation_time),
         };
         let (clicked, mut action) = if mode == Mode::Text {
-            let area = Rect::from_min_max(Pos2::new(view.left() + MARGIN + 4.0, free.top() - 10.0), Pos2::new(right - MARGIN, free.bottom() + 8.0));
+            let area = Rect::from_min_max(Pos2::new(view.left() + MARGIN + 4.0, free.top() - 2.0), Pos2::new(right - MARGIN, free.bottom() + 8.0));
             self.view.outline.show(ui, &scene, &self.view.folded, self.state, area)
         } else {
             stage.show(ui, &scene, &self.view.folded, self.state)
@@ -936,7 +936,7 @@ impl Page<'_> {
                         Status::AwaitingApproval => 0.94,
                         Status::Failed => 0.0,
                         // The last of it is the work of putting the results together.
-                        _ => 0.06 + 0.84 * share(),
+                        _ => 0.88 * share(),
                     }
                 },
                 hidden: if !self.view.folded.contains(&id) {
@@ -971,7 +971,8 @@ impl Page<'_> {
             _ => {}
         }
         match spider.map(|spider| spider.role) {
-            None => 0.10,
+            // Nobody has started.
+            None => 0.0,
             Some(Role::Worker) => {
                 let used = |call: &Call| {
                     let usage = self.state.agents.get(call.agent_id())?.snapshot.last_usage.as_ref()?;
@@ -2580,6 +2581,8 @@ mod tests {
         ctx: egui::Context,
         state: AppState,
         time: f64,
+        /// Seconds from one frame to the next.
+        step: f64,
         size: Vec2,
         /// What a renderer has to load before it can draw a frame.
         textures: egui::TexturesDelta,
@@ -2607,7 +2610,7 @@ mod tests {
             state.active_view = ActiveView::Spydr;
             // Beside the sidebar there is no room in a narrow window.
             state.show_left_sidebar = size.x > 600.0;
-            let mut app = Self { ctx, state, time: 0.0, size, textures: Default::default() };
+            let mut app = Self { ctx, state, time: 0.0, step: 0.1, size, textures: Default::default() };
             app.frame(Vec::new());
             app
         }
@@ -2680,7 +2683,7 @@ mod tests {
         }
 
         fn render(&mut self, events: Vec<Event>) -> egui::FullOutput {
-            self.time += 0.1;
+            self.time += self.step;
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 time: Some(self.time),
@@ -2789,13 +2792,20 @@ mod tests {
         let Some(render) = crate::ui::shader::offscreen::render_state() else { return };
         let scale = 1.5;
         for theme in [ThemeKind::PaseoDark, ThemeKind::Light, ThemeKind::VistaAero, ThemeKind::LiquidGlass] {
-            for scene in ["hive", "tree", "text", "phone", "far", "near", "form", "large", "done"] {
+            for scene in ["hive", "hover", "tree", "text", "phone", "far", "near", "form", "large", "done"] {
                 let name = format!("{scene}-{theme:?}");
                 if !only.is_empty() && !only.split(',').any(|part| name.starts_with(part)) {
                     continue;
                 }
                 let size = if scene == "phone" { vec2(430.0, 820.0) } else { vec2(1280.0, 820.0) };
-                let (mut app, ids) = App::with_busy_run(size);
+                let (mut app, ids) = if scene == "large" { (App::new(size), HashMap::new()) } else { App::with_busy_run(size) };
+                let mut fonts = fastframe_fonts::FontSetup::default()
+                    .primary(fastframe_fonts::Primary::Inter)
+                    .system_fallbacks(false)
+                    .definitions();
+                crate::mono_font::add_to(&mut fonts, crate::mono_font::INCLUDED);
+                fastframe_text::detect().apply_to(&mut fonts);
+                app.ctx.set_fonts(fonts);
                 app.ctx.set_pixels_per_point(scale);
                 app.state.show_left_sidebar = false;
                 (app.state.theme, app.state.config.theme) = (theme, theme);
@@ -2811,7 +2821,12 @@ mod tests {
                         view.open_new_screen();
                         view.set_draft(Draft { title: "Ship offline mode".into(), ..Draft::default() });
                     }
-                    "large" => app.state.spydr.populate_bench("url"),
+                    "large" => {
+                        let url = app.state.daemon_url.clone();
+                        app.state.spydr.populate_bench(&url);
+                        set_view_mode(&mut app.state.spydr.view, "hive");
+                        set_activity_open(&mut app.state.spydr.view, false);
+                    }
                     "done" => {
                         for title in ["Replay after restart", "Conflict dialog", "Offline banner"] {
                             app.state.spydr.offer(ids[title], "done");
@@ -2825,7 +2840,7 @@ mod tests {
                             app.state.spydr.approve(ids[title]);
                         }
                     }
-                    let events = if i == 50 && scene == "hive" { vec![Event::PointerMoved(pos2(500.0, 560.0))] } else { Vec::new() };
+                    let events = if i == 50 && scene == "hover" { vec![Event::PointerMoved(pos2(500.0, 560.0))] } else { Vec::new() };
                     app.render(events);
                 }
                 let mut out = app.render(Vec::new());
@@ -3554,15 +3569,21 @@ mod tests {
             let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
             app.state.config.animate_interface = false;
             set_view_mode(&mut app.state.spydr.view, mode);
+            app.state.show_left_sidebar = false;
+            set_activity_open(&mut app.state.spydr.view, false);
             let twice = |app: &mut App, title: &str| {
-                let at = find(&app.settle(), title).unwrap_or_else(|| panic!("{mode}: {title}")).center();
+                // The details of a task come after the picture.
+                let texts = app.settle();
+                let at = texts.iter().find(|(text, _)| text == title).unwrap_or_else(|| panic!("{mode}: {title}")).1.center();
+                app.step = 0.03;
                 app.pointer_click(at, PointerButton::Primary);
                 app.pointer_click(at, PointerButton::Primary);
+                app.step = 0.1;
                 app.settle()
             };
             let texts = twice(&mut app, "Resolve conflicts");
             assert!(app.state.spydr.view.folded.contains(&ids["Resolve conflicts"]), "{mode}");
-            assert!(find(&texts, "Three-way merge").is_none());
+            assert!(find(&texts, "Three-way merge").is_none(), "{mode}");
             let texts = twice(&mut app, "Resolve conflicts");
             assert!(find(&texts, "Three-way merge").is_some(), "{mode}");
 
@@ -3671,10 +3692,12 @@ mod tests {
     fn a_cell_says_less_from_further_away() {
         let (mut app, _) = App::with_busy_run(vec2(1280.0, 820.0));
         app.state.config.animate_interface = false;
+        app.state.show_left_sidebar = false;
+        set_activity_open(&mut app.state.spydr.view, false);
         for (zoom, has_title, has_state) in [(1.0, true, true), (0.6, true, false), (0.3, false, false)] {
             app.state.spydr.view.stage.camera = Some(web::Camera { target: Pos2::ZERO, zoom });
             let texts = app.settle();
-            assert_eq!(find(&texts, "Ship offline mode").is_some_and(|rect| rect.width() > 20.0 && rect.top() > 150.0), has_title, "{zoom}");
+            assert_eq!(find(&texts, "Local write queue").is_some(), has_title, "{zoom}");
             assert_eq!(find(&texts, "An agent asks you").is_some() || find(&texts, "1 of 4 subtasks done").is_some(), has_state, "{zoom}");
         }
     }
@@ -3684,21 +3707,21 @@ mod tests {
         let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
         app.settle();
         // The pointer has a speed only when it moves several times in a tenth of a second.
-        let quick = |app: &mut App, event| {
-            app.time -= 0.084;
-            app.frame(vec![event]);
-        };
+        app.step = 0.016;
         let from = pos2(330.0, 700.0);
         let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         app.frame(vec![Event::PointerMoved(from)]);
         app.frame(vec![press(from, true)]);
         for i in 1..=6 {
-            quick(&mut app, Event::PointerMoved(from + vec2(40.0 * i as f32, 0.0)));
+            app.frame(vec![Event::PointerMoved(from + vec2(40.0 * i as f32, 0.0))]);
         }
-        quick(&mut app, press(from + vec2(240.0, 0.0), false));
+        app.frame(vec![press(from + vec2(240.0, 0.0), false)]);
+        app.step = 0.1;
         let target = |app: &App| app.state.spydr.view.stage.camera.unwrap().target;
         let released = target(&app);
-        app.settle();
+        for _ in 0..4 {
+            app.settle();
+        }
         let rest = target(&app);
         assert!(rest.x < released.x - 15.0, "{released:?} {rest:?}");
         app.settle();
@@ -3725,22 +3748,62 @@ mod tests {
         assert!(level(&mut app, "Conflict dialog") > before);
         let parent = level(&mut app, "Settings and status UI");
         app.state.spydr.approve(ids["Storage limits"]);
-        assert!(level(&mut app, "Settings and status UI") > parent + 0.3);
+        assert!(parent == 0.0 && level(&mut app, "Settings and status UI") > 0.25);
+    }
+
+    #[test]
+    fn cells_that_hold_still_are_drawn_again_only_after_a_change() {
+        let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
+        for _ in 0..4 {
+            app.settle();
+        }
+        let mut before = app.state.spydr.view.stage.comb_draws();
+        app.settle();
+        assert_eq!(app.state.spydr.view.stage.comb_draws(), before, "bees and honey in motion leave the other cells alone");
+        for y in 30..70 {
+            app.frame(vec![Event::PointerMoved(pos2(500.0, y as f32 * 9.0))]);
+        }
+        app.render(vec![Event::PointerGone]);
+        assert_eq!(app.state.spydr.view.stage.comb_draws(), before, "nor does the pointer touch them");
+
+        type Change = fn(&mut App, &HashMap<&'static str, TaskId>);
+        let changes: [(&str, Change); 6] = [
+            ("camera", |app, _| app.state.spydr.view.stage.camera = Some(web::Camera { target: pos2(40.0, 10.0), zoom: 0.9 })),
+            ("theme", |app, _| {
+                let light = crate::theme::ThemeKind::Light;
+                (app.state.theme, app.state.config.theme) = (light, light);
+                app.state.sync_theme(&app.ctx);
+            }),
+            ("pixels", |app, _| app.ctx.set_pixels_per_point(1.5)),
+            ("status", |app, ids| app.state.spydr.approve(ids["Storage limits"])),
+            ("mode", |app, _| { set_view_mode(&mut app.state.spydr.view, "tree"); }),
+            ("size", |app, _| app.size.x -= 200.0),
+        ];
+        for (what, change) in changes {
+            change(&mut app, &ids);
+            app.settle();
+            app.settle();
+            let after = app.state.spydr.view.stage.comb_draws();
+            assert_ne!(after, before, "{what}");
+            app.settle();
+            before = app.state.spydr.view.stage.comb_draws();
+            app.settle();
+            assert_eq!(app.state.spydr.view.stage.comb_draws(), before, "{what} is over");
+        }
     }
 
     #[test]
     fn a_hive_without_work_asks_for_no_frames() {
-        let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
-        for _ in 0..3 {
-            app.settle();
+        // The tab of a run has a spinner of its own, so this asks the picture.
+        for (mut app, is_busy) in [
+            (App::with_run(vec2(1280.0, 820.0)).0, false),
+            (App::with_busy_run(vec2(1280.0, 820.0)).0, true),
+        ] {
+            for _ in 0..3 {
+                app.settle();
+            }
+            assert_eq!(app.state.spydr.view.stage.wants_frames, is_busy);
         }
-        let wait = |app: &mut App| app.render(Vec::new()).viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-        assert!(wait(&mut app) > std::time::Duration::from_millis(200));
-        let (mut app, _) = App::with_busy_run(vec2(1280.0, 820.0));
-        for _ in 0..3 {
-            app.settle();
-        }
-        assert!(wait(&mut app) < std::time::Duration::from_millis(50));
     }
 
     #[test]

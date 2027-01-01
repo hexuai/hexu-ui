@@ -220,6 +220,16 @@ impl Outline {
         self.corners.iter().map(|c| c.y).fold(0.0, f32::max)
     }
 
+    /// Reaching less than this many points up from its middle, a cell has only its rim and its honey.
+    fn far(&self) -> f32 {
+        if self.is_cell { 30.0 } else { 20.0 }
+    }
+
+    /// How many points a corner has. Small cells need no round ones.
+    fn steps(&self, size: f32) -> usize {
+        if size < self.far() { 1 } else if size < 40.0 { 2 } else { 3 }
+    }
+
     /// The corners after every side moved out by `grow`.
     fn moved(&self, grow: f32) -> [Vec2; 6] {
         std::array::from_fn(|i| {
@@ -250,6 +260,23 @@ impl Outline {
         ink.fill(frame, Vec2::ZERO, self.points(0.0, 1), |_| color);
     }
 
+    /// Covers cells, each with its share of the walls around it, or plaques. Cells side by side leave no gap.
+    pub fn shade(&self, ink: &mut Ink, scale: f32, cells: impl Iterator<Item = (Pos2, Color32)>) {
+        let wall = if self.is_cell { WALL * 0.5 } else { 0.0 };
+        let corners = self.moved(wall).map(|corner| {
+            (corner + vec2(0.0, if corner.y > 0.0 { DEPTH + 1.0 - wall } else { 0.0 })) * scale
+        });
+        for (middle, color) in cells {
+            let first = ink.mesh.vertices.len() as u32;
+            for corner in corners {
+                ink.mesh.colored_vertex(middle + corner, color);
+            }
+            for i in 1..5 {
+                ink.mesh.add_triangle(first, first + i, first + i + 1);
+            }
+        }
+    }
+
     /// The top of the outline above `x`, and how steep it is there.
     pub fn roof(&self, x: f32) -> (Vec2, f32) {
         for i in 0..6 {
@@ -263,6 +290,7 @@ impl Outline {
 }
 
 /// What a cell looks like in this frame.
+#[derive(Clone, Copy, PartialEq)]
 pub struct Cell {
     /// The colour of its rim, and how strongly the rim takes it.
     pub tint: Color32,
@@ -279,11 +307,16 @@ pub struct Cell {
     pub seed: f32,
 }
 
+impl Cell {
+    /// Whether its honey moves. Far away nobody would see it, and an empty or a full cell has no surface.
+    pub fn flows(&self, outline: &Outline, frame: &Frame) -> bool {
+        self.energy > 0.0 && outline.height() * frame.scale() > outline.far() && self.level > 0.001 && self.level < 0.995
+    }
+}
+
 /// Draws a cell with its middle at the origin of `frame`, whose unit is a point at full size. `time`
 /// moves the honey of a cell that has energy.
 pub fn draw(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Cell, time: f32) {
-    let size = outline.height() * frame.scale();
-    let is_live = cell.energy > 0.0 && size > 24.0 && cell.level > 0.001 && cell.level < 0.995;
     if cell.lift > 0.0 {
         base(ink, look, frame, outline, cell);
         honey(ink, look, frame, outline, cell, time);
@@ -296,7 +329,7 @@ pub fn draw(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: 
     let still = Cell { strength: strength / 64.0, level: level / 160.0, energy: 0.0, seed: variant * 1.7, ..*cell };
     let key = (outline.is_cell, cell.tint, strength as i32, cell.is_root, cell.ring);
     let dry = cell.is_dry.then_some(variant as i32);
-    if is_live {
+    if cell.flows(outline, frame) {
         ink.stamp((key, "base"), frame, |ink, frame| base(ink, look, frame, outline, &still));
         honey(ink, look, frame, outline, cell, time);
         ink.stamp((key, dry, "top"), frame, |ink, frame| top(ink, look, frame, outline, &still));
@@ -310,11 +343,6 @@ pub fn draw(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: 
     }
 }
 
-/// How many points a corner has. Small cells need no round ones.
-fn steps_of(size: f32) -> usize {
-    if size < 24.0 { 1 } else if size < 40.0 { 2 } else { 3 }
-}
-
 /// How far in from the outline the floor of a cell starts.
 fn edge_of(cell: &Cell) -> f32 {
     -RIM - if cell.is_root { 1.5 } else { 0.0 }
@@ -323,9 +351,9 @@ fn edge_of(cell: &Cell) -> f32 {
 /// The wax of a cell: its shadow, its walls and the floor.
 fn base(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Cell) {
     let size = outline.height() * frame.scale();
-    let steps = steps_of(size);
+    let steps = outline.steps(size);
     let (wax, tall) = (&look.wax, outline.height());
-    if size > 10.0 {
+    if size > outline.far() {
         // A soft edge wider than a corner is round would fold over itself.
         let (round, fall) = (Outline { round: 34.0, ..*outline }, vec2(0.0, 13.0 + 6.0 * cell.lift));
         ink.blur(frame, fall, round.points(-4.0, steps).map(|p| p + fall), 15.0 + 8.0 * cell.lift, look.shadow);
@@ -340,7 +368,7 @@ fn base(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Cel
         if sun > 0.5 { rim.lerp_to_gamma(bright, sun * 2.0 - 1.0) } else { dark.lerp_to_gamma(rim, sun * 2.0) }
     };
     ink.fill(frame, Vec2::ZERO, outline.points(0.0, steps), lit);
-    if cell.is_root && size > 24.0 {
+    if cell.is_root && size > outline.far() {
         // The queen's cell has a second rim.
         ink.line(frame, outline.points(-RIM * 0.5, steps).map(|p| (p, 1.3, look.coat.light)), true);
     }
@@ -351,9 +379,9 @@ fn base(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Cel
 /// What lies over the honey: the shadow and the light of the rim, glass, cracks and the selection.
 fn top(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Cell) {
     let size = outline.height() * frame.scale();
-    let (steps, edge, tall) = (steps_of(size), edge_of(cell), outline.height());
+    let (steps, edge, tall) = (outline.steps(size), edge_of(cell), outline.height());
     let soft = |color: Color32, share: f32| color.gamma_multiply(share.clamp(0.0, 1.0));
-    if size > 24.0 {
+    if size > outline.far() {
         ink.line(frame, outline.points(edge - 1.6, steps).map(|p| {
             (p, 4.2, soft(look.coat.ink, look.wax.recess * (-p.y / tall * 0.8 + 0.35)))
         }), true);
@@ -366,10 +394,10 @@ fn top(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Cell
         let crest = outline.points(-0.9, steps).cycle().skip(5 * steps - 1).take(3 * steps + 2);
         ink.line(frame, crest.map(|p| (p, 1.1, soft(look.coat.glint, -p.y / tall * look.wax.crest))), false);
     }
-    if let (Some(glass), true) = (look.p.glass, size > 24.0) {
+    if let (Some(glass), true) = (look.p.glass, size > outline.far()) {
         gloss(ink, frame, outline, edge, glass.sheen_top, glass.sheen_mid);
     }
-    if cell.is_dry && size > 24.0 {
+    if cell.is_dry && size > outline.far() {
         cracks(ink, look, frame, outline, edge, cell.seed);
     }
     if let Some(color) = cell.ring {
@@ -383,7 +411,7 @@ fn honey(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Ce
         return;
     }
     let size = outline.height() * frame.scale();
-    let (edge, steps) = (edge_of(cell), steps_of(size));
+    let (edge, steps) = (edge_of(cell), outline.steps(size));
     let wax = &look.wax;
     let (tall, tip) = (outline.height(), outline.height() + edge);
     let is_full = cell.level > 0.995;
@@ -391,7 +419,7 @@ fn honey(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Ce
     let shade = |p: Vec2| wax.honey_top.lerp_to_gamma(wax.honey_low, ((p.y - top) / (1.3 * tall)).clamp(0.0, 1.0));
     if is_full {
         ink.fill(frame, Vec2::ZERO, outline.points(edge, steps), shade);
-        if size > 24.0 {
+        if size > outline.far() {
             // A full cell is closed with wax, which shines along its upper side.
             let shine = outline.points(edge - 8.0, 5).skip(25).chain(outline.points(edge - 8.0, 5).take(5));
             let shine: Vec<_> = shine.collect();
@@ -402,7 +430,7 @@ fn honey(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Ce
         }
         return;
     }
-    let swell = if size > 24.0 { 1.2 + 2.6 * cell.energy } else { 0.0 };
+    let swell = if size > outline.far() { 1.2 + 2.6 * cell.energy } else { 0.0 };
     let wave = |x: f32| {
         let t = time * (1.1 + 1.6 * cell.energy) + cell.seed;
         swell * ((x * 0.052 + t).sin() + 0.5 * (x * 0.093 - t * 1.37).sin())
@@ -438,11 +466,16 @@ fn honey(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, cell: &Ce
     }
     let middle = vec2((shore[0] + shore[1]) * 0.5, top + (tip - top) * 0.45);
     ink.fill(frame, middle, below.iter().copied(), shade);
-    if size > 24.0 {
+    if size > outline.far() {
+        // There is text in the middle, which a bright line would strike through.
+        let bright = |part: f32| {
+            let side = (part * 2.0 - 1.0).powi(2);
+            look.wax.surface.gamma_multiply(if outline.is_cell { 0.30 + 0.70 * side } else { 0.4 })
+        };
         let surface = (0..=WAVES).map(|k| {
             let part = k as f32 / WAVES as f32;
             let x = egui::lerp(shore[0]..=shore[1], part);
-            (vec2(x, top + wave(x) * (PI * part).sin()), 1.8, look.wax.surface)
+            (vec2(x, top + wave(x) * (PI * part).sin()), 1.8, bright(part))
         });
         ink.line(frame, surface, false);
     }
@@ -495,7 +528,7 @@ pub fn draw_empty(ink: &mut Ink, look: &Look, frame: &Frame, outline: &Outline, 
     let share = (strength * 32.0).round();
     ink.stamp(("empty", outline.is_cell, share as i32), frame, |ink, frame| {
         let (wax, strength) = (&look.wax, share / 32.0);
-        let steps = steps_of(outline.height() * frame.scale()).min(2);
+        let steps = outline.steps(outline.height() * frame.scale()).min(2);
         ink.fill(frame, Vec2::ZERO, outline.points(-1.0, steps), |p| {
             wax.hollow.gamma_multiply(strength * (0.75 - 0.35 * (p.y / outline.height())))
         });

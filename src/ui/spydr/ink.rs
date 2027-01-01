@@ -19,7 +19,7 @@ thread_local! {
 }
 
 /// Where a drawing stands: the place of its origin, and where its own axes point on screen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     pub at: Pos2,
     pub x: Vec2,
@@ -58,8 +58,10 @@ pub struct Ink {
     pub mesh: Mesh,
     /// Half the width of the soft edge: half a pixel.
     soft: f32,
-    /// Everything is drawn with this share of its strength.
+    /// Everything is drawn with this share of its strength, and with `behind` for the rest. What is made of
+    /// several layers then fades as one, without the lower ones showing through.
     pub opacity: f32,
+    pub behind: Color32,
     points: Vec<Pos2>,
     /// Stands for the colours that the drawings take from the theme.
     theme: u64,
@@ -68,7 +70,7 @@ pub struct Ink {
 impl Ink {
     pub fn new(pixels_per_point: f32, theme: u64) -> Self {
         let soft = 0.5 / pixels_per_point.max(0.1);
-        Self { mesh: Mesh::default(), soft, opacity: 1.0, points: Vec::new(), theme }
+        Self { mesh: Mesh::default(), soft, opacity: 1.0, behind: Color32::TRANSPARENT, points: Vec::new(), theme }
     }
 
     /// Draws something that looks the same whenever `key` and the theme are the same. It is drawn once
@@ -80,9 +82,8 @@ impl Ink {
         (key, step as i32, self.soft.to_bits(), self.theme).hash(&mut hasher);
         let key = hasher.finish();
         if !STAMPS.with_borrow(|stamps| stamps.contains_key(&key)) {
-            let mut ink = Self { mesh: Mesh::default(), soft: self.soft, opacity: 1.0, points: std::mem::take(&mut self.points), theme: self.theme };
+            let mut ink = Self::new(self.pixels(), self.theme);
             draw(&mut ink, &Frame::flat(Pos2::ZERO, size));
-            self.points = ink.points;
             STAMPS.with_borrow_mut(|stamps| {
                 if stamps.len() >= MOST_STAMPS {
                     stamps.clear();
@@ -97,8 +98,9 @@ impl Ink {
             let place = |v: &Vertex| Vertex { pos: at + x * v.pos.x + y * v.pos.y, uv: v.uv, color: v.color };
             self.mesh.vertices.extend(stamp.vertices.iter().map(place));
             if self.opacity < 1.0 {
+                let (share, behind) = (self.opacity, self.behind);
                 for v in &mut self.mesh.vertices[first as usize..] {
-                    v.color = v.color.gamma_multiply(self.opacity.max(0.0));
+                    v.color = fade(v.color, share, behind);
                 }
             }
             self.mesh.indices.extend(stamp.indices.iter().map(|i| first + i));
@@ -117,7 +119,7 @@ impl Ink {
     }
 
     fn faded(&self, color: Color32) -> Color32 {
-        if self.opacity >= 1.0 { color } else { color.gamma_multiply(self.opacity.max(0.0)) }
+        if self.opacity >= 1.0 { color } else { fade(color, self.opacity, self.behind) }
     }
 
     /// Fills an outline that can be seen whole from `middle`. `shade` colours a point of the drawing.
@@ -179,6 +181,17 @@ impl Ink {
         self.oval(frame, at, Vec2::splat(radius), 0.0, |_| color);
     }
 
+    /// A soft point, for what is too small to have a shape.
+    pub fn speck(&mut self, at: Pos2, radius: f32, color: Color32) {
+        let middle = self.vertex(at, self.faded(color));
+        for way in [Vec2::RIGHT, Vec2::DOWN, Vec2::LEFT, Vec2::UP] {
+            self.vertex(at + way * (radius + self.soft) * 1.5, Color32::TRANSPARENT);
+        }
+        for i in 0..4 {
+            self.mesh.add_triangle(middle, middle + 1 + i, middle + 1 + (i + 1) % 4);
+        }
+    }
+
     /// A line through points, each with its width and colour. Widths are in units of the drawing.
     pub fn line(&mut self, frame: &Frame, points: impl IntoIterator<Item = (Vec2, f32, Color32)>, closed: bool) {
         let first = self.mesh.vertices.len();
@@ -221,6 +234,16 @@ impl Ink {
     }
 }
 
+/// `share` of a colour, and `behind` for the rest of it.
+fn fade(mut color: Color32, share: f32, behind: Color32) -> Color32 {
+    let share = (share.clamp(0.0, 1.0) * 256.0) as u32;
+    let rest = (256 - share) * u32::from(color.a());
+    for part in 0..4 {
+        color[part] = ((u32::from(color[part]) * share + u32::from(behind[part]) * rest / 255) >> 8) as u8;
+    }
+    color
+}
+
 fn cross(a: Vec2, b: Vec2) -> f32 {
     a.x * b.y - a.y * b.x
 }
@@ -248,6 +271,18 @@ pub fn bend(a: Vec2, b: Vec2, c: Vec2, way: f32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_fades_keeps_its_cover_and_takes_the_colour_behind_it() {
+        let (ink, paper) = (Color32::from_gray(40), Color32::from_gray(240));
+        assert_eq!(fade(ink, 1.0, paper), ink);
+        assert_eq!(fade(ink, 0.0, paper), paper);
+        let half = fade(ink, 0.5, paper);
+        assert!(half.a() >= 254 && half.r().abs_diff(140) < 2, "{half:?}");
+        // Without a colour behind it, it gets transparent, and the soft edge of a shape stays clear.
+        assert!(fade(ink, 0.5, Color32::TRANSPARENT).a().abs_diff(128) < 2);
+        assert_eq!(fade(Color32::TRANSPARENT, 0.5, paper), Color32::TRANSPARENT);
+    }
 
     #[test]
     fn shapes_have_a_soft_edge_of_one_pixel_outside_and_inside() {

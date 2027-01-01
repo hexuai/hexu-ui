@@ -185,13 +185,21 @@ fn wax(p: &Palette, coat: &Coat) -> Wax {
         share -= 0.04;
     }
     let wall = p.surface0.blend(p.surface3);
+    let mut surface = if p.dark { coat.light } else { coat.honey.lerp_to_gamma(coat.deep, 0.42) };
+    // On a grey theme the honey has to be darker to stand out.
+    for _ in 0..16 {
+        if contrast(surface, floor) >= 1.75 {
+            break;
+        }
+        surface = surface.lerp_to_gamma(if p.dark { coat.glint } else { coat.ink }, 0.1);
+    }
     Wax {
         rim: if p.high_contrast { p.foreground_muted } else { wall.lerp_to_gamma(coat.honey, if p.dark { 0.36 } else { 0.44 }) },
         floor,
         pit: floor.lerp_to_gamma(coat.ink, if p.dark { 0.42 } else { 0.07 }),
         honey_top: floor.lerp_to_gamma(amber, share),
         honey_low: if p.dark { floor.lerp_to_gamma(coat.deep, share * 0.72) } else { floor.lerp_to_gamma(amber, share * 0.80) },
-        surface: if p.dark { coat.light } else { coat.honey.lerp_to_gamma(coat.deep, 0.42) },
+        surface,
         hollow: floor.lerp_to_gamma(coat.honey, 0.05),
         recess: if p.dark { 0.55 } else { 0.15 },
         crest: if p.dark { 0.42 } else { 0.90 },

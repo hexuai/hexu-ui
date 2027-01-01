@@ -17,7 +17,7 @@ use crate::theme::{Palette, ui_font, ui_mono};
 use crate::ui::agent_graph::atlas::{Canvas, GLOW, NEBULAE, RAYS};
 use crate::ui::widgets::{cached_no_wrap_galley, elided_galley, lines_tooltip, paint_icon, paint_truncated_text, truncated_galley};
 use egui::{
-    Align, Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
+    Align, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
     WidgetInfo, pos2, vec2,
 };
 use fastframe_fonts::Weight;
@@ -25,13 +25,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 const GAP: Vec2 = Vec2::new(COLUMN_GAP, 62.0);
 /// More subtasks than this that are not split stand in a column below their parent.
 const ROW_OF_LEAVES: usize = 2;
 const COLUMN_INDENT: f32 = 26.0;
 /// Room for a bee on top of a task, below the next one.
-const COLUMN_GAP: f32 = 30.0;
+const COLUMN_GAP: f32 = 36.0;
 const ZOOM: RangeInclusive<f32> = 0.12..=2.0;
 /// From this zoom on a task shows all that is known about it. Below it is a title, then an icon.
 const READABLE: f32 = 0.70;
@@ -211,6 +212,46 @@ struct Leaving {
     carries: bool,
 }
 
+/// A part of the comb, with all that it is drawn from.
+#[derive(Clone, Copy, PartialEq)]
+enum Piece {
+    Empty { at: Pos2, strength: f32 },
+    /// A side of a cell at `at` where a branch of the run ends.
+    Border { at: Pos2, ends: [Pos2; 2] },
+    Cell { frame: Frame, cell: Cell, clear: f32 },
+    Door { at: Pos2, way: Hex, flows: bool, tint: Color32, clear: f32 },
+}
+
+/// The parts of the comb that do not move. They are drawn again only when one of them changes, so a
+/// large run costs little while its bees fly. What the pointer changes is not part of it.
+#[derive(Default)]
+struct Still {
+    pieces: Vec<Piece>,
+    /// The theme, the pixels per point, the zoom and the mode, which all parts share.
+    shared: Option<(u64, f32, f32, Mode)>,
+    mesh: Arc<Mesh>,
+    #[cfg(test)]
+    drawn: usize,
+}
+
+impl Still {
+    fn show(&mut self, sight: &Sight<'_>, pieces: Vec<Piece>, pixels_per_point: f32) -> Arc<Mesh> {
+        let shared = Some((sight.scene.look.id, pixels_per_point, sight.zoom, sight.scene.mode));
+        if self.shared != shared || self.pieces != pieces {
+            let mut ink = Ink::new(pixels_per_point, sight.scene.look.id);
+            ink.mesh.vertices.reserve(self.mesh.vertices.len());
+            ink.mesh.indices.reserve(self.mesh.indices.len());
+            sight.draw_pieces(&mut ink, &pieces);
+            (self.pieces, self.shared, self.mesh) = (pieces, shared, Arc::new(ink.mesh));
+            #[cfg(test)]
+            {
+                self.drawn += 1;
+            }
+        }
+        self.mesh.clone()
+    }
+}
+
 /// Persistent canvas state across frames.
 #[derive(Default)]
 pub struct Stage {
@@ -234,6 +275,12 @@ pub struct Stage {
     fling: Vec2,
     /// Tasks that are lifted towards the pointer, or sink back.
     lifted: Vec<TaskId>,
+    still: Still,
+    /// What the last click was on.
+    clicked: Option<TaskId>,
+    /// Whether the last frame asked for another one.
+    #[cfg(test)]
+    pub wants_frames: bool,
 }
 
 pub struct Clicked {
@@ -257,6 +304,12 @@ pub struct Scene<'a> {
 }
 
 impl Stage {
+    /// How often the cells that hold still were drawn.
+    #[cfg(test)]
+    pub fn comb_draws(&self) -> usize {
+        self.still.drawn
+    }
+
     /// Forgets where it was, for another run or a replay. A run keeps the cells its tasks have.
     pub fn reset(&mut self) {
         let places = Places { homes: std::mem::take(&mut self.places.homes), root: self.places.root, ..Places::default() };
@@ -372,7 +425,7 @@ impl Stage {
         let near = near(scene, hovered);
         for node in &mut nodes.rows {
             let is_near = near.as_ref().is_none_or(|near| near.contains(&node.id));
-            let target = if is_near { 1.0 } else { 0.5 };
+            let target = if is_near { 1.0 } else { 0.55 };
             node.clear = if is_live { flow::toward(ui.scope_id().with(("clear", node.id)), target, 0.01) } else { target };
         }
         if let Some(id) = hovered.filter(|id| !self.lifted.contains(id)) {
@@ -416,11 +469,18 @@ impl Stage {
         } else {
             sight.draw_lines(&painter);
         }
-        let mut comb = Ink::new(ui.ctx().pixels_per_point(), scene.look.id);
+        let (mut still, mut moving) = (Vec::with_capacity(self.still.pieces.len()), Vec::new());
         if scene.mode == Mode::Web {
-            sight.draw_ground(&mut comb, &self.places.ground);
+            sight.place_ground(&mut still, &self.places.ground);
         }
-        sight.draw_cells(ui, &mut comb, &visible, &self.places.homes);
+        sight.place_cells(ui, &mut still, &mut moving, &visible, &self.places.homes);
+        painter.add(Shape::mesh(self.still.show(&sight, still, ui.ctx().pixels_per_point())));
+        let mut comb = Ink::new(ui.ctx().pixels_per_point(), scene.look.id);
+        comb.behind = scene.look.p.surface0;
+        let dimmed = visible.iter().map(|(slot, _)| &nodes.rows[*slot]).filter(|node| node.clear < 1.0);
+        let veil = |node: &Node| scene.look.p.surface0.gamma_multiply(1.0 - node.clear);
+        sight.outline.shade(&mut comb, camera.zoom, dimmed.map(|node| (node.rect.center(), veil(node))));
+        sight.draw_pieces(&mut comb, &moving);
         painter.add(Shape::mesh(comb.mesh));
         let has_active_ping = crate::ui::ping::active_target(ui.ctx()).is_some();
         for (slot, _) in &visible {
@@ -431,6 +491,7 @@ impl Stage {
             }
         }
         let mut swarm = Ink::new(ui.ctx().pixels_per_point(), scene.look.id);
+        swarm.behind = scene.look.p.surface0;
         let mut lights = scene.texture.map(Canvas::new);
         if let Some(lights) = &mut lights {
             sight.draw_nectar(lights, &self.seen, &self.places.homes);
@@ -440,8 +501,20 @@ impl Stage {
             painter.add(Shape::mesh(lights.mesh));
         }
         painter.add(Shape::mesh(swarm.mesh));
+        #[cfg(test)]
+        {
+            self.wants_frames = is_alive && moves;
+        }
         if is_alive && moves {
             motion::next_frame(ui.ctx());
+        }
+        if let Some(clicked) = &mut clicked {
+            // The panel that the first click opens moves the picture away under the second one.
+            if clicked.is_double {
+                clicked.task = self.clicked;
+            } else {
+                self.clicked = clicked.task;
+            }
         }
         let label = format!("The tasks of {}", scene.tasks[&scene.root].title);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, label.as_str()));
@@ -627,7 +700,7 @@ impl Stage {
         for bee in wanted.iter().filter(|bee| bee.has_chat) {
             let Some(flying) = self.bees.get(&(bee.task, bee.who)) else { continue };
             let at = camera.see(scene.free, flying.flight.at);
-            let size = bee_size(bee.who, camera.zoom);
+            let size = bee_size(bee.who, scene.mode, camera.zoom);
             let rect = Rect::from_center_size(at - vec2(0.0, 3.0) * size, vec2(30.0, 24.0) * size);
             if !scene.view.contains_rect(rect) {
                 continue;
@@ -652,7 +725,7 @@ impl Stage {
         for bee in wanted {
             let (Some(flying), Some(node)) = (self.bees.get(&(bee.task, bee.who)), sight.nodes.get(bee.task)) else { continue };
             let since = self.seen.get(&bee.task).map_or(f64::INFINITY, |(_, since)| time - since);
-            ink.opacity = node.clear.max(0.45);
+            ink.opacity = node.clear;
             sight.draw_bee(ink, lights.as_deref_mut(), flying, bee.who, bee.mood, since as f32, false, time);
         }
         ink.opacity = 1.0;
@@ -716,8 +789,13 @@ const fn seat(who: Who) -> usize {
 }
 
 /// Points on screen per unit of a bee. In a hive that is far away bees stay large enough to be seen.
-fn bee_size(who: Who, zoom: f32) -> f32 {
-    zoom.clamp(0.46, 1.35) * if who == Who::Queen { QUEEN } else { BEE }
+fn bee_size(who: Who, mode: Mode, zoom: f32) -> f32 {
+    zoom.clamp(0.46, 1.35) * match who {
+        Who::Queen => QUEEN,
+        _ if mode == Mode::Web => BEE,
+        // Between two plaques there is less room.
+        _ => BEE * 0.80,
+    }
 }
 
 impl Bee {
@@ -782,7 +860,7 @@ fn wanted(scene: &Scene<'_>, zoom: f32) -> Vec<Wanted> {
 fn goal(scene: &Scene<'_>, node: &Node, bee: &Wanted, time: f64, zoom: f32) -> Goal {
     let outline = scene.mode.outline();
     let half = scene.mode.size().x * 0.5;
-    let size = bee_size(bee.who, zoom) / zoom;
+    let size = bee_size(bee.who, scene.mode, zoom) / zoom;
     let seed = chance(node.id * 7 + seat(bee.who) as u32 * 13 + bee.role as u32);
     // Work goes on in several spots along the top of the cell, and faster with more activity.
     let hop = |dwell: f32| ((time as f32 / dwell + seed * 9.0).floor() * 0.618_034 + seed).rem_euclid(1.0) * 2.0 - 1.0;
@@ -1019,6 +1097,14 @@ impl Sight<'_> {
         below(&id).count() > ROW_OF_LEAVES && below(&id).all(|child| below(child).next().is_none())
     }
 
+    /// From far away the cells of a comb hide the lines between them. Only those that matter now are drawn.
+    fn is_covered(&self, node: &Node) -> bool {
+        self.scene.mode == Mode::Web
+            && self.zoom < TITLED
+            && self.scene.cards[&node.id].spiders.is_empty()
+            && !self.is_lit(node.id)
+    }
+
     /// Whether a task touches its parent in the comb, so that there is a door and no thread.
     fn has_door(&self, id: TaskId, homes: &BTreeMap<TaskId, Hex>) -> bool {
         let parent = self.scene.tasks[&id].parent;
@@ -1056,22 +1142,42 @@ impl Sight<'_> {
     }
 
     /// Empty cells around the run, and the line around each branch of it.
-    fn draw_ground(&self, ink: &mut Ink, ground: &Ground) {
-        let look = self.scene.look;
+    fn place_ground(&self, still: &mut Vec<Piece>, ground: &Ground) {
         let view = self.scene.view.expand(comb::RADIUS * self.zoom);
         for (at, strength) in &ground.empty {
             let at = self.camera.see(self.scene.free, *at);
             if view.contains(at) {
-                comb::draw_empty(ink, look, &Frame::flat(at, self.zoom), &self.outline, *strength);
+                still.push(Piece::Empty { at, strength: *strength });
             }
         }
         for (id, ends) in &ground.borders {
             let Some(node) = self.nodes.get(*id).filter(|node| view.contains(node.rect.center())) else { continue };
-            let color = look.coat.honey.gamma_multiply(0.50 * node.clear);
-            let frame = Frame::flat(node.rect.center(), self.zoom);
-            // Far away the line has to hold the branches apart by itself.
-            let wide = 2.0 / self.zoom.clamp(0.35, 1.0);
-            ink.line(&frame, ends.map(|end| (end.to_vec2(), wide, color)), false);
+            still.push(Piece::Border { at: node.rect.center(), ends: *ends });
+        }
+    }
+
+    fn draw_pieces(&self, ink: &mut Ink, pieces: &[Piece]) {
+        let look = self.scene.look;
+        for piece in pieces {
+            match *piece {
+                Piece::Empty { at, strength } => {
+                    comb::draw_empty(ink, look, &Frame::flat(at, self.zoom), &self.outline, strength);
+                }
+                Piece::Border { at, ends } => {
+                    // Far away the line has to hold the branches apart by itself.
+                    let (wide, color) = (2.0 / self.zoom.clamp(0.35, 1.0), look.coat.honey.gamma_multiply(0.50));
+                    ink.line(&Frame::flat(at, self.zoom), ends.map(|end| (end.to_vec2(), wide, color)), false);
+                }
+                Piece::Cell { frame, cell, clear } => {
+                    ink.opacity = clear;
+                    comb::draw(ink, look, &frame, &self.outline, &cell, self.time as f32);
+                }
+                Piece::Door { at, way, flows, tint, clear } => {
+                    ink.opacity = clear;
+                    comb::draw_door(ink, look, &Frame::flat(at, self.zoom), way, flows, tint);
+                }
+            }
+            ink.opacity = 1.0;
         }
     }
 
@@ -1091,7 +1197,10 @@ impl Sight<'_> {
         let look = self.scene.look;
         for node in &self.nodes.rows {
             let id = &node.id;
-            if self.has_door(*id, homes) {
+            let card = &self.scene.cards[id];
+            let is_lit = self.is_lit(*id);
+            let is_busy = !card.spiders.is_empty();
+            if self.is_covered(node) || self.has_door(*id, homes) {
                 continue;
             }
             let Some(thread) = self.thread(node) else { continue };
@@ -1099,16 +1208,15 @@ impl Sight<'_> {
             if !self.scene.view.intersects(Rect::from_points(&thread.0).expand(13.0)) {
                 continue;
             }
-            let card = &self.scene.cards[id];
-            let is_lit = self.is_lit(*id);
-            let is_busy = !card.spiders.is_empty();
             let clear = node.clear;
             let strength = clear * if is_lit { 1.0 } else if is_busy || card.status.is_terminal() { 0.8 } else { 0.5 };
             let width = if is_lit { 4.2 } else { 3.0 } * self.zoom.clamp(0.5, 1.3);
             let honey = look.coat.honey;
             let tint = if is_lit && !is_busy && !card.status.is_terminal() { look.coat.light } else { card.tint };
-            canvas.line((0..=22_u16).map(|step| {
-                let way = f32::from(step) / 22.0;
+            // A curve of a few pixels needs few points to look round.
+            let steps = (thread.0[0].distance(thread.0[3]) / 12.0).clamp(4.0, 22.0) as u16;
+            canvas.line((0..=steps).map(|step| {
+                let way = f32::from(step) / f32::from(steps);
                 (thread.at(way), width, look.light(honey.lerp_to_gamma(tint, 0.15 + 0.65 * way), strength))
             }));
             if self.moves && is_busy {
@@ -1228,7 +1336,7 @@ impl Sight<'_> {
 
     /// Plain threads until glow texture loads.
     fn draw_lines(&self, painter: &Painter) {
-        for node in &self.nodes.rows {
+        for node in self.nodes.rows.iter().filter(|node| !self.is_covered(node)) {
             if let Some(Thread(points)) = self.thread(node) {
                 let stroke = Stroke::new(1.0, self.scene.cards[&node.id].tint.gamma_multiply(0.6));
                 let curve = egui::epaint::CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke);
@@ -1243,11 +1351,20 @@ impl Sight<'_> {
         Rect::from_center_size(node.rect.center() + rise, node.rect.size() * (1.0 + 0.025 * node.lift))
     }
 
-    fn draw_cells(&self, ui: &Ui, ink: &mut Ink, visible: &[(usize, Response)], homes: &BTreeMap<TaskId, Hex>) {
+    /// Sorts the cells and the doors between them into those that hold `still` and those `moving`, which
+    /// are drawn over them. A cell that is lifted is in both, so that the pointer changes no still one.
+    fn place_cells(
+        &self,
+        ui: &Ui,
+        still: &mut Vec<Piece>,
+        moving: &mut Vec<Piece>,
+        visible: &[(usize, Response)],
+        homes: &BTreeMap<TaskId, Hex>,
+    ) {
         let look = self.scene.look;
-        // What is lifted lies over its neighbours.
-        let (high, low): (Vec<_>, Vec<_>) = visible.iter().partition(|(slot, _)| self.nodes.rows[*slot].lift > 0.0);
-        for (slot, resp) in low.into_iter().chain(high) {
+        let mut is_moving = vec![false; self.nodes.rows.len()];
+        let mut lifted = Vec::new();
+        for (slot, resp) in visible {
             let node = &self.nodes.rows[*slot];
             let card = &self.scene.cards[&node.id];
             let rect = self.face(node);
@@ -1271,7 +1388,7 @@ impl Sight<'_> {
             } else {
                 None
             };
-            let cell = Cell {
+            let mut cell = Cell {
                 tint: if card.status == Status::Closed { look.coat.honey } else { card.tint },
                 strength: if card.status == Status::Closed { 0.72 } else { strength },
                 level,
@@ -1282,27 +1399,42 @@ impl Sight<'_> {
                 ring,
                 seed: chance(node.id) * 40.0,
             };
-            ink.opacity = node.clear;
             let frame = Frame::flat(rect.center(), self.zoom * rect.width() / node.rect.width());
-            comb::draw(ink, look, &frame, &self.outline, &cell, self.time as f32);
+            let flows = cell.flows(&self.outline, &frame);
+            is_moving[*slot] = flows || cell.lift > 0.0;
+            if is_moving[*slot] {
+                // What is lifted lies over its neighbours.
+                if cell.lift > 0.0 { &mut lifted } else { &mut *moving }.push(Piece::Cell { frame, cell, clear: node.clear });
+            }
+            if !flows {
+                (cell.energy, cell.lift) = (0.0, 0.0);
+                still.push(Piece::Cell { frame: Frame::flat(node.rect.center(), self.zoom), cell, clear: 1.0 });
+            }
         }
+        moving.append(&mut lifted);
         // Doors go through the walls of both cells, so they come last.
-        for node in &self.nodes.rows {
+        for (slot, node) in self.nodes.rows.iter().enumerate() {
             let card = &self.scene.cards[&node.id];
-            let parent = self.scene.tasks[&node.id].parent.and_then(|parent| self.nodes.get(parent));
-            let Some(parent) = parent.filter(|_| self.has_door(node.id, homes)) else { continue };
+            let above = self.scene.tasks[&node.id].parent.and_then(|parent| self.nodes.slot(parent));
+            let Some(above) = above.filter(|_| self.has_door(node.id, homes)) else { continue };
+            let parent = &self.nodes.rows[above];
             let middle = parent.rect.center().lerp(node.rect.center(), 0.5);
             if !self.scene.view.expand(30.0).contains(middle) {
                 continue;
             }
-            ink.opacity = node.clear.min(parent.clear);
-            let flows = !card.spiders.is_empty() || card.status == Status::Closed || self.is_lit(node.id);
-            let tint = if card.status == Status::Closed || flows && card.spiders.is_empty() { look.coat.honey } else { card.tint };
             let (from, to) = (homes[&parent.id], homes[&node.id]);
             let way = Hex { q: to.q - from.q, r: to.r - from.r };
-            comb::draw_door(ink, look, &Frame::flat(middle, self.zoom), way, flows, tint);
+            let door = |flows: bool, clear: f32| {
+                let tint = if card.status == Status::Closed || flows && card.spiders.is_empty() { look.coat.honey } else { card.tint };
+                Piece::Door { at: middle, way, flows, tint, clear }
+            };
+            let flows = !card.spiders.is_empty() || card.status == Status::Closed;
+            still.push(door(flows, 1.0));
+            let is_lit = !flows && self.is_lit(node.id);
+            if is_lit || is_moving[slot] || is_moving[above] {
+                moving.push(door(flows || is_lit, node.clear.min(parent.clear)));
+            }
         }
-        ink.opacity = 1.0;
     }
 
     /// What is written on a task. The closer it is, the more.
@@ -1375,11 +1507,11 @@ impl Sight<'_> {
             return;
         }
         let name = if is_root { std::borrow::Cow::Owned(format!("Queen · {}", card.role.label())) } else { card.role.label().into() };
-        line(-0.455, &name, ui_font(Weight::Medium, size(10.5)), role_ink, scale * 1.1);
+        line(-0.455, &name, ui_font(Weight::Medium, size(10.5)), role_ink, scale * 1.46);
 
         let font = ui_font(Weight::Regular, size(11.5));
         let gap = 15.0 * self.zoom;
-        let galley = truncated_galley(painter, &card.text, font, label, scale * 1.44 - gap);
+        let galley = truncated_galley(painter, &card.text, font, label, scale * 1.56 - gap);
         let left = at(0.30).x - (galley.size().x + gap) * 0.5;
         paint_icon(ui, card.icon, pos2(left + 5.5 * self.zoom, at(0.30).y), 12.0 * self.zoom, label.gamma_multiply(node.clear));
         painter.galley(pos2(left + gap, at(0.30).y - galley.size().y * 0.5), galley, label);
@@ -1448,7 +1580,7 @@ impl Sight<'_> {
         let look = self.scene.look;
         let flight = &bee.flight;
         let see = |at: Pos2| self.camera.see(self.scene.free, at);
-        let size = bee_size(who, self.zoom);
+        let size = bee_size(who, self.scene.mode, self.zoom);
         let mut at = see(flight.at);
         if !self.scene.view.expand(40.0 * size).contains(at) {
             return;
@@ -1463,7 +1595,7 @@ impl Sight<'_> {
             let seed = i as f32 * 2.4 + *when as f32 * 31.0;
             let off = vec2(seed.sin() * 3.0, 5.0 + 9.0 * age * age) * size;
             let color = look.coat.light.lerp_to_gamma(look.coat.honey, seed.sin().abs()).gamma_multiply((1.0 - age).clamp(0.0, 1.0));
-            ink.dot(&Frame::flat(see(*place) + off, size), Vec2::ZERO, 1.25 * (1.0 - 0.6 * age), color);
+            ink.speck(see(*place) + off, 1.25 * (1.0 - 0.6 * age) * size, color);
         }
         if let Some(lights) = lights {
             lights.glow(at, 26.0 * size, look.light(bee.tint, 0.42 * ink.opacity));
@@ -1472,7 +1604,8 @@ impl Sight<'_> {
         let high = 1.0 - flight.stands;
         let ground = at + vec2(4.0 * high, bee::LEGS + 1.0 + 13.0 * high) * size;
         let shadow = Frame::flat(ground, size);
-        let oval = (0..16_u8).map(|i| Vec2::angled(TAU * f32::from(i) / 16.0) * vec2(8.5, 1.8 + 1.0 * high));
+        let steps = if size < 0.9 { 8_u8 } else { 16 };
+        let oval = (0..steps).map(|i| Vec2::angled(TAU * f32::from(i) / f32::from(steps)) * vec2(8.5, 1.8 + 1.0 * high));
         ink.blur(&shadow, Vec2::ZERO, oval, 3.5 + 2.5 * high, look.shadow.gamma_multiply(0.85 - 0.35 * high));
 
         let works = mood == Mood::Busy && self.moves;

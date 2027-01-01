@@ -81,8 +81,30 @@ pub struct Pose {
 
 /// How far the feet of a standing bee are below its middle, in units.
 pub const LEGS: f32 = 9.6;
-/// Below this many pixels per unit there is no room for a face.
-const DETAIL: f32 = 0.62;
+/// How much of a bee can be seen at its size on screen.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Detail {
+    /// No room for a face.
+    Small,
+    /// Tufts, veins and round steps cannot be told apart.
+    Plain,
+    Fine,
+}
+
+impl Detail {
+    /// `size` is in pixels per unit.
+    fn of(size: f32) -> Self {
+        if size < 0.62 { Self::Small } else if size < 1.0 { Self::Plain } else { Self::Fine }
+    }
+
+    fn pick<T>(self, small: T, plain: T, fine: T) -> T {
+        match self {
+            Self::Small => small,
+            Self::Plain => plain,
+            Self::Fine => fine,
+        }
+    }
+}
 
 /// The joint of the wings, and the middle of the head.
 const SHOULDER: Vec2 = vec2(2.6, -4.8);
@@ -105,7 +127,8 @@ pub fn paint(ink: &mut Ink, coat: &Coat, at: Pos2, size: f32, pose: &Pose, tint:
     // Seen from the front for a moment as it turns around, but never as a line.
     let side = if pose.facing.abs() < 0.16 { 0.16_f32.copysign(pose.facing) } else { pose.facing };
     let body = Frame { at, x: vec2(side * cos, sin) * size, y: vec2(-side * sin, cos) * size };
-    let is_small = size * ink.pixels() < DETAIL;
+    let detail = Detail::of(size * ink.pixels());
+    let is_small = detail == Detail::Small;
     let breath = if pose.mood == Mood::Rests { 1.0 + 0.025 * (pose.clock * 1.9).sin() } else { 1.0 };
     let tilt = match pose.mood {
         Mood::Asks => -0.24 + 0.05 * (pose.clock * 2.2).sin(),
@@ -118,25 +141,25 @@ pub fn paint(ink: &mut Ink, coat: &Coat, at: Pos2, size: f32, pose: &Pose, tint:
     let head = body.turned(NECK, tilt);
     let bob = (pose.beat * 0.5).sin();
 
-    wings(ink, coat, &body, pose, true, is_small);
+    wings(ink, coat, &body, pose, true, detail);
     if !is_small {
         legs(ink, coat, &body, pose, true);
         antenna(ink, coat, &head, pose, bob, true);
     }
 
     let belly = body.sized(vec2(-4.0, 3.0), Vec2::splat(breath));
-    ink.stamp(("abdomen", is_small, pose.is_queen), &belly, |ink, frame| abdomen_part(ink, coat, frame, is_small, pose.is_queen));
+    ink.stamp(("abdomen", detail, pose.is_queen), &belly, |ink, frame| abdomen_part(ink, coat, frame, detail, pose.is_queen));
     if !is_small {
         legs(ink, coat, &body, pose, false);
         tail(ink, coat, &body, pose, tint);
     }
-    ink.stamp(("chest", is_small, tint), &body, |ink, frame| chest(ink, coat, frame, tint, is_small));
+    ink.stamp(("chest", detail, tint), &body, |ink, frame| chest(ink, coat, frame, tint, detail));
     // The eyes of a bee that waits wander, in steps too small to see.
     let look = if pose.mood == Mood::Idle { (4.0 * (pose.clock * 0.7).sin()).round() as i8 } else { 0 };
     let blinks = pose.clock != 0.0 && (pose.clock * 0.29 + pose.role as u8 as f32 * 0.21).fract() < 0.03;
-    let key = ("head", is_small, pose.is_queen, pose.mood, pose.role as u8, tint, look, blinks);
+    let key = ("head", detail, pose.is_queen, pose.mood, pose.role as u8, tint, look, blinks);
     ink.stamp(key, &head, |ink, frame| {
-        face(ink, coat, frame, pose, tint, is_small, f32::from(look) * 0.0875, blinks);
+        face(ink, coat, frame, pose, tint, detail, f32::from(look) * 0.0875, blinks);
         if pose.is_queen {
             crown(ink, coat, frame);
         } else if pose.role == Role::Decomposer && !is_small {
@@ -146,42 +169,48 @@ pub fn paint(ink: &mut Ink, coat: &Coat, at: Pos2, size: f32, pose: &Pose, tint:
     if !is_small {
         antenna(ink, coat, &head, pose, bob, false);
     }
-    wings(ink, coat, &body, pose, false, is_small);
+    wings(ink, coat, &body, pose, false, detail);
     signs(ink, coat, at, size, pose, tint);
 }
 
 /// The striped end of a bee, lit from above.
-fn abdomen_part(ink: &mut Ink, coat: &Coat, frame: &Frame, is_small: bool, is_queen: bool) {
+fn abdomen_part(ink: &mut Ink, coat: &Coat, frame: &Frame, detail: Detail, is_queen: bool) {
     let long = if is_queen { 1.26 } else { 1.0 };
     let sting = abdomen(long, 1.0, 0.0);
     let way = vec2(-2.4, 1.5);
     ink.line(frame, [(sting - way * 0.6, 2.2, coat.limb), (sting + way * 0.8, 0.3, coat.limb)], false);
-    let half = if is_small { 8 } else { 15 };
+    let half = detail.pick(6, 9, 15);
     let round = move |i: usize| {
         let t = i as f32 / half as f32;
         if i <= half { abdomen(long, t, -1.0) } else { abdomen(long, 2.0 - t, 1.0) }
     };
     let around = || (1..2 * half).map(round);
-    ink.line(frame, around().map(|p| (p, 2.0, coat.ink)), true);
+    let middle = abdomen(long, 0.45, 0.0);
+    if detail == Detail::Small {
+        ink.fill(frame, middle, around().map(|p| p + (p - middle).normalized()), |_| coat.ink);
+    } else {
+        ink.line(frame, around().map(|p| (p, 2.0, coat.ink)), true);
+    }
     let shade = |p: Vec2| {
         let low = ((p.y + 5.5) / 13.0).clamp(0.0, 1.0);
         if low < 0.45 { coat.light.lerp_to_gamma(coat.honey, low / 0.45) } else { coat.honey.lerp_to_gamma(coat.deep, (low - 0.45) / 0.55) }
     };
-    ink.fill(frame, abdomen(long, 0.45, 0.0), around(), shade);
-    let bands: &[(f32, f32)] = match (is_small, is_queen) {
+    ink.fill(frame, middle, around(), shade);
+    let bands: &[(f32, f32)] = match (detail == Detail::Small, is_queen) {
         (true, _) => &[(0.36, 2.7), (0.66, 2.7)],
         (false, false) => &[(0.33, 2.0), (0.555, 2.3), (0.775, 2.1)],
         (false, true) => &[(0.27, 2.0), (0.46, 2.3), (0.65, 2.3), (0.83, 1.9)],
     };
-    let steps = if is_small { 4 } else { 8_u8 };
+    let steps = detail.pick(2, 4, 8_u8);
     for (along, wide) in bands {
         let across = (0..=steps).map(|i| 2.0 * f32::from(i) / f32::from(steps) - 1.0);
         ink.line(frame, across.map(|v| (abdomen(long, *along, v * 0.97), wide * (1.0 - 0.22 * v * v), coat.ink)), false);
     }
-    if !is_small {
+    if detail != Detail::Small {
         // Light on the back, over the stripes too, as on lacquer.
-        let sheen = (0..=7_u8).map(|i| {
-            let t = f32::from(i) / 7.0;
+        let steps = detail.pick(4, 4, 7_u8);
+        let sheen = (0..=steps).map(|i| {
+            let t = f32::from(i) / f32::from(steps);
             (abdomen(long, 0.17 + 0.52 * t, -0.62), 1.7 * (PI * t).sin().max(0.0).sqrt(), coat.glint.gamma_multiply(0.42))
         });
         ink.line(frame, sheen, false);
@@ -189,27 +218,30 @@ fn abdomen_part(ink: &mut Ink, coat: &Coat, frame: &Frame, is_small: bool, is_qu
 }
 
 /// A ball of fur between the wings, and the scarf around it in the colour of the role.
-fn chest(ink: &mut Ink, coat: &Coat, frame: &Frame, tint: Color32, is_small: bool) {
+fn chest(ink: &mut Ink, coat: &Coat, frame: &Frame, tint: Color32, detail: Detail) {
     let chest = vec2(4.2, -1.4);
     // Tufts need two points each.
-    let (steps, tufts) = if is_small { (12_u8, 0.0) } else { (30, 0.7) };
+    let (steps, tufts) = detail.pick((8_u8, 0.0), (14, 0.5), (30, 0.7));
     let fur = move |grow: f32| (0..steps).map(move |i| {
         let tuft = if i % 2 == 0 { 0.0 } else { tufts };
         chest + Vec2::angled(TAU * f32::from(i) / f32::from(steps)) * (5.2 + grow + tuft)
     });
     ink.fill(frame, chest, fur(0.95), |_| coat.ink);
     ink.fill(frame, chest, fur(0.0), |p| coat.fur.lerp_to_gamma(coat.honey, ((p.y + 5.0) / 9.0).clamp(0.0, 1.0)));
-    let around = || (0..=6_u8).map(|i| bend(vec2(6.2, -6.6), vec2(10.4, -0.6), vec2(5.6, 4.0), f32::from(i) / 6.0));
+    let steps = detail.pick(2, 4, 6_u8);
+    let around = || (0..=steps).map(|i| bend(vec2(6.2, -6.6), vec2(10.4, -0.6), vec2(5.6, 4.0), f32::from(i) / f32::from(steps)));
     ink.line(frame, around().map(|p| (p, 4.1, coat.ink)), false);
     ink.line(frame, around().map(|p| (p, 2.7, tint.lerp_to_gamma(coat.ink, 0.06 + 0.02 * (p.y + 6.0)))), false);
 }
 
 /// Both wings of one side. Those on the far side are fainter.
-fn wings(ink: &mut Ink, coat: &Coat, body: &Frame, pose: &Pose, is_far: bool, is_small: bool) {
+fn wings(ink: &mut Ink, coat: &Coat, body: &Frame, pose: &Pose, is_far: bool, detail: Detail) {
     let joint = SHOULDER + if is_far { vec2(2.4, -0.3) } else { Vec2::ZERO };
+    let is_fine = detail == Detail::Fine;
     // Strokes that are too quick to see leave a fan.
     let ghosts: &[(f32, f32)] = match pose.mood {
-        _ if pose.beat == 0.0 || pose.mood == Mood::Rests || is_small => &[(0.0, 1.0)],
+        _ if pose.beat == 0.0 || pose.mood == Mood::Rests || detail == Detail::Small => &[(0.0, 1.0)],
+        _ if !is_fine => &[(-1.1, 0.45), (0.0, 0.90)],
         Mood::Busy | Mood::Cheers => &[(-1.5, 0.30), (-0.75, 0.45), (0.0, 0.85)],
         _ => &[(-0.8, 0.40), (0.0, 0.95)],
     };
@@ -222,14 +254,14 @@ fn wings(ink: &mut Ink, coat: &Coat, body: &Frame, pose: &Pose, is_far: bool, is
             };
             let strength = strength * if is_far { 0.62 } else { 1.0 };
             let is_ghost = *late != 0.0;
-            let key = ("wing", is_far, is_fore, pose.is_queen, strength.to_bits(), is_ghost, is_small);
+            let key = ("wing", is_far, is_fore, pose.is_queen, strength.to_bits(), is_ghost, detail);
             // The frame of a wing has its joint at the origin.
             let turned = body.turned(joint, angle);
             let frame = Frame { at: turned.to(joint), ..turned };
             ink.stamp(key, &frame, |ink, frame| {
                 let size = if is_fore { vec2(16.5, 8.2) } else { vec2(11.5, 6.0) };
                 let long = if pose.is_queen { 1.06 } else { 1.0 };
-                let steps = if is_small { 10_u8 } else { 18 };
+                let steps = detail.pick(8, 10, 18_u8);
                 // The far edge of a wing is round, and its root a stalk.
                 let outline = || (0..steps).map(move |i| {
                     let turn = TAU * f32::from(i) / f32::from(steps);
@@ -239,12 +271,12 @@ fn wings(ink: &mut Ink, coat: &Coat, body: &Frame, pose: &Pose, is_far: bool, is
                 let (root, tip) = (coat.wing.gamma_multiply(0.45 * strength), coat.wing.gamma_multiply(strength));
                 let shade = |p: Vec2| root.lerp_to_gamma(tip, (p.x / size.x).clamp(0.0, 1.0));
                 ink.fill(frame, vec2(size.x * 0.55, -0.4), outline(), shade);
-                if is_ghost {
+                if is_ghost || !is_fine && (is_far || detail == Detail::Small) {
                     return;
                 }
                 let vein = coat.vein.gamma_multiply(strength * strength);
                 ink.line(frame, outline().map(|p| (p, 0.62, vein)), true);
-                if !is_far && !is_small {
+                if !is_far && is_fine {
                     let inner = (0..=5_u8).map(|i| bend(vec2(1.0, 0.0), vec2(size.x * 0.5, -1.4), vec2(size.x * 0.82, 0.9), f32::from(i) / 5.0));
                     ink.line(frame, inner.map(|p| (p, 0.45, vein.gamma_multiply(0.7))), false);
                 }
@@ -306,7 +338,7 @@ fn tail(ink: &mut Ink, coat: &Coat, body: &Frame, pose: &Pose, tint: Color32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn face(ink: &mut Ink, coat: &Coat, head: &Frame, pose: &Pose, tint: Color32, is_small: bool, look: f32, blinks: bool) {
+fn face(ink: &mut Ink, coat: &Coat, head: &Frame, pose: &Pose, tint: Color32, detail: Detail, look: f32, blinks: bool) {
     let half = vec2(5.9, 5.6);
     ink.oval(head, HEAD, half + Vec2::splat(0.95), 0.0, |_| coat.ink);
     ink.oval(head, HEAD, half, 0.0, |p| {
@@ -314,7 +346,7 @@ fn face(ink: &mut Ink, coat: &Coat, head: &Frame, pose: &Pose, tint: Color32, is
         coat.light.lerp_to_gamma(coat.honey, low * low)
     });
     let (near, away) = (HEAD + vec2(0.9, 0.2), HEAD + vec2(4.2, 0.0));
-    if is_small {
+    if detail == Detail::Small {
         ink.oval(head, near + vec2(0.8, 0.0), vec2(1.5, 2.1), 0.0, |_| coat.ink);
         return;
     }
@@ -337,7 +369,9 @@ fn face(ink: &mut Ink, coat: &Coat, head: &Frame, pose: &Pose, tint: Color32, is
                 ink.oval(head, eye, open * vec2(size, 1.0), 0.0, |_| coat.ink);
                 let look = vec2(look, 0.0);
                 ink.dot(head, eye + look + vec2(-0.35, -0.85) * vec2(size, 1.0), 0.78 * size, coat.glint);
-                ink.dot(head, eye + look + vec2(0.5, 0.9) * vec2(size, 1.0), 0.36 * size, coat.glint.gamma_multiply(0.8));
+                if detail == Detail::Fine {
+                    ink.dot(head, eye + look + vec2(0.5, 0.9) * vec2(size, 1.0), 0.36 * size, coat.glint.gamma_multiply(0.8));
+                }
             }
         }
         if pose.mood == Mood::Alarmed {

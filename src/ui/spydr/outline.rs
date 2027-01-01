@@ -132,7 +132,7 @@ impl Outline {
         let columns = Columns::new(area.width() - 12.0);
         let mut body = area;
         if !columns.is_narrow() {
-            self.show_captions(ui, &p, Rect::from_min_size(area.min, vec2(area.width(), ui_row(22.0))), columns);
+            self.show_captions(ui, &p, Rect::from_min_size(area.min, vec2(area.width() - 12.0, ui_row(22.0))), columns);
             body.min.y += ui_row(26.0);
         }
         let height = ui_row(if columns.is_narrow() { 46.0 } else { 31.0 });
@@ -149,8 +149,7 @@ impl Outline {
                 }
                 let from = (seen.top() / height).floor().max(0.0) as usize;
                 let to = ((seen.bottom() / height).ceil().max(0.0) as usize).min(lines.len());
-                for at in from..to.max(from) {
-                    let line = &lines[at];
+                for (at, line) in lines.iter().enumerate().take(to).skip(from) {
                     let (touched, wish) = self.show_line(ui, scene, folded, state, line, place(at), columns);
                     clicked = touched.or(clicked.take());
                     action = wish.or(action.take());
@@ -309,10 +308,15 @@ impl Outline {
         if let Some(role_x) = columns.role {
             text(&painter, pos2(rect.left() + role_x, first), role, small(Weight::Regular), p.foreground_muted, ui_row(92.0));
         }
+        // The sign says the same as the colour. Returns how wide both are.
+        let show_state = |at: Pos2, room: f32| {
+            paint_icon(ui, card.icon, at + vec2(6.0, 0.0), 12.5, state_ink);
+            19.0 + text(&painter, at + vec2(19.0, 0.0), &card.text, small(Weight::Medium), state_ink, room - 19.0)
+        };
         let note = || if task.children.is_empty() || task.status.is_terminal() || !card.spiders.is_empty() { now(state, task, line.id, card) } else { None };
         if let (Some(state_x), Some(now_x)) = (columns.state, columns.now) {
             let state_x = rect.left() + state_x;
-            text(&painter, pos2(state_x, first), &card.text, small(Weight::Medium), state_ink, now_x - columns.state.unwrap_or(0.0) - 14.0);
+            show_state(pos2(state_x, first), now_x - columns.state.unwrap_or(0.0) - 14.0);
             let now_x = rect.left() + now_x;
             if let Some(note) = note().filter(|_| is_live) {
                 text(&painter, pos2(now_x, first), &note, small(Weight::Regular), p.foreground_muted, edge - now_x - 6.0);
@@ -321,7 +325,7 @@ impl Outline {
             }
         } else {
             let below = first + ui_row(18.0);
-            let wide = text(&painter, pos2(x, below), &card.text, small(Weight::Medium), state_ink, edge - x);
+            let wide = show_state(pos2(x, below), edge - x);
             if let Some(note) = note().filter(|_| is_live) {
                 text(&painter, pos2(x + wide + 10.0, below), &note, small(Weight::Regular), p.foreground_muted, edge - x - wide - 10.0);
             }
