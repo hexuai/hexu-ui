@@ -40,7 +40,7 @@ const server = createServer((request, response) => {
       process.exit(downloads === 1 ? 0 : 1);
     }
   };
-  if (path.startsWith("/repos/maci0/hexu-ui/releases")) {
+  if (path.startsWith("/repos/hexuai/hexu-ui/releases")) {
     const payload = JSON.stringify([
       {
         tag_name: TAG,

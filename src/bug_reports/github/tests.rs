@@ -303,7 +303,7 @@ fn only_the_exact_id_counts() {
 
 #[test]
 fn names_that_git_or_a_shell_could_misread_are_refused() {
-    for name in ["maci0/hexu", "a/b.c", "A-1/x_y"] {
+    for name in ["hexuai/hexu", "a/b.c", "A-1/x_y"] {
         assert!(is_repository_name(name), "{name}");
     }
     for name in ["", "a", "a/", "/b", "a/b/c", "-a/b", "a/-b", "a/../b", "a/b c", "a/b;c", "../b"] {
@@ -336,13 +336,13 @@ fn files_that_run_on_other_computers_need_a_look() {
 
 #[test]
 fn pull_request_references_are_parsed_and_checked() {
-    let repo = "maci0/hexu";
+    let repo = "hexuai/hexu";
     assert_eq!(parse_pull_ref("29", repo), Ok(29));
     assert_eq!(parse_pull_ref(" #29 ", repo), Ok(29));
-    assert_eq!(parse_pull_ref("https://github.com/maci0/hexu/pull/29", repo), Ok(29));
+    assert_eq!(parse_pull_ref("https://github.com/hexuai/hexu/pull/29", repo), Ok(29));
     assert_eq!(parse_pull_ref("https://github.com/MACI0/hexu/pull/29/files?w=1#diff", repo), Ok(29));
     assert_eq!(parse_pull_ref("https://github.com/other/repo/pull/29", repo), Err("That pull request is in another repository".into()));
-    for bad in ["", "0", "#0", "abc", "https://github.com/maci0/hexu/issues/25", "https://example.com/maci0/hexu/pull/29"] {
+    for bad in ["", "0", "#0", "abc", "https://github.com/hexuai/hexu/issues/25", "https://example.com/hexuai/hexu/pull/29"] {
         assert_eq!(parse_pull_ref(bad, repo), Err("Enter a pull request number or URL".into()), "{bad}");
     }
 }

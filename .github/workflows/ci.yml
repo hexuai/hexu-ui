@@ -117,7 +117,7 @@ jobs:
         if: matrix.name == 'linux'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu
+          repository: hexuai/hexu
           ref: abe49153e1a70d09504178221c1f19cb7944e7ac
           persist-credentials: false
           path: .scratch/counter

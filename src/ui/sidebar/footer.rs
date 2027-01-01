@@ -186,7 +186,7 @@ pub(super) fn help_menu(button: &Response, state: &mut AppState, p: &Palette) {
             if state.config.builtin_plugin_uis.use_bug_reports() {
                 apply_tool_menu_action(&ctx, state, ToolMenuAction::NewBugReport);
             } else {
-                ctx.open_url(egui::OpenUrl::new_tab("https://github.com/maci0/hexu/issues"));
+                ctx.open_url(egui::OpenUrl::new_tab("https://github.com/hexuai/hexu/issues"));
             }
         }
         if row(ui, p, Icon::Copy, "Copy version info") {

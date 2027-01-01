@@ -40,7 +40,7 @@ use std::time::Duration;
 pub const PLUGIN_ID: &str = "hexu-ui-bug-reports";
 pub const TRIAGE_SKILL: &str = include_str!("../skills/hexu-ui-bug-triage/SKILL.md");
 pub const FIX_SKILL: &str = include_str!("../skills/hexu-ui-bug-fix/SKILL.md");
-const HOME_REPOSITORY: &str = "maci0/hexu-ui";
+const HOME_REPOSITORY: &str = "hexuai/hexu-ui";
 /// The folder in the state folder.
 const FOLDER: &str = "bug-reports";
 const FILE: &str = "cases.json";
@@ -196,7 +196,9 @@ impl Settings {
         if self.fix == Consent::Off {
             self.pull = Consent::Off;
         }
-        if self.repository == "maci0/hexu" || !github::is_repository_name(&self.repository) {
+        if matches!(self.repository.as_str(), "maci0/hexu" | "maci0/hexu-ui" | "hexuai/hexu")
+            || !github::is_repository_name(&self.repository)
+        {
             self.repository = HOME_REPOSITORY.into();
         }
         self.daily = self.daily.clamp(1, 20);

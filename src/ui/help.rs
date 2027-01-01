@@ -198,7 +198,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) -> 
                 ui.ctx().request_repaint();
             }
             for (icon, label, url) in [
-                (Icon::Bug, "Report a hexu issue", "https://github.com/maci0/hexu/issues"),
+                (Icon::Bug, "Report a hexu issue", "https://github.com/hexuai/hexu/issues"),
                 (Icon::BookOpen, "Documentation", "https://paseo.sh/docs"),
             ] {
                 let row = MenuRow { icon: Some(icon), label, ..Default::default() };

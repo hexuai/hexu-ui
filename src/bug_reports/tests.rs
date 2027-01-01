@@ -310,10 +310,12 @@ impl App {
 #[test]
 fn bug_report_settings_use_the_split_ui_repository() {
     let mut settings = Settings::default();
-    assert_eq!(settings.repository, "maci0/hexu-ui");
-    settings.repository = "maci0/hexu".into();
-    settings.clamp();
-    assert_eq!(settings.repository, "maci0/hexu-ui");
+    assert_eq!(settings.repository, "hexuai/hexu-ui");
+    for home in ["hexuai/hexu", "maci0/hexu", "maci0/hexu-ui"] {
+        settings.repository = home.into();
+        settings.clamp();
+        assert_eq!(settings.repository, "hexuai/hexu-ui", "{home}");
+    }
     settings.repository = "example/desktop".into();
     settings.clamp();
     assert_eq!(settings.repository, "example/desktop");
@@ -1200,8 +1202,8 @@ exit 1
         step: Step::Issue,
         stage: Stage::Done,
         note: "The issue is filed".into(),
-        repository: "maci0/hexu".into(),
-        issue_link: Some(Link { number: 25, url: "https://github.com/maci0/hexu/issues/25".into(), state: LinkState::Open }),
+        repository: "hexuai/hexu".into(),
+        issue_link: Some(Link { number: 25, url: "https://github.com/hexuai/hexu/issues/25".into(), state: LinkState::Open }),
         ..Case::default()
     };
     case.set_progress(Step::Cause, Progress::Done);
@@ -1236,7 +1238,7 @@ exit 1
     // 1. Add an external diagnostic PR (#29, merged) carrying the Bug ID, then recheck.
     let pr29 = json!([{
         "number": 29,
-        "url": "https://github.com/maci0/hexu/pull/29",
+        "url": "https://github.com/hexuai/hexu/pull/29",
         "state": "MERGED",
         "body": format!("Related to #25.\n\n{}\n", github::marker(ID)),
     }]);
@@ -1250,7 +1252,7 @@ exit 1
     let current = app.case();
     assert_eq!(current.related_pulls, vec![Link {
         number: 29,
-        url: "https://github.com/maci0/hexu/pull/29".into(),
+        url: "https://github.com/hexuai/hexu/pull/29".into(),
         state: LinkState::Merged,
     }]);
     assert_eq!(current.issue_link.as_ref().map(|l| (l.number, l.state)), Some((25, LinkState::Open)));
@@ -1268,10 +1270,10 @@ exit 1
     // 2. Link a newly opened PR (#35) directly by URL before search indexing includes it.
     std::fs::write(
         gh_data.join("pr-35.json"),
-        r#"{"number":35,"url":"https://github.com/maci0/hexu/pull/35","state":"OPEN"}"#,
+        r#"{"number":35,"url":"https://github.com/hexuai/hexu/pull/35","state":"OPEN"}"#,
     )
     .expect("pr 35");
-    app.act(Action::LinkPull { id: ID.into(), reference: "https://github.com/maci0/hexu/pull/35".into() });
+    app.act(Action::LinkPull { id: ID.into(), reference: "https://github.com/hexuai/hexu/pull/35".into() });
     drain(&mut app);
 
     let numbers: Vec<(u64, LinkState)> = app.case().related_pulls.iter().map(|l| (l.number, l.state)).collect();

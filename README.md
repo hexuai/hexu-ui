@@ -10,7 +10,7 @@ Website: [https://hexu.ai](https://hexu.ai)
 
 ### Prebuilt releases
 
-Download the latest Linux binary/AppImage/Flatpak, Windows `.exe`, or macOS universal `.dmg` from [Releases](https://github.com/maci0/hexu-ui/releases), or install via `hexu`:
+Download the latest Linux binary/AppImage/Flatpak, Windows `.exe`, or macOS universal `.dmg` from [Releases](https://github.com/hexuai/hexu-ui/releases), or install via `hexu`:
 
 ```sh
 curl -fsSL https://hexu.ai/install.sh | sh
@@ -21,7 +21,7 @@ curl -fsSL https://hexu.ai/install.sh | sh
 Build and test from a checkout using `gust` (or plain `cargo`):
 
 ```sh
-git clone https://github.com/maci0/hexu-ui.git
+git clone https://github.com/hexuai/hexu-ui.git
 cd hexu-ui
 gust cargo test --locked -j 64
 gust cargo run --release --locked --bin hexu-ui -j 64
@@ -63,7 +63,7 @@ Hexu 1.0 connects the UI to the standalone `hexu-server` Tokio gateway. See the 
 
 ## Related repositories
 
-- [maci0/hexu](https://github.com/maci0/hexu): umbrella documentation, plugins, and examples
-- [maci0/hexu-cli](https://github.com/maci0/hexu-cli): CLI manager and installers
-- [maci0/hexu-server](https://github.com/maci0/hexu-server): Tokio gateway and self-extracting server bundle
-- [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo): Paseo backend runtime
+- [hexuai/hexu](https://github.com/hexuai/hexu): umbrella documentation, plugins, and examples
+- [hexuai/hexu-cli](https://github.com/hexuai/hexu-cli): CLI manager and installers
+- [hexuai/hexu-server](https://github.com/hexuai/hexu-server): Tokio gateway and self-extracting server bundle
+- [hexuai/hexu-paseo](https://github.com/hexuai/hexu-paseo): Paseo backend runtime
