@@ -34,7 +34,7 @@ impl State {
 
 #[derive(Debug, PartialEq)]
 enum Control {
-    Live { driver: String, disk: Option<String>, reason: String },
+    Live { driver: String, disk: Option<String>, reason: String, can_pause: bool },
     Resume { driver: String, kind: String, disk: bool },
 }
 
@@ -53,7 +53,12 @@ fn control(data: &Value, agent: &str) -> Option<Control> {
         });
     }
     let a = data["active"].as_array()?.iter().find(|a| a["agentId"] == agent)?;
+    let can_pause = a["canPause"].as_bool().unwrap_or(true);
+    if !can_pause && !a["disk"].is_string() {
+        return None;
+    }
     Some(Control::Live {
+        can_pause,
         driver: a["driver"].as_str()?.into(),
         disk: a["disk"].as_str().map(str::to_owned),
         reason: data["criu"].as_str().unwrap_or_default().into(),
@@ -129,8 +134,8 @@ pub(super) fn show(ui: &Ui, state: &mut AppState, agent: &str, composer: egui::I
     let Some(control) = &state.freeze.control else { return 0.0 };
     let p = &state.palette;
     let (icon, label, tip) = match control {
-        Control::Live { driver, disk, reason } => (
-            Icon::CirclePause, "Freeze agent",
+        Control::Live { driver, disk, reason, can_pause } => (
+            if *can_pause { Icon::CirclePause } else { Icon::HardDrive }, "Freeze agent",
             format!("Freeze agent (Experimental) · {driver}\n{}\nCRIU: {reason}",
                 disk.as_deref().map(disk_label).unwrap_or("Disk unavailable without a resumable session")),
         ),
@@ -153,13 +158,13 @@ pub(super) fn show(ui: &Ui, state: &mut AppState, agent: &str, composer: egui::I
     paint_focus_ring(ui, p, rect, &resp);
     let resp = tooltip(resp, p, if ready { &tip } else { "Agent Freeze pending" }, None);
     let mut request = None;
-    if let Control::Live { disk, driver, .. } = control {
+    if let Control::Live { disk, driver, can_pause, .. } = control {
         egui::Popup::menu(&resp).align(egui::RectAlign::TOP_END).gap(6.0).show(|ui| {
             ui.set_width(300.0);
             let row = |ui: &mut Ui, icon, label| menu_row(ui, p, MenuRow {
                 icon: Some(icon), label, ..Default::default()
             }).clicked();
-            if row(ui, Icon::CirclePause, if driver == "microvm" { "Pause machine" } else { "Freeze in memory" }) {
+            if *can_pause && row(ui, Icon::CirclePause, if driver == "microvm" { "Pause machine" } else { "Freeze in memory" }) {
                 request = Some(("agent_freeze", json!({"agentId":agent,"mode":"suspend"})));
             }
             if let Some(kind) = disk {
@@ -197,6 +202,10 @@ mod tests {
             {"agentId":"a", "driver":"windows-win32", "disk":"durable-session"}]});
         assert!(control(&status, "b").is_none());
         assert!(matches!(control(&status, "a"), Some(Control::Live { disk: Some(_), .. })));
+        status["active"][0] = json!({"agentId":"a", "driver":"microvm", "canPause":false});
+        assert!(control(&status, "a").is_none());
+        status["active"][0]["disk"] = json!("microvm-durable-session");
+        assert!(matches!(control(&status, "a"), Some(Control::Live { can_pause:false, .. })));
         status["memory"] = Value::Null;
         assert!(control(&status, "a").is_none());
     }
