@@ -74,8 +74,14 @@ fn one_remote_sample_per_source_and_one_row_per_process() {
     assert_eq!(state.processes.history.len(), 1);
     assert_eq!(state.processes.owner_history["agent same"].total_disk, disk);
 
+    // Old responses can arrive even after all points in the graph have changed.
+    for n in 1..=crate::processes::PERF_HISTORY_LEN {
+        sample["sampledAtMs"] = (1000 + n).into();
+        deliver(&mut state, &sample);
+    }
     let revision = state.processes.revision;
     sample["backendId"] = "paseo".into();
+    sample["sampledAtMs"] = 1000.into();
     deliver(&mut state, &sample);
     assert_eq!(state.processes.revision, revision, "old backend replay");
 

@@ -18,19 +18,15 @@ const BUSY_CPU: f32 = 20.0;
 
 pub(super) const STANDARD_RESOURCES: &str = "Remote resource monitoring requires hexu.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ResourceSample {
-    Timestamp(i64),
-    Request(String),
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct RemoteResourcesState {
     pub hostname: Option<String>,
     pub(super) server_id: String,
     pub(super) backend_id: Option<String>,
-    // Bounded by the graph window. Retain keys across backend changes on the same connection.
-    pub(super) recent: VecDeque<(String, ResourceSample)>,
+    // Keep each source's latest timestamp even when a different backend fills the graph.
+    pub(super) last_sampled: HashMap<String, i64>,
+    // Only servers without timestamps need the bounded request ID fallback.
+    pub(super) recent_requests: VecDeque<(String, String)>,
     pub in_flight: bool,
     pub last_requested: Option<Instant>,
     pub unsupported: Option<String>,
@@ -483,27 +479,26 @@ impl AppState {
         // The RPC envelope supplies the backend, never a process environment.
         // Older servers only speak the Paseo protocol and omit backendId.
         let backend = text("backendId").unwrap_or("paseo");
-        let sample = payload.get("sampledAtMs").and_then(serde_json::Value::as_i64)
-            .map(ResourceSample::Timestamp)
-            .or_else(|| text("requestId").map(|id| ResourceSample::Request(id.to_owned())));
-        if let Some(key) = &sample
-            && remote.recent.iter().rev().any(|(source, previous)| {
-                source == backend && match (key, previous) {
-                    (ResourceSample::Timestamp(now), ResourceSample::Timestamp(last)) => now <= last,
-                    _ => key == previous,
-                }
-            })
+        let sampled_at = payload.get("sampledAtMs").and_then(serde_json::Value::as_i64);
+        if let Some(now) = sampled_at {
+            if remote.last_sampled.get(backend).is_some_and(|&last| now <= last) {
+                return;
+            }
+        } else if let Some(id) = text("requestId")
+            && remote.recent_requests.iter().any(|(source, prev)| source == backend && prev == id)
         {
             return;
         }
         let Some((proc_snap, mut fs_snap)) = parse_remote_resources_payload(payload) else {
             return;
         };
-        if let Some(key) = sample {
-            if remote.recent.len() == crate::processes::PERF_HISTORY_LEN {
-                remote.recent.pop_front();
+        if let Some(now) = sampled_at {
+            remote.last_sampled.insert(backend.to_owned(), now);
+        } else if let Some(id) = text("requestId") {
+            if remote.recent_requests.len() == crate::processes::PERF_HISTORY_LEN {
+                remote.recent_requests.pop_front();
             }
-            remote.recent.push_back((backend.to_owned(), key));
+            remote.recent_requests.push_back((backend.to_owned(), id.to_owned()));
         }
         if remote.backend_id.as_deref() != Some(backend) {
             self.clear_resource_samples();
