@@ -167,7 +167,7 @@ pub(super) fn show_agent_settings(
     toggle_daybreak: &mut Option<bool>,
     refresh_usage: &mut bool,
     aot_event: &mut Option<(String, crate::plugin_aot::PluginUiEvent)>,
-) {
+) -> Option<egui::Response> {
     let models = agent.entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
     let model = match agent.model {
         Some(id) => models.iter().find(|m| m.id == id),
@@ -228,6 +228,11 @@ pub(super) fn show_agent_settings(
         });
         pills.len() - 1
     };
+
+    let microvm_at = agent.microvm.as_ref().map(|chip| {
+        pills.push(chip.pill());
+        pills.len() - 1
+    });
 
     let thinking = model
         .and_then(|m| m.thinking_options.as_deref())
@@ -394,6 +399,7 @@ pub(super) fn show_agent_settings(
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
         }
     });
+    let microvm = microvm_at.zip(agent.microvm.as_ref()).map(|(i, chip)| chip.show(ui, p, &pills[i], widths[i]));
     if let Some(i) = thinking_at {
         let mut thinking_style = style(i);
         thinking_style.menu_width = crate::ui::widgets::thinking_menu_width();
