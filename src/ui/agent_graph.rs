@@ -654,6 +654,8 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
         let mut scene = Scene { state, graph: &mut graph, p, view, lens, mode: &mut mode };
         open = if *scene.mode == GraphMode::Classic {
             scene.show(ui)
+        } else if *scene.mode == GraphMode::Guild {
+            views::guild::show(&mut scene, ui)
         } else if *scene.mode == GraphMode::Platinum {
             views::platinum::show(ui, &mut scene)
         } else {
@@ -661,10 +663,15 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
         };
     });
     if mode != state.config.agent_graph_mode {
-        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum | GraphMode::Guild);
+        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum);
         if !replay(mode) || !replay(state.config.agent_graph_mode) {
-            graph.view.playing = false;
-            graph.view.time = None;
+            match (state.config.agent_graph_mode, mode) {
+                (GraphMode::Guild, other) | (other, GraphMode::Guild) if replay(other) => {}
+                _ => {
+                    graph.view.playing = false;
+                    graph.view.time = None;
+                }
+            }
         }
         state.config.agent_graph_mode = mode;
         state.config.save();

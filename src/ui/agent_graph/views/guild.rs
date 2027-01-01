@@ -300,7 +300,7 @@ fn arc(a: Pos2, b: Pos2, t: f32) -> Pos2 {
     a + d * t + d.rot90() * (0.95 * t * (1.0 - t))
 }
 
-pub(super) fn show(scene: &mut Scene<'_>, ui: &mut Ui) -> Option<String> {
+pub(in crate::ui::agent_graph) fn show(scene: &mut Scene<'_>, ui: &mut Ui) -> Option<String> {
     let mut roster = std::mem::take(&mut scene.graph.view.roster);
     let mut hall = std::mem::take(&mut roster.guild);
     let p = scene.state.palette;
