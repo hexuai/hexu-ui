@@ -1716,12 +1716,14 @@ impl SavedHost {
     /// Replaces a relay address without a key, which cannot connect, by the relay link of `found`.
     /// Keeps a working address, and refuses a key other than the pinned one.
     fn take_relay_link(&mut self, found: &Self) -> bool {
-        if relay_key_fingerprint(&self.ws_url).is_some() || !(self.is_relay || found.is_at(&self.ws_url)) {
-            return false;
-        }
         let Some((link, fingerprint)) = found.relay_link() else {
             return false;
         };
+        if relay_key_fingerprint(&self.ws_url).is_some()
+            || !(self.is_relay || is_same_relay_route(link, &self.ws_url))
+        {
+            return false;
+        }
         if self.key_fingerprint.as_ref().is_some_and(|pinned| *pinned != fingerprint) {
             log::warn!("the relay key of {} differs from the pinned one", self.label);
             return false;
