@@ -85,6 +85,7 @@ mod places;
 mod plugin_aot;
 #[cfg(feature = "wasm-plugins")]
 pub mod plugin_wasm;
+mod plugin_slots;
 mod plugin_facts;
 mod plugin_link;
 mod plugins;
@@ -1577,6 +1578,10 @@ pub fn run_native() -> eframe::Result {
     #[cfg(feature = "wasm-plugins")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--wasm-plugin")) {
         return plugin_wasm::preview(std::env::args_os().nth(2));
+    }
+    if std::env::args().nth(1).as_deref() == Some("--plugin-slot-schema") {
+        println!("{:#}", plugin_slots::schema());
+        return Ok(());
     }
     #[cfg(target_os = "macos")]
     macos_appkit::install();

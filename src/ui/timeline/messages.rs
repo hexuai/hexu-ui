@@ -1591,6 +1591,7 @@ mod tests {
         RowContext {
             turn_navigation: false,
             fork_turn: false,
+            message_slot: &[],
             p,
             agent_id: "mgr-1",
             agents,

@@ -83,6 +83,7 @@ pub fn show_timeline_for(
     let overview_shown =
         pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
     let fork_turn = crate::ui::turn_navigation::can_fork(state, &agent_id);
+    let message_slot = crate::plugin_slots::items(&state.config, &state.aot_plugins, crate::plugin_slots::Slot::Message);
     let timeline = state.timelines.get_mut(&agent_id);
     if let Some(tl) = &timeline
         && tl.rows.is_empty()
@@ -184,6 +185,7 @@ pub fn show_timeline_for(
         turn_navigation: is_active_pane,
         fork_turn: is_active_pane && fork_turn,
         p: &p,
+        message_slot: &message_slot,
         agent_id: &agent_id,
         agents: &state.agents,
         provider_subagents,
@@ -474,6 +476,9 @@ pub fn show_timeline_for(
         state.request_remote_image(&path);
     }
     match timeline_action.into_inner() {
+        Some(TimelineAction::PluginSlot((plugin, event))) => {
+            state.dispatch_aot_event(&plugin, &event, ui.ctx());
+        }
         Some(TimelineAction::OpenDetails(target)) => {
             state.block_details = Some(target);
         }
@@ -680,6 +685,7 @@ fn show_provider_subagent_timeline(
     }
 
     let key = (parent_id.to_owned(), subagent_id.to_owned());
+    let message_slot = crate::plugin_slots::items(&state.config, &state.aot_plugins, crate::plugin_slots::Slot::Message);
     let timeline = state.provider_subagent_timelines.get_mut(&key);
     if let Some(tl) = &timeline
         && tl.rows.is_empty()
@@ -739,6 +745,7 @@ fn show_provider_subagent_timeline(
         turn_navigation: false,
         fork_turn: false,
         p: &p,
+        message_slot: &message_slot,
         agent_id: subagent_id,
         agents: &state.agents,
         provider_subagents,
@@ -838,6 +845,9 @@ fn show_provider_subagent_timeline(
         state.request_remote_image(&path);
     }
     match timeline_action.into_inner() {
+        Some(TimelineAction::PluginSlot((plugin, event))) => {
+            state.dispatch_aot_event(&plugin, &event, ui.ctx());
+        }
         Some(TimelineAction::OpenDetails(target)) => {
             state.block_details = Some(target);
         }

@@ -378,6 +378,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         .then(|| state.chat_daybreak(&agent_id))
                         .flatten();
                     let microvm = super::microvm::chip(state);
+                    let model_slot = crate::plugin_slots::items(&state.config, &state.aot_plugins, crate::plugin_slots::Slot::ModelSelector);
                     let microvm_button = show_agent_settings(
                         &mut toolbar,
                         &p,
@@ -408,6 +409,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                                 agent_route.as_ref().is_none_or(|r| !r.pinned)
                             },
                             daybreak,
+                            model_slot: &model_slot,
                             aot_selects: &aot_selects,
                             microvm,
                         },
