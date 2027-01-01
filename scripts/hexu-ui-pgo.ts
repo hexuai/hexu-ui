@@ -8,7 +8,7 @@
 import { $ } from "bun";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { restoreTrainingProfile, saveTrainingProfile } from "./hexu-ui-pgo-cache.ts";
+import { checkStartupLayout, restorePreviousRelease, restoreTrainingProfile, saveTrainingProfile } from "./hexu-ui-pgo-cache.ts";
 
 const [folder] = Bun.argv.slice(2);
 if (!folder) {
@@ -45,6 +45,10 @@ const build = (flags: string[], env: Record<string, string> = {}) =>
     CARGO_TARGET_DIR: target,
     CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
     HEXU_UI_PGO_BENCH: "",
+    ...(trainingCache ? {
+      RUSTC_WORKSPACE_WRAPPER: join(import.meta.dir, "pgo-rustc.sh"),
+      HEXU_UI_PGO_NAMESPACE: work,
+    } : {}),
     ...env,
   });
 const built = join(target, host, "release/hexu-ui");
@@ -55,9 +59,7 @@ const built = join(target, host, "release/hexu-ui");
 const linkerVariable = `CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_LINKER`;
 const linux = process.platform === "linux";
 const trainingCache = linux ? process.env.HEXU_UI_PGO_PROFILE_CACHE : undefined;
-if (trainingCache && restoreTrainingProfile(trainingCache, work)) {
-  console.log("Restored Linux PGO training profile and startup function list");
-} else {
+async function train() {
   rmSync(work, { recursive: true, force: true });
   for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
   const started = performance.now();
@@ -83,18 +85,48 @@ const linking = linux ? {
   HEXU_UI_NM: existsSync(bundled) ? join(bundled, "../llvm-nm") : "nm",
   HEXU_UI_START_FUNCTIONS: startFunctions,
 } : {};
-await build(
-  [
-    `-Cprofile-use=${profile}`,
-    "-Cllvm-args=-pgo-warn-missing-function=false",
-    // Keep `.symtab` through `zig cc` linking on Linux (`-Wl,--strip-debug` makes `zig cc` strip
-    // function symbols too); `hexu-ui-pack-symbols.ts` packs `.hexu_ui_sym` and then strips the binary.
-    ...(process.platform === "linux" ? ["-Cstrip=none"] : []),
-  ],
-  linking,
-);
-if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
-  throw new Error("hexu-ui-link.ts did not link hexu-ui");
+async function optimize(reference?: number) {
+  await build(
+    [
+      `-Cprofile-use=${profile}`,
+      "-Cllvm-args=-pgo-warn-missing-function=false",
+      // Keep `.symtab` through `zig cc` linking on Linux (`-Wl,--strip-debug` makes `zig cc` strip
+      // function symbols too); `hexu-ui-pack-symbols.ts` packs `.hexu_ui_sym` and then strips the binary.
+      ...(process.platform === "linux" ? ["-Cstrip=none"] : []),
+    ],
+    linking,
+  );
+  if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
+    throw new Error("hexu-ui-link.ts did not link hexu-ui");
+  }
+  if (trainingCache) {
+    const bytes = checkStartupLayout(await $`objdump -h ${built}`.quiet().text(), reference);
+    console.log(`Linux PGO startup section: ${bytes} bytes`);
+    if (reference) saveTrainingProfile(trainingCache, work);
+    try {
+      writeFileSync(join(trainingCache, "start.bytes"), String(reference ?? bytes));
+    } catch (error) {
+      console.warn(`Could not save Linux PGO layout: ${error}`);
+    }
+  }
+}
+
+const previous = process.env.HEXU_UI_PGO_PREVIOUS;
+let reference: number | undefined;
+if (trainingCache && !process.env.HEXU_UI_REFRESH_PGO && restoreTrainingProfile(trainingCache, work)) {
+  console.log("Restored Linux PGO training profile and startup function list");
+} else if (trainingCache && previous && (reference = restorePreviousRelease(previous, work))) {
+  console.log(`Reusing release training with a ${reference}-byte startup section`);
+} else {
+  await train();
+}
+try {
+  await optimize(reference);
+} catch (error) {
+  if (!reference) throw error;
+  console.warn(`Previous release profile rejected, retraining: ${error}`);
+  await train();
+  await optimize();
 }
 // A fresh Cargo target may already be stripped and carry the packed crash symbols.
 if (linux && !/\s\.hexu_ui_sym\s/.test(await $`objdump -h ${built}`.quiet().text())) {
