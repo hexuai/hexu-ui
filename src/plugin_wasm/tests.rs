@@ -133,9 +133,12 @@ fn paint(ctx: &egui::Context, screen: &mut WasmScreen, events: Vec<Event>) -> Fu
         events,
         ..Default::default()
     };
-    ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| screen.show(ui));
-    })
+    });
+    // The headless test inspects shapes without a GPU texture uploader.
+    output.textures_delta.clear();
+    output
 }
 
 fn locate(output: &FullOutput, label: &str) -> Pos2 {
