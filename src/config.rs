@@ -2161,6 +2161,11 @@ impl AppConfig {
         cfg
     }
 
+    /// Whether [`Self::load_fast`] found settings that it could not read, asked once.
+    pub(crate) fn take_unreadable() -> bool {
+        UNREADABLE.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The settings in `path`, or `None` without the file. One that cannot be read gives the
     /// defaults, and with `keep` it stays as `config.json.broken`.
     fn read(path: &std::path::Path, keep: bool) -> Option<Self> {
@@ -2169,6 +2174,7 @@ impl AppConfig {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
             Err(err) => {
                 if keep {
+                    UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                     crate::session::set_aside(path, &err);
                 }
                 return Some(Self::default());
@@ -2177,6 +2183,7 @@ impl AppConfig {
         Some(serde_json::from_slice(&raw).unwrap_or_else(|err| {
             log::warn!("cannot read the settings in {}: {err}", path.display());
             if keep {
+                UNREADABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                 keep_unreadable(path, &raw);
             }
             Self::default()
@@ -2555,6 +2562,8 @@ impl AppConfig {
 }
 
 type ConfigWriterSlot = std::sync::Arc<(std::sync::Mutex<ConfigWriter>, std::sync::Condvar)>;
+
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static CONFIG_WRITER: std::sync::OnceLock<Option<ConfigWriterSlot>> = std::sync::OnceLock::new();
 
@@ -3023,6 +3032,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(AppConfig::read(&path, true).is_some());
         assert!(!path.exists() && dir.join("config.json.broken").is_dir());
+        assert!(AppConfig::take_unreadable(), "startup says that defaults are in use");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
