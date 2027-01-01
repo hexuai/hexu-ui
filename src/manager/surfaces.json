@@ -343,6 +343,7 @@
     },
     "client/commands::UiCommand": {
       "PluginStorage": "Plugin storage listings and previews can expose private settings. Deletion requires the user's confirmation.",
+      "ManagerUiState": "Reports the current window state automatically.",
       "LanPairingStart": "Needs a PIN, password or other credential of the user.",
       "LanPairingSubmitPin": "Needs a PIN, password or other credential of the user.",
       "LanPairingCancel": "Needs a PIN, password or other credential of the user.",

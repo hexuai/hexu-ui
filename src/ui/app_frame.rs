@@ -355,7 +355,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.poll_statistics(&ctx, true);
     }
     if poll_plugins && (!defer_bg || state.active_view == ActiveView::AotPlugin) {
-        state.poll_aot_plugins(&ctx, had_events);
+        state.poll_aot_plugins(&ctx);
     }
     if !defer_bg && state.theme == theme::ThemeKind::Auto {
         state.sync_theme(&ctx);

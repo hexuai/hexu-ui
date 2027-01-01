@@ -1535,11 +1535,14 @@ impl AppState {
                         self.skills.save_usage();
                         self.changes.everything();
                     }
-                    if let Some(entry) = self.agents.get_mut(&agent_id) {
-                        if note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp) {
-                            agents_dirty = true;
-                            self.changes.everything();
-                        }
+                    if timeline_item_quota_stop_at(&live.item, &live.timestamp).is_some()
+                        && let Some(entry) = self.agents.get_mut(&agent_id)
+                        && note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp)
+                    {
+                        agents_dirty = true;
+                        self.changes.everything();
+                    }
+                    if let Some(entry) = self.agents.get(&agent_id) {
                         let asked = self.timelines.get(&agent_id).is_some_and(AgentTimeline::asked_to_compact);
                         self.compacting.note(&entry.snapshot, &live.item, &live.timestamp, asked);
                     }

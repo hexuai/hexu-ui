@@ -301,6 +301,10 @@ pub enum UiCommand {
         plugin_id: String,
     },
     PluginCatalogGet,
+    ManagerUiState {
+        plugin_id: String,
+        snapshot: Box<crate::manager::ManagerUiStateSnapshot>,
+    },
     PluginRpc {
         plugin_id: String,
         method: String,
@@ -493,6 +497,12 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
                 request_id, plugin_id, result: None, error: Some(error()),
             })
         }
+        UiCommand::ManagerUiState { plugin_id, .. } => DaemonEvent::PluginRpcFailed {
+            refresh_usage: false,
+            plugin_id,
+            method: "manager.ui_state.update".into(),
+            reason: error(),
+        },
         UiCommand::PluginRpc { plugin_id, method, input } => DaemonEvent::PluginRpcFailed {
             refresh_usage: is_subscriptions_usage_refresh(&plugin_id, &method, &input),
             plugin_id,
@@ -960,6 +970,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::StreamCuaDesktop(_)
         | UiCommand::CuaDesktopWire { .. }
         | UiCommand::WatchManager(_)
+        | UiCommand::ManagerUiState { .. }
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)

@@ -2109,13 +2109,10 @@ impl AppState {
             if ready {
                 self.manager.last_ui_digest = Some(digest);
                 self.manager.last_ui_push = Some(Instant::now());
-                if let Ok(input) = serde_json::to_value(build_ui_state_snapshot(self)) {
-                    self.send_cmd(UiCommand::PluginRpc {
-                        plugin_id: self.resolve_plugin_id(PLUGIN),
-                        method: "manager.ui_state.update".into(),
-                        input,
-                    });
-                }
+                self.send_cmd(UiCommand::ManagerUiState {
+                    plugin_id: self.resolve_plugin_id(PLUGIN),
+                    snapshot: Box::new(build_ui_state_snapshot(self)),
+                });
             }
         }
 
@@ -5016,8 +5013,7 @@ mod tests {
         assert!(cmds.iter().any(|c| matches!(c, UiCommand::WatchManager(Some(_)))));
         assert!(cmds.iter().any(|c| matches!(
             c,
-            UiCommand::PluginRpc { plugin_id, method, .. }
-                if plugin_id == PLUGIN && method == "manager.ui_state.update"
+            UiCommand::ManagerUiState { plugin_id, .. } if plugin_id == PLUGIN
         )));
 
         // Calling sync_manager again with unchanged state emits zero commands.
@@ -5036,11 +5032,8 @@ mod tests {
         let sent = rx.try_recv().expect("expected ui_state update after change");
         assert!(matches!(
             sent,
-            UiCommand::PluginRpc { plugin_id, method, input }
-                if plugin_id == PLUGIN
-                    && method == "manager.ui_state.update"
-                    && input["explorerTab"] == "sortie"
-                    && input["explorerOpen"] == true
+            UiCommand::ManagerUiState { plugin_id, snapshot }
+                if plugin_id == PLUGIN && snapshot.explorer_tab == "sortie" && snapshot.explorer_open
         ));
     }
 

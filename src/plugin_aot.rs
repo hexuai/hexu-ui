@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+use std::sync::LazyLock;
 use crate::config::AppConfig;
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -3497,7 +3498,7 @@ struct AotPluginEntry {
     /// Library generation (drops stale results from prior loads).
     epoch: u64,
     /// The input that the plugin last ran with, or runs with now.
-    last_input_hash: u64,
+    last_input: Option<Arc<()>>,
     /// Runs that the plugin thread still owes.
     running: usize,
     /// Whether the next run starts without a rest.
@@ -3525,7 +3526,7 @@ impl Default for AotPluginEntry {
             status: AotLoadStatus::Idle,
             output: None,
             epoch: 0,
-            last_input_hash: 0,
+            last_input: None,
             running: 0,
             hurry: false,
             wake: None,
@@ -3549,7 +3550,7 @@ impl AotPluginEntry {
         }
         self.so_path = None;
         self.epoch += 1;
-        self.last_input_hash = 0;
+        self.last_input = None;
         self.running = 0;
         self.wake = None;
         self.last_run = None;
@@ -3587,12 +3588,34 @@ const QUICK_ANSWERS: u8 = 8;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 const PLUGIN_STACK: usize = 64 * 1024 * 1024;
 
+/// Immutable input shared by runs. Native workers materialize it only when a plugin runs.
+#[derive(Clone)]
+pub(crate) struct RunInput {
+    revision: Arc<()>,
+    json: Arc<LazyLock<String, Box<dyn FnOnce() -> String + Send + Sync>>>,
+}
+
+impl RunInput {
+    pub(crate) fn new(build: impl FnOnce() -> String + Send + Sync + 'static) -> Self {
+        Self { revision: Arc::new(()), json: Arc::new(LazyLock::new(Box::new(build))) }
+    }
+
+    pub(crate) fn json(&self) -> &str {
+        &self.json
+    }
+
+    #[cfg(test)]
+    pub(crate) fn same_revision(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.revision, &other.revision)
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 struct RunJob {
     plugin_id: String,
     epoch: u64,
     plugin: Arc<CompiledClient>,
-    input: Arc<str>,
+    input: RunInput,
     ctx: egui::Context,
 }
 
@@ -3927,26 +3950,61 @@ fn release_dirs() -> Vec<PathBuf> {
     )
 }
 
-/// Serializes plugin JSON input with `versions` for unchanged-section checks.
-pub fn input_with_versions(root: &serde_json::Value) -> String {
-    const PARTS: [&str; 8] =
-        ["agents", "host", "hosts", "projects", "settings", "settingsRevisions", "theme", "workspaces"];
-    let mut versions = serde_json::Map::new();
-    let mut text = String::from("{");
-    for (key, value) in root.as_object().into_iter().flatten() {
-        let value = value.to_string();
-        if PARTS.contains(&key.as_str()) {
-            versions.insert(key.clone(), format!("{:x}", hash_str(&value)).into());
-        }
-        text.push_str(&serde_json::Value::from(key.as_str()).to_string());
-        text.push(':');
-        text.push_str(&value);
-        text.push(',');
+/// A serialized field and its stable content version, shared across input revisions.
+pub(crate) struct EncodedSection {
+    field: String,
+    version: Option<(String, String)>,
+}
+
+impl EncodedSection {
+    pub(crate) fn new(key: &str, value: &impl serde::Serialize) -> Self {
+        const VERSIONED: [&str; 8] =
+            ["agents", "host", "hosts", "projects", "settings", "settingsRevisions", "theme", "workspaces"];
+        let mut bytes = serde_json::to_vec(key).expect("JSON key");
+        bytes.push(b':');
+        let start = bytes.len();
+        serde_json::to_writer(&mut bytes, value).expect("plugin input");
+        let field = String::from_utf8(bytes).expect("JSON is UTF-8");
+        let version = VERSIONED.contains(&key).then(|| {
+            (key.to_owned(), format!("{:x}", hash_str(&field[start..])))
+        });
+        Self { field, version }
     }
-    text.push_str("\"versions\":");
-    text.push_str(&serde_json::Value::from(versions).to_string());
-    text.push('}');
-    text
+}
+
+pub(crate) struct InputWriter {
+    text: String,
+    versions: serde_json::Map<String, serde_json::Value>,
+}
+
+impl InputWriter {
+    pub(crate) fn new() -> Self {
+        Self { text: "{".into(), versions: serde_json::Map::new() }
+    }
+
+    pub(crate) fn push(&mut self, section: &EncodedSection) {
+        self.text.push_str(&section.field);
+        self.text.push(',');
+        if let Some((key, version)) = &section.version {
+            self.versions.insert(key.clone(), version.clone().into());
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> String {
+        self.text.push_str("\"versions\":");
+        self.text.push_str(&serde_json::to_string(&self.versions).expect("section versions"));
+        self.text.push('}');
+        self.text
+    }
+}
+
+#[cfg(test)]
+fn input_with_versions(root: &serde_json::Value) -> String {
+    let mut input = InputWriter::new();
+    for (key, value) in root.as_object().into_iter().flatten() {
+        input.push(&EncodedSection::new(key, value));
+    }
+    input.finish()
 }
 
 fn is_so_older_than_compiler(so_path: &Path) -> bool {
@@ -4370,23 +4428,22 @@ impl AotPluginHost {
     /// Runs the loaded plugins that have not seen `input` yet or have a timer due, each once it has
     /// rested, or at once when `urgent`. `open` is the plugin with a page on screen. Returns when to
     /// call again.
-    pub fn run_due(
+    pub(crate) fn run_due(
         &mut self,
-        input: &Arc<str>,
+        input: &RunInput,
         urgent: bool,
         open: Option<&str>,
         ctx: &egui::Context,
     ) -> Option<Duration> {
         /// The rest before a timer that nobody waits for.
         const HIDDEN_REST: Duration = Duration::from_secs(5);
-        let hash = hash_str(input);
         let mut next: Option<Duration> = None;
         let mut due = Vec::new();
         for (plugin_id, entry) in &mut self.entries {
             if entry.status != AotLoadStatus::Loaded {
                 continue;
             }
-            let news = entry.last_input_hash != hash;
+            let news = entry.last_input.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &input.revision));
             entry.hurry |= urgent && news;
             // Its result wakes the window, which then asks again.
             if entry.running > 0 {
@@ -4411,7 +4468,7 @@ impl AotPluginHost {
                 next = Some(next.map_or(wait, |n| n.min(wait)));
                 continue;
             }
-            entry.last_input_hash = hash;
+            entry.last_input = Some(input.revision.clone());
             entry.hurry = false;
             due.push(plugin_id.clone());
         }
@@ -4439,10 +4496,10 @@ impl AotPluginHost {
     }
 
     /// Runs one loaded plugin with `input`, such as after a click or typed text.
-    pub fn run_now(
+    pub(crate) fn run_now(
         &mut self,
         plugin_id: &str,
-        input: Arc<str>,
+        input: RunInput,
         event: Option<&PluginUiEvent>,
         ctx: &egui::Context,
     ) {
@@ -4459,7 +4516,7 @@ impl AotPluginHost {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    fn start_run(&mut self, plugin_id: &str, input: Arc<str>, ctx: &egui::Context) {
+    fn start_run(&mut self, plugin_id: &str, input: RunInput, ctx: &egui::Context) {
         let Some(entry) = self.entries.get_mut(plugin_id) else {
             return;
         };
@@ -4475,8 +4532,9 @@ impl AotPluginHost {
                 .spawn(move || {
                     crate::perf::lower_worker_thread_priority();
                     for job in jobs {
+                        let input = job.input.json();
                         let started = Instant::now();
-                        let output = job.plugin.eval(&job.input);
+                        let output = job.plugin.eval(input);
                         let _ = done_tx.send(RunResult {
                             plugin_id: job.plugin_id,
                             epoch: job.epoch,
@@ -4518,11 +4576,11 @@ impl AotPluginHost {
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "wasm-plugins"))]
-    fn start_run(&mut self, plugin_id: &str, input: Arc<str>, ctx: &egui::Context) {
+    fn start_run(&mut self, plugin_id: &str, input: RunInput, ctx: &egui::Context) {
         let Some(entry) = self.entries.get_mut(plugin_id) else { return };
         let Some(plugin) = entry.wasm.as_mut() else { return };
         let started = Instant::now();
-        let output = plugin.eval(&input);
+        let output = plugin.eval(input.json());
         entry.last_run = Some(started);
         entry.running += 1;
         let _ = self.done_tx.send(RunResult {
@@ -4538,7 +4596,7 @@ impl AotPluginHost {
         target_os = "linux", target_os = "macos", target_os = "windows",
         all(target_arch = "wasm32", feature = "wasm-plugins")
     )))]
-    fn start_run(&mut self, _plugin_id: &str, _input: Arc<str>, _ctx: &egui::Context) {}
+    fn start_run(&mut self, _plugin_id: &str, _input: RunInput, _ctx: &egui::Context) {}
 
     /// Drains finished runs and returns emitted plugin effects.
     pub fn poll_runs(&mut self) -> Vec<(String, PluginEffect)> {
@@ -4828,13 +4886,13 @@ mod tests {
         }).unwrap();
         let ctx = egui::Context::default();
         state.changes = Changes::default();
-        state.poll_aot_plugins(&ctx, false);
+        state.poll_aot_plugins(&ctx);
         let mut changed = Changes::default();
         changed.pane(Pane::Conversation);
         assert_eq!(std::mem::take(&mut state.changes), changed);
         assert_eq!(state.aot_plugins.status("demo"), &AotLoadStatus::Idle);
         assert_eq!(state.aot_plugins.compiling(), 0);
-        state.poll_aot_plugins(&ctx, false);
+        state.poll_aot_plugins(&ctx);
         assert_eq!(state.changes, Changes::default());
     }
 
@@ -5228,7 +5286,7 @@ mod tests {
         host.poll_runs();
         let ctx = egui::Context::default();
         let typed = |text: &str| PluginUiEvent::InputChanged { id: "i_0".into(), value: text.into() };
-        host.run_now("p", "{}".into(), Some(&typed("ab")), &ctx);
+        host.run_now("p", RunInput::new(|| "{}".into()), Some(&typed("ab")), &ctx);
         assert_eq!(shown_text(&host), "ab");
         // Two runs are out, and the first knows only the first letter.
         host.entries.get_mut("p").expect("entry").running = 2;
@@ -5249,11 +5307,11 @@ mod tests {
         let entry = host.entries.get_mut("p").expect("entry");
         entry.last_run = Some(Instant::now());
         assert_eq!(entry.rest(), Duration::from_secs(1));
-        let input: Arc<str> = "{}".into();
+        let input = RunInput::new(|| "{}".into());
         let wait = host.run_due(&input, false, None, &ctx).expect("a rest");
         assert!(wait > Duration::from_millis(500), "{wait:?}");
         assert_eq!(host.run_due(&input, true, None, &ctx), None);
-        assert_eq!(host.entries["p"].last_input_hash, hash_str(&input));
+        assert!(Arc::ptr_eq(host.entries["p"].last_input.as_ref().unwrap(), &input.revision));
     }
 
     #[test]
@@ -5282,9 +5340,9 @@ mod tests {
     fn a_timer_wakes_a_plugin_and_a_hidden_one_later() {
         let (mut host, _) = host_with_runs(0);
         let ctx = egui::Context::default();
-        let input: Arc<str> = "{}".into();
+        let input = RunInput::new(|| "{}".into());
         let entry = host.entries.get_mut("p").expect("entry");
-        entry.last_input_hash = hash_str(&input);
+        entry.last_input = Some(input.revision.clone());
         assert_eq!(host.run_due(&input, false, Some("p"), &ctx), None);
         let entry = host.entries.get_mut("p").expect("entry");
         entry.last_run = Some(Instant::now());
