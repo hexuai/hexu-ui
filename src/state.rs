@@ -1334,6 +1334,7 @@ impl AppState {
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
+        let url = self.config.with_relay_key(url);
         let unanswered = std::mem::take(&mut self.unanswered);
         if url == self.daemon_url {
             let switching = std::mem::take(&mut self.in_flight_switches);

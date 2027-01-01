@@ -27,6 +27,37 @@ fn times_a_pong_more_finely_than_the_wall_clock() {
     assert!(rtt(sent_at - 5_000) >= Duration::from_secs(5), "an answer to an older ping");
 }
 
+#[tokio::test]
+async fn a_relay_address_without_a_key_fails_without_a_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, events) = unbounded();
+    let client = tokio::spawn(run_client_loop(
+        format!("ws://{address}/ws?serverId=srv_b&role=client&v=2"),
+        None,
+        cmd_rx,
+        event_tx,
+        egui::Context::default(),
+        None,
+    ));
+    // Longer than the first three retries of other errors.
+    assert!(tokio::time::timeout(Duration::from_secs(2), listener.accept()).await.is_err());
+    let reasons: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            DaemonEvent::Disconnected { reason } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, [crate::connection::MISSING_RELAY_KEY]);
+
+    cmd_tx.send(UiCommand::Reconnect { url: format!("ws://{address}/ws"), password: None }).unwrap();
+    let accepted = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await;
+    client.abort();
+    accepted.expect("another address connects at once").unwrap();
+}
+
 fn switch_without_a_prompt() -> UiCommand {
     UiCommand::SwitchProvider(SwitchProviderParams {
         agent_id: "a".into(),

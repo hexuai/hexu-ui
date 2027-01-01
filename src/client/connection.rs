@@ -23,6 +23,7 @@ use super::{
 };
 use crate::alerts;
 use crate::ask::Ask;
+use crate::connection::MISSING_RELAY_KEY;
 use crate::daemon_socket::DaemonSocket;
 use crate::display::error_text;
 use crate::protocol::{
@@ -1751,6 +1752,10 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 }
             }
             Err(error) => {
+                if error == MISSING_RELAY_KEY {
+                    // Only another address helps.
+                    backoff = Duration::from_secs(24 * 60 * 60);
+                }
                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: error_text(&error) });
             }
         }

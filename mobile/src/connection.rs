@@ -56,6 +56,10 @@ struct RelayOffer {
 #[cfg(not(target_arch = "wasm32"))]
 const TURBOPASEO_WS_PROTOCOL: &str = "turbopaseo";
 
+#[cfg(not(target_arch = "wasm32"))]
+pub const MISSING_RELAY_KEY: &str =
+    "This relay host is missing its encryption key. Re-pair the host or paste its pairing link in Connection settings.";
+
 impl Connection {
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn open_socket(
@@ -63,6 +67,9 @@ impl Connection {
         config: Option<WebSocketConfig>,
         disable_nagle: bool,
     ) -> Result<crate::relay::Socket, String> {
+        if self.keyless_relay_server().is_some() {
+            return Err(MISSING_RELAY_KEY.into());
+        }
         if self.relay.is_some() {
             return tokio::time::timeout(
                 Duration::from_secs(12),
@@ -130,6 +137,18 @@ impl Connection {
             return Err("Enter a WebSocket URL or Paseo pairing link");
         }
         Ok(Self { url, relay: None })
+    }
+
+    /// The server ID in the address of a relay without the daemon key. A relay drops such clients.
+    pub fn keyless_relay_server(&self) -> Option<String> {
+        if self.relay.is_some() {
+            return None;
+        }
+        let query = |name: &str| {
+            let (_, value) = self.url.query_pairs().find(|(key, _)| key == name)?;
+            Some(value.into_owned())
+        };
+        query("serverId").filter(|_| query("role").as_deref() == Some("client"))
     }
 
     pub fn rememberable(&self) -> bool {
@@ -331,6 +350,16 @@ mod tests {
             connection.open_socket(None, false).await.unwrap();
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn only_relay_addresses_without_a_key_are_keyless() {
+        let server = |url: &str| Connection::parse(url).unwrap().keyless_relay_server();
+        assert_eq!(server("wss://relay.example:443/ws?serverId=srv_b&role=client&v=2").as_deref(), Some("srv_b"));
+        assert_eq!(server("wss://host/ws?serverId=srv_b"), None);
+        assert_eq!(server("ws://localhost:6767/ws"), None);
+        let key = STANDARD.encode([17; 32]);
+        assert_eq!(server(&format!("relay://relay.example:443/srv_b?key={key}&ssl=true")), None);
     }
 
     #[test]

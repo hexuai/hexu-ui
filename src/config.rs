@@ -2305,6 +2305,39 @@ impl AppConfig {
         self.upgrade_daemon_url() || upgraded
     }
 
+    /// `url`, or the relay link of its host if `url` is a relay address without a key. Looks in the
+    /// saved hosts, then in the external registries, and saves what it repairs.
+    pub fn with_relay_key(&mut self, url: String) -> String {
+        self.with_relay_key_from(url, |config| {
+            if !cfg!(test) {
+                config.merge_discovered_hosts();
+            }
+        })
+    }
+
+    fn with_relay_key_from(&mut self, url: String, discover: impl FnOnce(&mut Self)) -> String {
+        let Some(server_id) = Connection::parse(&url).ok().and_then(|target| target.keyless_relay_server()) else {
+            return url;
+        };
+        let find = |config: &Self| {
+            config.hosts.iter().find_map(|host| {
+                let is_named = host.id == server_id || host.server_id.as_ref() == Some(&server_id);
+                let (link, _) = host.relay_link().filter(|_| is_named || host.is_at(&url))?;
+                Some((link.to_owned(), host.clone()))
+            })
+        };
+        let found = find(self).or_else(|| {
+            discover(self);
+            find(self)
+        });
+        let Some((link, host)) = found else {
+            return url;
+        };
+        self.upgrade_relay(&host);
+        self.save();
+        link
+    }
+
     /// Adds a host, unless the list has it. A listed one gets the relay key it lacks.
     fn add_host(&mut self, host: SavedHost) -> bool {
         let is_new = !self.hosts.iter().any(|known| known.is_same_host(&host));
@@ -3237,6 +3270,41 @@ mod tests {
         config.hosts[1] = direct.clone();
         assert!(!config.merge_hosts(vec![paired]));
         assert_eq!(config.hosts[1], direct);
+    }
+
+    #[test]
+    fn a_bare_relay_address_gets_its_key_before_connecting() {
+        let [link, _] = relay_links(17);
+        let no_discovery = |_: &mut AppConfig| panic!("the saved hosts have the key");
+
+        // From another entry of the host, which repairs the broken one.
+        let mut config = bare_relay_config();
+        config.hosts.push(SavedHost { is_relay: true, ..host("remote-1", &link) });
+        assert_eq!(config.with_relay_key_from(BARE_RELAY.into(), no_discovery), link);
+        assert_keyed(&config.hosts[1], &link);
+        assert_eq!(config.daemon_url, link);
+
+        // From the relay link beside a direct address, which stays.
+        let direct = "ws://192.0.2.1:6767/ws";
+        let mut config = AppConfig::default();
+        config.hosts.push(SavedHost { relay_url: Some(link.clone()), ..host("srv_b", direct) });
+        assert_eq!(config.with_relay_key_from(BARE_RELAY.into(), no_discovery), link);
+        assert_eq!(config.hosts[1].ws_url, direct);
+
+        // From `hosts.json`.
+        let mut config = bare_relay_config();
+        let found = config.with_relay_key_from(BARE_RELAY.into(), |config| {
+            config.merge_host_entries(vec![], vec![daemon_host(Some(&link))]);
+        });
+        assert_eq!(found, link);
+        assert_keyed(&config.hosts[1], &link);
+
+        // Without a key anywhere, and for other addresses, the address stays.
+        let mut config = bare_relay_config();
+        assert_eq!(config.with_relay_key_from(BARE_RELAY.into(), |_| {}), BARE_RELAY);
+        for url in [direct, link.as_str()] {
+            assert_eq!(config.with_relay_key_from(url.into(), no_discovery), url);
+        }
     }
 
     #[test]

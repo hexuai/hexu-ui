@@ -369,13 +369,10 @@ impl PaseoApp {
         // so that frame 0 has the final hinting and gamma.
         let (text_rendering, build_time) = match preload.meta_rx.recv() {
             Ok(meta) => {
-                let saved_url = config.daemon_url.clone();
                 if config.merge_hosts(meta.discovered_hosts) {
-                    if daemon_url == saved_url {
-                        daemon_url.clone_from(&config.daemon_url);
-                    }
                     config.save();
                 }
+                daemon_url = config.with_relay_key(daemon_url);
                 (meta.text_rendering, meta.build_time)
             }
             Err(_) => (fastframe_text::detect(), update::build_time()),
