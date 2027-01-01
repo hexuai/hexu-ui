@@ -1,0 +1,962 @@
+//! Local log health. The worker owns all source discovery, reads and persistence.
+
+use crate::crash::{Component, CrashLog};
+use crossbeam_channel::{Receiver, Sender};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File, Metadata};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const INTERVAL: Duration = Duration::from_secs(30);
+const MAX_BYTES: u64 = 256 * 1024;
+const MAX_GROUPS: usize = 128;
+const RECENT: i64 = 7 * 24 * 60 * 60;
+const STATE: &str = "log-health.json";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Finding {
+    pub component: Component,
+    pub plugin: String,
+    pub message: String,
+    pub detail: String,
+    pub count: u32,
+    pub latest: i64,
+    warning: u64,
+    error: u64,
+}
+
+impl Finding {
+    pub fn severity(&self) -> Severity {
+        if self.error > 0 {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+
+    pub fn unread(&self, seen: u64) -> bool {
+        self.warning.max(self.error) > seen
+    }
+
+    pub fn component_label(&self) -> &str {
+        if self.plugin.is_empty() {
+            self.component.name()
+        } else {
+            &self.plugin
+        }
+    }
+
+    pub fn report_text(&self) -> String {
+        let at =
+            jiff::Timestamp::from_second(self.latest).map_or_else(|_| self.latest.to_string(), |at| at.to_string());
+        format!(
+            "{}\n\nComponent: {}\nSeverity: {}\nOccurrences in recent logs: {}\nLatest: {at}\n\nSample:\n{}",
+            self.message,
+            self.component_label(),
+            self.severity().label(),
+            self.count,
+            self.detail
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Badge {
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+impl Badge {
+    pub fn text(self) -> Option<String> {
+        match self.errors + self.warnings {
+            0 => None,
+            1..=99 => Some(format!("! {}", self.errors + self.warnings)),
+            _ => Some("! 99+".into()),
+        }
+    }
+
+    pub fn severity(self) -> Severity {
+        if self.errors > 0 {
+            Severity::Error
+        } else {
+            Severity::Warning
+        }
+    }
+
+    pub fn tooltip(self) -> String {
+        format!(
+            "{}, {} in recent logs",
+            crate::display::plural(self.errors, "error"),
+            crate::display::plural(self.warnings, "warning")
+        )
+    }
+}
+
+#[derive(Default)]
+pub struct Snapshot {
+    pub findings: Vec<Finding>,
+    pub badge: Badge,
+    pub seen: u64,
+    serial: u64,
+}
+
+#[derive(Default)]
+pub struct Watch {
+    pub snapshot: Snapshot,
+    worker: Option<(Sender<Request>, Receiver<Snapshot>)>,
+}
+
+enum Request {
+    Refresh,
+    MarkSeen(u64),
+}
+
+impl Watch {
+    pub fn update(&mut self, dir: &Path, ctx: &egui::Context, enabled: bool) -> bool {
+        if !enabled {
+            let changed = self.worker.is_some();
+            *self = Self::default();
+            return changed;
+        }
+        if self.worker.is_none() && !cfg!(test) && !cfg!(target_arch = "wasm32") {
+            let (send, requests) = crossbeam_channel::bounded(8);
+            let (publish, receive) = crossbeam_channel::bounded(1);
+            let stale = receive.clone();
+            let dir = dir.to_owned();
+            let ctx = ctx.clone();
+            if std::thread::Builder::new()
+                .name("hexu-log-health".into())
+                .spawn(move || watch(&dir, &ctx, requests, publish, stale))
+                .is_ok()
+            {
+                self.worker = Some((send, receive));
+            }
+        }
+        let Some((_, receive)) = &self.worker else { return false };
+        if let Some(snapshot) = receive.try_iter().last() {
+            self.snapshot = snapshot;
+            return true;
+        }
+        false
+    }
+
+    pub fn refresh(&self) {
+        if let Some((send, _)) = &self.worker {
+            let _ = send.try_send(Request::Refresh);
+        }
+    }
+
+    pub fn mark_seen(&self) {
+        if let Some((send, _)) = &self.worker {
+            let _ = send.try_send(Request::MarkSeen(self.snapshot.serial));
+        }
+    }
+}
+
+fn watch(
+    dir: &Path,
+    ctx: &egui::Context,
+    requests: Receiver<Request>,
+    publish: Sender<Snapshot>,
+    stale: Receiver<Snapshot>,
+) {
+    let path = dir.join(STATE);
+    let mut disk = read_record(&path, 2 * 1024 * 1024).unwrap_or_default();
+    let mut scan: Scan = serde_json::from_slice(&disk).unwrap_or_default();
+    let mut sources = Sources::new(dir);
+    let mut request = Request::Refresh;
+    loop {
+        match request {
+            Request::Refresh => sources.scan(&mut scan, super::now()),
+            Request::MarkSeen(serial) => {
+                scan.seen = scan.seen.max(serial.min(scan.serial));
+            }
+        }
+        if let Ok(bytes) = serde_json::to_vec(&scan)
+            && bytes != disk
+            && crate::session::write_private(dir, STATE, &bytes).is_ok()
+        {
+            disk = bytes;
+        }
+        let _ = stale.try_recv();
+        if publish.try_send(scan.snapshot()).is_err() {
+            break;
+        }
+        ctx.request_repaint();
+        request = match requests.recv_timeout(INTERVAL) {
+            Ok(request) => request,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => Request::Refresh,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        };
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Scan {
+    serial: u64,
+    seen: u64,
+    findings: Vec<Finding>,
+    tails: BTreeMap<PathBuf, Cursor>,
+    crashes: BTreeMap<String, (i64, u32)>,
+    journal_time: i64,
+}
+
+impl Scan {
+    fn record(&mut self, entry: Entry, count: u32, now: i64) {
+        if entry.at < now - RECENT || entry.message.is_empty() || count == 0 {
+            return;
+        }
+        self.serial += 1;
+        let serial = self.serial;
+        let mut finding = self.findings.iter_mut().find(|group| {
+            group.component == entry.component && group.plugin == entry.plugin && group.message == entry.message
+        });
+        if finding.is_none() {
+            self.findings.push(Finding {
+                component: entry.component,
+                plugin: entry.plugin,
+                message: entry.message,
+                detail: String::new(),
+                count: 0,
+                latest: 0,
+                warning: 0,
+                error: 0,
+            });
+            finding = self.findings.last_mut();
+        }
+        let finding = finding.expect("group was inserted");
+        if entry.at >= finding.latest {
+            finding.latest = entry.at;
+            finding.detail = entry.detail;
+        }
+        finding.count = finding.count.saturating_add(count);
+        match entry.severity {
+            Severity::Warning => finding.warning = serial,
+            Severity::Error => finding.error = serial,
+        }
+        if self.findings.len() > MAX_GROUPS {
+            let oldest = self
+                .findings
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, group)| (group.unread(self.seen), group.latest, group.warning.max(group.error)))
+                .map_or(0, |(index, _)| index);
+            self.findings.swap_remove(oldest);
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut findings = self.findings.clone();
+        findings.sort_by_key(|group| {
+            std::cmp::Reverse((group.unread(self.seen), group.latest, group.warning.max(group.error)))
+        });
+        let mut badge = Badge::default();
+        for group in &findings {
+            if group.error > self.seen {
+                badge.errors += 1;
+            } else if group.warning > self.seen {
+                badge.warnings += 1;
+            }
+        }
+        Snapshot {
+            findings,
+            badge,
+            seen: self.seen,
+            serial: self.serial,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Cursor {
+    identity: (u64, u64),
+    offset: u64,
+    size: u64,
+    modified: Option<SystemTime>,
+    anchor: Vec<u8>,
+    #[serde(default)]
+    skip_partial: bool,
+}
+
+fn identity(meta: &Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        (
+            meta.created()
+                .ok()
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map_or(0, |time| time.as_secs()),
+            0,
+        )
+    }
+}
+
+fn open_regular(path: &Path) -> std::io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+fn tail(path: &Path, cursor: &mut Cursor, meta: &Metadata) -> std::io::Result<Vec<u8>> {
+    let modified = meta.modified().ok();
+    if cursor.identity == identity(meta) && cursor.size == meta.len() && cursor.modified == modified {
+        return Ok(Vec::new());
+    }
+    let mut file = open_regular(path)?;
+    let meta = file.metadata()?;
+    let same = cursor.identity == identity(&meta) && cursor.offset <= meta.len() && {
+        let mut anchor = [0; 32];
+        file.seek(SeekFrom::Start(
+            cursor.offset.saturating_sub(cursor.anchor.len() as u64),
+        ))?;
+        file.read_exact(&mut anchor[..cursor.anchor.len()]).is_ok() && anchor[..cursor.anchor.len()] == cursor.anchor
+    };
+    let offset = if same { cursor.offset } else { 0 };
+    let start = offset.max(meta.len().saturating_sub(MAX_BYTES));
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(meta.len() - start).read_to_end(&mut bytes)?;
+    let complete = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let starts_mid_line = start > offset || same && cursor.skip_partial;
+    let offset = start + complete as u64;
+    let mut anchor = vec![0; offset.min(32) as usize];
+    file.seek(SeekFrom::Start(offset - anchor.len() as u64))?;
+    file.read_exact(&mut anchor)?;
+    *cursor = Cursor {
+        identity: identity(&meta),
+        offset,
+        size: meta.len(),
+        modified: meta.modified().ok(),
+        anchor,
+        skip_partial: starts_mid_line && complete == 0,
+    };
+    bytes.truncate(complete);
+    if starts_mid_line {
+        // A bounded tail can begin in the middle of a line.
+        let first = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |at| at + 1);
+        bytes.drain(..first);
+    }
+    Ok(bytes)
+}
+
+struct Entry {
+    at: i64,
+    severity: Severity,
+    component: Component,
+    plugin: String,
+    message: String,
+    detail: String,
+}
+
+fn time(value: &serde_json::Value) -> Option<i64> {
+    value
+        .as_i64()
+        .map(|at| if at > 10_000_000_000 { at / 1000 } else { at })
+        .or_else(|| value.as_str()?.parse::<jiff::Timestamp>().ok().map(|at| at.as_second()))
+}
+
+/// Reads logger levels from the prefix rather than from arbitrary words in an info message.
+fn plain_level(line: &str) -> Option<(Severity, &str)> {
+    for (at, token) in line
+        .char_indices()
+        .filter(|(at, _)| {
+            *at == 0 || line.as_bytes()[*at - 1].is_ascii_whitespace() || line.as_bytes()[*at - 1] == b'['
+        })
+        .take(5)
+    {
+        let rest = &line[at..];
+        if !token.is_ascii_uppercase() {
+            continue;
+        }
+        let end = rest.find(|c: char| !c.is_ascii_uppercase()).unwrap_or(rest.len());
+        let severity = match &rest[..end] {
+            "WARN" | "WARNING" => Severity::Warning,
+            "ERROR" | "FATAL" => Severity::Error,
+            "INFO" | "DEBUG" | "TRACE" => return None,
+            _ => continue,
+        };
+        return Some((severity, rest[end..].trim_start_matches([' ', ':', ']']).trim_start()));
+    }
+    None
+}
+
+fn component(label: &str) -> Option<Component> {
+    match label {
+        "porffor"
+        | "Porffor"
+        | "gateway"
+        | "launcher"
+        | "hexud"
+        | "hexu_server"
+        | "hexu-server-launcher"
+        | "hexu-server-gateway" => Some(Component::HexuServer),
+        "daemon" | "backend" | "hexu-paseo-worker" => Some(Component::HexuPaseo),
+        _ => serde_json::from_value(serde_json::Value::String(label.to_owned())).ok(),
+    }
+}
+
+fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
+    let line = line.trim();
+    if line.len() > 32 * 1024 {
+        return None;
+    }
+    let (severity, message, plugin, origin, at) = if line.starts_with('{') {
+        // Most structured lines are informational. The parsed level still decides eligibility.
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        let level = value["level"].as_i64().unwrap_or_default();
+        let plugin = value["pluginId"]
+            .as_str()
+            .or_else(|| value["plugin_id"].as_str())
+            .unwrap_or_default();
+        let stderr = !plugin.is_empty() && value["stream"].as_str() == Some("stderr");
+        let message = if stderr { &value["message"] } else { &value["msg"] };
+        let message = message.as_str().or_else(|| value["message"].as_str())?;
+        if stderr
+            && level < 40
+            && matches!(
+                message.trim_start().split_ascii_whitespace().next(),
+                Some("DEBUG" | "TRACE" | "INFO" | "[DEBUG]" | "[TRACE]" | "[INFO]")
+            )
+        {
+            return None;
+        }
+        let severity = match level {
+            50.. => Severity::Error,
+            _ if stderr => plain_level(message).map_or(Severity::Warning, |(severity, _)| severity),
+            40.. => Severity::Warning,
+            _ => return None,
+        };
+        // A plugin ID on a runtime/session error identifies the subject, not the emitting component.
+        let origin = ["component", "process", "service", "name", "scope"]
+            .into_iter()
+            .filter_map(|key| value[key].as_str())
+            .find_map(component)
+            .unwrap_or(fallback);
+        let plugin = if stderr || origin == Component::Plugin {
+            plugin
+        } else {
+            ""
+        };
+        (
+            severity,
+            message.trim().to_owned(),
+            plugin.to_owned(),
+            origin,
+            time(&value["time"]).or_else(|| time(&value["timestamp"])).unwrap_or(at),
+        )
+    } else {
+        let (severity, message) = plain_level(line)?;
+        let (prefix, rest) = message
+            .split_once("] ")
+            .or_else(|| message.split_once(": "))
+            .unwrap_or(("", message));
+        let origin = component(prefix.trim().split("::").next().unwrap_or_default());
+        let message = if origin.is_some() { rest } else { message };
+        let origin = origin.unwrap_or(fallback);
+        let at = line
+            .trim_start_matches('[')
+            .split_ascii_whitespace()
+            .next()
+            .and_then(|time| time.trim_end_matches(']').parse::<jiff::Timestamp>().ok())
+            .map_or(at, |time| time.as_second());
+        (severity, message.to_owned(), String::new(), origin, at)
+    };
+    let origin = if plugin.is_empty() { origin } else { Component::Plugin };
+    let message = crate::display::single_line_summary(&message, 220);
+    let detail = super::tools::clip(line, 700).to_owned();
+    Some(Entry {
+        at,
+        severity,
+        component: origin,
+        plugin: super::tools::clip(&plugin, 96).to_owned(),
+        message,
+        detail,
+    })
+}
+
+fn read_record(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_regular(path).ok()?.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn crash_entry(log: &CrashLog) -> Option<Entry> {
+    if log.last() <= 0 || log.count == 0 || (!log.ended && log.message.trim().is_empty() && log.signal.is_none()) {
+        return None;
+    }
+    Some(Entry {
+        at: log.last(),
+        severity: Severity::Error,
+        component: log.component(),
+        plugin: log.plugin().to_owned(),
+        message: log.title(),
+        detail: super::tools::clip(&log.report(), 700).to_owned(),
+    })
+}
+
+struct Sources {
+    ui: PathBuf,
+    home: PathBuf,
+    daemon: Option<PathBuf>,
+    status_path: Option<PathBuf>,
+    next_status: i64,
+    crash_files: BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
+}
+
+impl Sources {
+    fn new(dir: &Path) -> Self {
+        let ui = dir.parent().unwrap_or(dir).to_owned();
+        Self {
+            home: crate::plugins::real_user_home(),
+            ui,
+            daemon: crate::places::paseo_home(),
+            status_path: None,
+            next_status: 0,
+            crash_files: BTreeMap::new(),
+        }
+    }
+
+    fn scan(&mut self, scan: &mut Scan, now: i64) {
+        if now >= self.next_status {
+            self.next_status = now + 300;
+            self.status_path = crate::hexu_cli::local_log_path();
+        }
+        scan.findings.retain(|entry| entry.latest >= now - RECENT);
+        let root = self.ui.parent().unwrap_or(&self.ui);
+        let mut paths = BTreeMap::new();
+        for path in [
+            self.status_path.clone(),
+            self.daemon.as_ref().map(|dir| dir.join("daemon.log")),
+            Some(root.join("server/paseo/daemon.log")),
+            Some(self.home.join(".paseo/daemon.log")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(path) = path.canonicalize() {
+                paths.insert(path, Component::HexuPaseo);
+            }
+        }
+        for dir in [&self.ui, &self.ui.join("logs"), &root.join("logs")] {
+            for path in files(dir)
+                .filter(|path| {
+                    path.extension().is_some_and(|ext| ext == "log")
+                        && path
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .is_some_and(|stem| stem.starts_with("hexu-ui") || stem == "ui")
+                })
+                .take(8)
+            {
+                if let Ok(path) = path.canonicalize() {
+                    paths.entry(path).or_insert(Component::HexuUi);
+                }
+            }
+        }
+        let mut latest_daemon = 0;
+        scan.tails.retain(|path, _| paths.contains_key(path));
+        for (path, component) in paths {
+            let Ok(meta) = fs::metadata(&path) else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let at = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map_or(now, |age| age.as_secs() as i64);
+            if component == Component::HexuPaseo && meta.len() > 0 {
+                latest_daemon = latest_daemon.max(at);
+            }
+            let Ok(bytes) = tail(&path, scan.tails.entry(path.clone()).or_default(), &meta) else {
+                continue;
+            };
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Some(entry) = parse(line, component, at) {
+                    scan.record(entry, 1, now);
+                }
+            }
+        }
+        Self::scan_crashes(
+            &mut self.crash_files,
+            scan,
+            &[root.join("crashes"), self.ui.join("crashes")],
+            now,
+        );
+        #[cfg(target_os = "linux")]
+        if latest_daemon < now - 120 {
+            journal(scan, now, latest_daemon);
+        }
+    }
+
+    fn scan_crashes(
+        files_seen: &mut BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
+        scan: &mut Scan,
+        dirs: &[PathBuf],
+        now: i64,
+    ) {
+        scan.crashes.retain(|_, (at, _)| *at >= now - RECENT);
+        let mut logs: BTreeMap<String, CrashLog> = BTreeMap::new();
+        let mut recent: Vec<_> = dirs
+            .iter()
+            .flat_map(|dir| files(dir).chain(files(&dir.join("cli"))))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|path| {
+                let meta = fs::metadata(&path).ok()?;
+                let modified = meta.modified().ok()?;
+                let at = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs() as i64;
+                (at >= now - RECENT && meta.len() <= MAX_BYTES).then_some((modified, path, meta.len()))
+            })
+            .collect();
+        recent.sort_unstable_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+        let mut current_files = BTreeMap::new();
+        for (modified, path, len) in recent.into_iter().take(128) {
+            let version = (len, Some(modified));
+            current_files.insert(path.clone(), version);
+            if files_seen.get(&path) == Some(&version) {
+                continue;
+            }
+            let Some(bytes) = read_record(&path, MAX_BYTES) else {
+                continue;
+            };
+            let Ok(log) = serde_json::from_slice::<CrashLog>(&bytes) else {
+                continue;
+            };
+            if log.last() < now - RECENT {
+                continue;
+            }
+            let id = format!("{}:{}", log.plugin(), log.id());
+            if logs
+                .get(&id)
+                .is_none_or(|old| (old.last(), old.count) < (log.last(), log.count))
+            {
+                logs.insert(id, log);
+            }
+        }
+        *files_seen = current_files;
+        for (id, log) in logs {
+            let seen = scan.crashes.get(&id).copied().unwrap_or_default();
+            let current = (log.last(), log.count);
+            if current <= seen {
+                continue;
+            }
+            if let Some(entry) = crash_entry(&log) {
+                let count = log.count.checked_sub(seen.1).filter(|count| *count > 0).unwrap_or(1);
+                scan.crashes.insert(id, current);
+                scan.record(entry, count, now);
+            }
+        }
+        while scan.crashes.len() > 256 {
+            if let Some(id) = scan
+                .crashes
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(id, _)| id.clone())
+            {
+                scan.crashes.remove(&id);
+            }
+        }
+    }
+}
+
+fn files(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .take(512)
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+}
+
+#[cfg(target_os = "linux")]
+fn journal(scan: &mut Scan, now: i64, latest_daemon: i64) {
+    use std::process::Command;
+    let run = |command: &mut Command| super::tools::run(command, Duration::from_secs(2));
+    if run(Command::new("systemctl").args(["--user", "is-active", "--quiet", "hexu.service"])).is_err() {
+        return;
+    }
+    // JSON preserves the journal timestamp even when MESSAGE is plain or multiline.
+    let since = scan.journal_time.max((now - RECENT).max(latest_daemon) * 1_000_000);
+    let since_arg = format!("@{}.{:06}", since / 1_000_000, since % 1_000_000);
+    let Ok(output) = run(Command::new("journalctl").args([
+        "--user",
+        "-u",
+        "hexu.service",
+        "-n",
+        "400",
+        "--no-pager",
+        "-o",
+        "json",
+        "--output-fields=MESSAGE,__REALTIME_TIMESTAMP",
+        "--since",
+        &since_arg,
+    ])) else {
+        return;
+    };
+    for value in output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    {
+        let Some(at) = value["__REALTIME_TIMESTAMP"]
+            .as_str()
+            .and_then(|at| at.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        if at <= since {
+            continue;
+        }
+        scan.journal_time = scan.journal_time.max(at);
+        for line in value["MESSAGE"].as_str().unwrap_or_default().lines() {
+            if let Some(entry) = parse(line, Component::HexuPaseo, at / 1_000_000) {
+                scan.record(entry, 1, now);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn structured_and_plain_levels_distinguish_daemon_and_plugin_output() {
+        let json = |line| parse(line, Component::HexuPaseo, NOW);
+        let warn = json(r#"{"level":40,"msg":"SQLITE busy","time":1800000000000}"#).unwrap();
+        assert_eq!(
+            (warn.severity, warn.at, warn.component),
+            (Severity::Warning, NOW, Component::HexuPaseo)
+        );
+        let error =
+            json(r#"{"level":50,"msg":"Session ended","pluginId":"manager","scope":"plugin-runtime"}"#).unwrap();
+        assert_eq!(
+            (error.severity, error.component, error.plugin.as_str()),
+            (Severity::Error, Component::HexuPaseo, "")
+        );
+        let stderr = json(r#"{"level":30,"msg":"Plugin output","pluginId":"subscriptions","stream":"stderr","message":"Refresh failed"}"#).unwrap();
+        assert_eq!(
+            (stderr.severity, stderr.component, stderr.plugin.as_str()),
+            (Severity::Warning, Component::Plugin, "subscriptions")
+        );
+        let stderr =
+            json(r#"{"level":30,"pluginId":"subscriptions","stream":"stderr","message":"ERROR Refresh failed"}"#)
+                .unwrap();
+        assert_eq!(stderr.severity, Severity::Error);
+        assert_eq!(
+            json("[2026-12-01T00:00:00Z WARN hexu_ui::main] Retry")
+                .unwrap()
+                .severity,
+            Severity::Warning
+        );
+        assert_eq!(json("ERROR: Failed to start").unwrap().severity, Severity::Error);
+        assert!(json("INFO ignored ERROR in message").is_none());
+        assert!(json(r#"{"level":30,"msg":"WARN","pluginId":"subscriptions","stream":"stdout"}"#).is_none());
+        assert!(json(r#"{"level":30,"msg":"stderr from unrelated process","stream":"stderr"}"#).is_none());
+    }
+
+    #[test]
+    fn scratch_crashes_are_ignored_but_background_panics_are_errors() {
+        let scratch: CrashLog = serde_json::from_str(r#"{"ended":false,"times":[],"message":"","count":0}"#).unwrap();
+        assert!(crash_entry(&scratch).is_none());
+        assert!(
+            crash_entry(&CrashLog {
+                times: vec![NOW],
+                count: 1,
+                ..scratch.clone()
+            })
+            .is_none()
+        );
+        let real = CrashLog {
+            times: vec![NOW],
+            count: 2,
+            message: "index out of bounds".into(),
+            ..scratch
+        };
+        let entry = crash_entry(&real).unwrap();
+        assert_eq!(
+            (entry.severity, entry.component, entry.at),
+            (Severity::Error, Component::HexuUi, NOW)
+        );
+    }
+
+    #[test]
+    fn groups_by_component_plugin_and_message_and_counts_unread_severities() {
+        let mut scan = Scan::default();
+        for (line, at) in [
+            ("WARN locked", NOW - 10),
+            ("WARN locked", NOW - 9),
+            ("ERROR locked", NOW - 8),
+            ("WARN retrying", NOW - 7),
+        ] {
+            scan.record(parse(line, Component::HexuPaseo, at).unwrap(), 1, NOW);
+        }
+        scan.record(parse("WARN locked", Component::HexuUi, NOW).unwrap(), 1, NOW);
+        for plugin in ["alias", "subscriptions"] {
+            let line = format!(r#"{{"stream":"stderr","pluginId":"{plugin}","message":"locked"}}"#);
+            scan.record(parse(&line, Component::HexuPaseo, NOW).unwrap(), 1, NOW);
+        }
+        let snapshot = scan.snapshot();
+        assert_eq!(snapshot.findings.len(), 5);
+        assert_eq!(snapshot.findings.iter().map(|row| row.count).sum::<u32>(), 7);
+        assert_eq!(snapshot.badge, Badge { errors: 1, warnings: 4 });
+        assert_eq!(snapshot.badge.text().as_deref(), Some("! 5"));
+        assert_eq!(snapshot.badge.tooltip(), "1 error, 4 warnings in recent logs");
+        assert_eq!(snapshot.badge.severity(), Severity::Error);
+        let group = snapshot.findings.iter().find(|finding| finding.count == 3).unwrap();
+        assert_eq!((group.latest, group.detail.as_str()), (NOW - 8, "ERROR locked"));
+        assert_eq!(
+            Badge {
+                errors: 0,
+                warnings: 100
+            }
+            .text()
+            .as_deref(),
+            Some("! 99+")
+        );
+        assert_eq!(Badge::default().text(), None);
+    }
+
+    #[test]
+    fn tail_resumes_after_seen_and_restart_and_handles_partial_lines_and_rewrites() {
+        use std::io::Write;
+
+        let folder = std::env::temp_dir().join(format!("hexu-log-health-{}", crate::browser::new_uuid_v4()));
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("daemon.log");
+        let mut input = vec![b'x'; 2 * MAX_BYTES as usize];
+        input.extend_from_slice(b"\nERROR locked\nWARN par");
+        fs::write(&path, input).unwrap();
+        let mut scan = Scan::default();
+        let read = |scan: &mut Scan| {
+            let bytes = tail(
+                &path,
+                scan.tails.entry(path.clone()).or_default(),
+                &fs::metadata(&path).unwrap(),
+            )
+            .unwrap();
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Some(entry) = parse(line, Component::HexuPaseo, NOW) {
+                    scan.record(entry, 1, NOW);
+                }
+            }
+        };
+        read(&mut scan);
+        let shown = scan.snapshot();
+        assert_eq!(shown.badge.text().as_deref(), Some("! 1"));
+        assert_eq!(shown.badge.severity(), Severity::Error);
+        scan.seen = shown.serial;
+        let mut scan: Scan = serde_json::from_slice(&serde_json::to_vec(&scan).unwrap()).unwrap();
+        read(&mut scan);
+        assert_eq!(scan.snapshot().badge.text(), None);
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"tial\nWARN locked\n").unwrap();
+        drop(file);
+        read(&mut scan);
+        let shown = scan.snapshot();
+        assert_eq!(shown.badge, Badge { errors: 0, warnings: 2 });
+        assert_eq!(shown.badge.severity(), Severity::Warning);
+        assert_eq!(
+            shown.findings.iter().find(|row| row.message == "locked").unwrap().count,
+            2
+        );
+        fs::write(&path, b"ERROR rotated\n").unwrap();
+        read(&mut scan);
+        scan.seen = shown.serial;
+        assert_eq!(scan.snapshot().badge, Badge { errors: 1, warnings: 0 });
+        let rotated = folder.join("old.log");
+        fs::rename(&path, &rotated).unwrap();
+        fs::write(&path, b"WARN new file\n").unwrap();
+        read(&mut scan);
+        assert_eq!(scan.snapshot().badge, Badge { errors: 1, warnings: 1 });
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn report_drafts_keep_evidence_and_route_to_the_emitting_component() {
+        let cases = [
+            ("ERROR update", Component::HexuUi, "hexuai/hexu-ui"),
+            (
+                "ERROR launcher: Porffor failed",
+                Component::HexuPaseo,
+                "hexuai/hexu-server",
+            ),
+            (
+                "ERROR sqlite: session database locked",
+                Component::HexuPaseo,
+                "hexuai/hexu-paseo",
+            ),
+            ("ERROR hexu: command failed", Component::HexuPaseo, "hexuai/hexu-cli"),
+            ("ERROR installer: package missing", Component::HexuUi, "hexuai/hexu"),
+            (
+                r#"{"pluginId":"paseo-subscriptions","stream":"stderr","message":"ERROR refresh failed"}"#,
+                Component::HexuPaseo,
+                "maci0/paseo-subscriptions",
+            ),
+            (
+                r#"{"pluginId":"paseo-alias","stream":"stderr","message":"lookup failed"}"#,
+                Component::HexuPaseo,
+                "maci0/paseo-alias",
+            ),
+            (
+                r#"{"pluginId":"forge","stream":"stderr","message":"worker failed"}"#,
+                Component::HexuPaseo,
+                "hexuai/hexu",
+            ),
+        ];
+        for (line, fallback, target) in cases {
+            let mut scan = Scan::default();
+            scan.record(parse(line, fallback, NOW).unwrap(), 12, NOW);
+            let finding = &scan.findings[0];
+            let form = super::super::Form::for_finding(finding);
+            assert!(form.open);
+            assert!(form.text.contains("Occurrences in recent logs: 12"));
+            assert!(form.text.contains(line));
+            assert_eq!(
+                (form.component, form.plugin.as_str()),
+                (finding.component, finding.plugin.as_str())
+            );
+            assert_eq!(form.target(&super::super::Settings::default(), &[]), target);
+        }
+    }
+}

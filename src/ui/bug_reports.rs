@@ -1,6 +1,7 @@
 //! The Bug reports page, the question after a crash, and the settings of both.
 
 use crate::bug_reports::github::{Link, LinkState, PullStatus};
+use crate::bug_reports::log_health::{Finding, Severity};
 use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
@@ -34,7 +35,7 @@ const CONSENTS: [(Consent, &str); 3] = [(Consent::Off, "Off"), (Consent::Ask, "A
 const FULL_AUTO: &str = "bug_reports_full_auto";
 
 /// What the user did. It happens once the page is drawn.
-enum Do {
+enum PageAction {
     Act(Action),
     Open(Option<String>),
     Chat(String),
@@ -43,6 +44,12 @@ enum Do {
     Edit { id: String, step: Step, title: String, body: String, done: bool },
     Settings,
     Form(bool),
+    ReportLog(Finding),
+    RefreshLogs,
+    MarkLogsSeen,
+    FormComponent(Component),
+    FormPlugin(String),
+    FormRepository(String),
 }
 
 const fn step_icon(step: Step) -> Icon {
@@ -153,31 +160,44 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-fn perform(ui: &Ui, state: &mut AppState, what: Do) {
+fn perform(ui: &Ui, state: &mut AppState, what: PageAction) {
     match what {
-        Do::Act(action) => state.bug_reports.act(action),
-        Do::Open(id) => state.bug_reports.open_case = id,
-        Do::Chat(agent) => {
+        PageAction::Act(action) => state.bug_reports.act(action),
+        PageAction::Open(id) => state.bug_reports.open_case = id,
+        PageAction::Chat(agent) => {
             if state.agents.contains_key(&agent) {
                 state.select_agent(agent);
             } else {
                 state.show_toast(Toast::warning("The chat of this agent is gone"));
             }
         }
-        Do::Url(url) => {
+        PageAction::Url(url) => {
             let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
             if let Err(error) = crate::browser::open_link(ui.ctx(), &url, None, external) {
                 state.show_toast(Toast::failed("Could not open the link").detail(error));
             }
         }
-        Do::Copy(id) => {
+        PageAction::Copy(id) => {
             let report = state.bug_reports.clean_report(&id, &state.config.bug_reports);
             crate::clipboard::write_clipboard_text(ui.ctx(), &report);
             state.show_toast(Toast::done("Copied the report without private data"));
         }
-        Do::Edit { id, step, title, body, done } => state.bug_reports.edit(&id, step, &title, &body, done),
-        Do::Settings => open_settings(state),
-        Do::Form(open) => {
+        PageAction::Edit { id, step, title, body, done } => state.bug_reports.edit(&id, step, &title, &body, done),
+        PageAction::Settings => open_settings(state),
+        PageAction::RefreshLogs => state.bug_reports.log_health.refresh(),
+        PageAction::MarkLogsSeen => state.bug_reports.log_health.mark_seen(),
+        PageAction::ReportLog(finding) => {
+            state.bug_reports.form = crate::bug_reports::Form::for_finding(&finding);
+            ui.ctx().memory_mut(|memory| memory.request_focus(report_field()));
+        }
+        PageAction::FormComponent(component) => {
+            let form = &mut state.bug_reports.form;
+            form.component = component;
+            form.plugin.clear();
+        }
+        PageAction::FormPlugin(plugin) => state.bug_reports.form.plugin = plugin,
+        PageAction::FormRepository(repository) => state.bug_reports.form.repository = repository,
+        PageAction::Form(open) => {
             state.bug_reports.form.open = open;
             if open {
                 ui.ctx().memory_mut(|memory| memory.request_focus(report_field()));
@@ -206,7 +226,7 @@ fn show_overview(
     p: &Palette,
     state: &AppState,
     form: (&mut String, &mut Vec<crate::clipboard::PastedImage>),
-    todo: &mut Vec<Do>,
+    todo: &mut Vec<PageAction>,
 ) {
     let reports = &state.bug_reports;
     let settings = &state.config.bug_reports;
@@ -214,13 +234,14 @@ fn show_overview(
         let report = TextButton::new(ButtonKind::Primary, "Report a bug").icon(Icon::Bug);
         ui.add_enabled_ui(!reports.form.open && !reports.is_elsewhere(), |ui| {
             if report.show(ui, p).clicked() {
-                todo.push(Do::Form(true));
+                todo.push(PageAction::Form(true));
             }
         });
         if IconButton::new(Icon::Settings, "Settings of Bug reports").show(ui, p).clicked() {
-            todo.push(Do::Settings);
+            todo.push(PageAction::Settings);
         }
     });
+    show_log_issues(ui, p, state, todo);
     if reports.is_elsewhere() {
         notice(ui, p, Icon::Info, Tone::Info, "Another hexu window takes care of the bug reports. This one only shows them.");
         ui.add_space(16.0);
@@ -250,7 +271,7 @@ fn show_overview(
         let report = TextButton::new(ButtonKind::Secondary, "Report a bug").icon(Icon::Bug);
         let can_report = !reports.is_elsewhere();
         if empty_state(ui, p, Icon::ShieldCheck, "No crashes", detail, can_report.then_some(report)) {
-            todo.push(Do::Form(true));
+            todo.push(PageAction::Form(true));
         }
         return;
     }
@@ -262,7 +283,64 @@ fn show_overview(
     show_group(ui, p, state, title, cases, todo);
 }
 
-fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[&Case], todo: &mut Vec<Do>) {
+pub(super) fn log_tone(severity: Severity) -> Tone {
+    match severity {
+        Severity::Error => Tone::Danger,
+        Severity::Warning => Tone::Warning,
+    }
+}
+
+fn show_log_issues(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<PageAction>) {
+    let reports = &state.bug_reports;
+    let snapshot = &reports.log_health.snapshot;
+    if snapshot.findings.is_empty() {
+        return;
+    }
+    section_title(ui, p, "Recent log warnings & errors", None);
+    card(ui, p, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if TextButton::new(ButtonKind::Ghost, "Refresh").show(ui, p).clicked() {
+                todo.push(PageAction::RefreshLogs);
+            }
+            if ui.add_enabled_ui(snapshot.badge.errors + snapshot.badge.warnings > 0, |ui| {
+                TextButton::new(ButtonKind::Ghost, "Mark all seen").show(ui, p)
+            }).inner.clicked() {
+                todo.push(PageAction::MarkLogsSeen);
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("recent_log_issues").max_height(ui_row(325.0))
+            .auto_shrink([false, true]).show_rows(ui, ui_row(52.0), snapshot.findings.len(), |ui, rows| {
+                for index in rows {
+                    let finding = &snapshot.findings[index];
+                    ui.push_id(index, |ui| {
+                        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), ui_row(52.0)), Layout::top_down(Align::Min), |ui| {
+                            ui.set_min_height(ui_row(52.0));
+                            ui.horizontal(|ui| {
+                                badge(ui, p, log_tone(finding.severity()), finding.severity().label());
+                                let component = single_line_summary(finding.component_label(), 25);
+                                badge(ui, p, Tone::Neutral, &component).on_hover_text(finding.component_label());
+                                ui.label(muted(p, format!("×{}", finding.count)));
+                                ui.label(muted(p, relative_time(finding.latest, state.frame_now_secs)));
+                                if finding.unread(snapshot.seen) {
+                                    badge(ui, p, Tone::Accent, "New");
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let report = TextButton::new(ButtonKind::Ghost, "Report");
+                                    if ui.add_enabled_ui(!reports.form.open && !reports.is_elsewhere(), |ui| report.show(ui, p)).inner.clicked() {
+                                        todo.push(PageAction::ReportLog(finding.clone()));
+                                    }
+                                });
+                            });
+                            ui.add(egui::Label::new(muted(p, &finding.message)).truncate()).on_hover_text(&finding.message);
+                        });
+                    });
+                }
+            });
+    });
+    ui.add_space(16.0);
+}
+
+fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[&Case], todo: &mut Vec<PageAction>) {
     if cases.is_empty() {
         return;
     }
@@ -286,6 +364,7 @@ fn component_icon(component: Component) -> Icon {
         Component::HexuCli => Icon::SquareTerminal,
         Component::HexuServer | Component::HexuPaseo => Icon::Server,
         Component::Plugin => Icon::Puzzle,
+        Component::Installer => Icon::Wrench,
     }
 }
 
@@ -334,7 +413,7 @@ fn page_name(view: &str) -> String {
     name
 }
 
-fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width: f32, todo: &mut Vec<Do>) {
+fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width: f32, todo: &mut Vec<PageAction>) {
     let height = ui_row(56.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
@@ -365,7 +444,7 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.69, right - left, &facts, ui_font(Weight::Regular, 12.0), p.foreground_muted);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}, {facts}, {label}")));
     if resp.clicked() {
-        todo.push(Do::Open(Some(case.id.clone())));
+        todo.push(PageAction::Open(Some(case.id.clone())));
     }
 }
 
@@ -399,7 +478,7 @@ fn paint_dots(ui: &Ui, p: &Palette, case: &Case, from: Pos2) {
 }
 
 /// The four steps with what each does without the user.
-fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
+fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<PageAction>) {
     let settings = &state.config.bug_reports;
     card(ui, p, |ui| {
         let entries = Step::ALL.map(|step| {
@@ -432,7 +511,7 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
             let change = TextButton::new(ButtonKind::Ghost, "Change").icon(Icon::Settings);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if change.show(ui, p).clicked() {
-                    todo.push(Do::Settings);
+                    todo.push(PageAction::Settings);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let (icon, tint) = if is_problem { (Icon::TriangleAlert, Tone::Warning.color(p)) } else { (Icon::Bot, p.foreground_muted) };
@@ -494,7 +573,7 @@ fn show_track(ui: &mut Ui, p: &Palette, stops: &[Stop<'_>; 4]) {
     }
 }
 
-fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, todo: &mut Vec<Do>) {
+fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, todo: &mut Vec<PageAction>) {
     for (at, check) in checks.iter().enumerate() {
         if at > 0 {
             ui.add_space(10.0);
@@ -526,7 +605,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
     let again = if is_checking { again.busy() } else { again.icon(Icon::RefreshCw) };
     ui.add_enabled_ui(!is_checking, |ui| {
         if again.show(ui, p).clicked() {
-            todo.push(Do::Act(Action::Check));
+            todo.push(PageAction::Act(Action::Check));
         }
     });
 }
@@ -608,7 +687,7 @@ fn show_form(
     p: &Palette,
     state: &AppState,
     (text, pictures): (&mut String, &mut Vec<crate::clipboard::PastedImage>),
-    todo: &mut Vec<Do>,
+    todo: &mut Vec<PageAction>,
 ) {
     let settings = &state.config.bug_reports;
     // The field would make a new line of it.
@@ -623,9 +702,34 @@ fn show_form(
             crate::ui::composer::show_attachments(ui, pictures, p, report_field());
             ui.add_space(8.0);
         }
+        let form = &state.bug_reports.form;
+        select(ui, p, "bug_report_component", form.component.name(), SelectStyle::default(), |ui| {
+            for component in REPORT_COMPONENTS {
+                if menu_row(ui, p, MenuRow {
+                    label: component.name(), selected: form.component == component, ..MenuRow::default()
+                }).clicked() {
+                    todo.push(PageAction::FormComponent(component));
+                }
+            }
+        });
+        if form.component == Component::Plugin {
+            let mut plugin = form.plugin.clone();
+            let width = ui.available_width();
+            if text_field(ui, p, "bug_report_plugin", &mut plugin, "Plugin ID", width, FieldStyle::default()).changed() {
+                todo.push(PageAction::FormPlugin(plugin.trim().to_owned()));
+            }
+        }
+        let target = form.target(settings, &state.plugins);
+        if let Some(repository) = repository_input(ui, p, "bug_report_form_repository", "Target repository", &target, true) {
+            todo.push(PageAction::FormRepository(repository));
+        }
+        ui.add_space(8.0);
         let hint = "Such as: The tab strip jumps to the left when I close the second tab";
         let width = ui.available_width();
-        crate::ui::widgets::growing_field_with_id(ui, p, report_field(), text, hint, width);
+        let field = crate::ui::widgets::growing_field_with_id(ui, p, report_field(), text, hint, width);
+        if field.gained_focus() {
+            field.scroll_to_me(None);
+        }
         ui.add_space(8.0);
         let private = "Paste or drop pictures here. Only the agent gets them. hexu cannot hide private things in them, so look before you add one.";
         icon_line(ui, p, Icon::Image, p.foreground_muted, private);
@@ -638,10 +742,10 @@ fn show_form(
             let start = TextButton::new(ButtonKind::Primary, "Start").icon(Icon::Play);
             let resp = ui.add_enabled_ui(can_start, |ui| start.show(ui, p)).inner;
             if tooltip(resp, p, "Start", Some("Ctrl+Enter")).clicked() || (is_sent && can_start) {
-                todo.push(Do::Act(Action::Report));
+                todo.push(PageAction::Act(Action::Report));
             }
             if TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked() {
-                todo.push(Do::Form(false));
+                todo.push(PageAction::Form(false));
             }
             if let Some(problem) = &problem {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -655,10 +759,10 @@ fn show_form(
 // ---------------------------------------------------------------------------
 // One case
 
-fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let back = TextButton::new(ButtonKind::Ghost, "All bug reports").icon(Icon::ArrowLeft);
     if back.show(ui, p).clicked() {
-        todo.push(Do::Open(None));
+        todo.push(PageAction::Open(None));
     }
     ui.add_space(8.0);
     let title = title_line(case, 200);
@@ -675,6 +779,8 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
         copy_button(ui, p, "Copy the bug ID", &case.id);
     });
     ui.spacing_mut().interact_size.y = row_height;
+    ui.add_space(12.0);
+    show_case_repository(ui, p, state, case, todo);
     ui.add_space(16.0);
     card(ui, p, |ui| {
         let settings = &state.config.bug_reports;
@@ -725,10 +831,10 @@ fn run_with_chat<'a>(state: &AppState, case: &'a Case) -> Option<&'a Run> {
 }
 
 /// The buttons that lead to the chat of the agent.
-fn chat_button(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, kind: ButtonKind, todo: &mut Vec<Do>) {
+fn chat_button(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, kind: ButtonKind, todo: &mut Vec<PageAction>) {
     let Some(run) = run_with_chat(state, case) else { return };
     if TextButton::new(kind, "Open the chat").icon(Icon::MessageSquare).show(ui, p).clicked() {
-        todo.push(Do::Chat(run.agent.clone()));
+        todo.push(PageAction::Chat(run.agent.clone()));
     }
 }
 
@@ -792,12 +898,12 @@ fn show_lacks(ui: &mut Ui, p: &Palette, lacks: &[Lack]) {
 }
 
 /// What happens now, or what the user can do.
-fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let settings = &state.config.bug_reports;
     let reports = &state.bug_reports;
     let id = &case.id;
-    let begin = |step: Step, wish: String| Do::Act(Action::Begin { id: case.id.clone(), step, wish });
-    let review = |step: Step| Do::Act(Action::Review { id: case.id.clone(), step });
+    let begin = |step: Step, wish: String| PageAction::Act(Action::Begin { id: case.id.clone(), step, wish });
+    let review = |step: Step| PageAction::Act(Action::Review { id: case.id.clone(), step });
     let next = reports.next_steps(case);
     if case.stage == Stage::Done && next.is_empty() && case.pull_link.is_none() && case.note.is_empty() {
         return;
@@ -823,7 +929,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 });
                 let label = if case.muted { "Ask me again" } else { "Don’t ask again" };
                 if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
-                    todo.push(Do::Act(Action::Mute { id: id.clone(), mute: !case.muted }));
+                    todo.push(PageAction::Act(Action::Mute { id: id.clone(), mute: !case.muted }));
                 }
             });
         }
@@ -856,7 +962,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                         ui.data_mut(|data| data.remove::<bool>(key));
                         ui.ctx().request_repaint();
                         if stop {
-                            todo.push(Do::Act(Action::Stop(id.clone())));
+                            todo.push(PageAction::Act(Action::Stop(id.clone())));
                         }
                     }
                 } else if TextButton::new(ButtonKind::Secondary, "Stop").icon(Icon::X).show(ui, p).clicked() {
@@ -929,7 +1035,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 chat_button(ui, p, state, case, ButtonKind::Secondary, todo);
                 let skip = if step == Step::Issue { "Go on without an issue" } else { "Leave it at this" };
                 if TextButton::new(ButtonKind::Ghost, skip).show(ui, p).clicked() {
-                    todo.push(Do::Act(Action::Skip(id.clone())));
+                    todo.push(PageAction::Act(Action::Skip(id.clone())));
                 }
             });
             if step == Step::Pull {
@@ -945,7 +1051,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
             let lacks = ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(problem(case.step).is_none(), |ui| {
                     if TextButton::new(ButtonKind::Primary, "Try again").icon(Icon::RotateCcw).show(ui, p).clicked() {
-                        todo.push(Do::Act(Action::Retry(id.clone())));
+                        todo.push(PageAction::Act(Action::Retry(id.clone())));
                     }
                 });
                 for step in next.iter().copied().filter(|step| *step != case.step) {
@@ -1017,7 +1123,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 }
                 let lacks = show_later(ui, p, state, case);
                 if is_known && TextButton::new(ButtonKind::Secondary, "Analyze it anyway").icon(Icon::Search).show(ui, p).clicked() {
-                    todo.push(Do::Act(Action::Anyway(id.clone())));
+                    todo.push(PageAction::Act(Action::Anyway(id.clone())));
                 }
                 chat_button(ui, p, state, case, ButtonKind::Secondary, todo);
                 if lacks_checkout && TextButton::new(ButtonKind::Secondary, "Start over").icon(Icon::RotateCcw).show(ui, p).clicked() {
@@ -1032,7 +1138,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
 }
 
 /// `in_settings` adds the way to where the problem is solved, also if its text is shown elsewhere.
-fn show_problem(ui: &mut Ui, p: &Palette, problem: Option<&str>, in_settings: bool, todo: &mut Vec<Do>) {
+fn show_problem(ui: &mut Ui, p: &Palette, problem: Option<&str>, in_settings: bool, todo: &mut Vec<PageAction>) {
     if let Some(problem) = problem {
         ui.add_space(8.0);
         icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), problem);
@@ -1040,7 +1146,7 @@ fn show_problem(ui: &mut Ui, p: &Palette, problem: Option<&str>, in_settings: bo
     if in_settings {
         ui.add_space(8.0);
         if settings_button(ButtonKind::Secondary).show(ui, p).clicked() {
-            todo.push(Do::Settings);
+            todo.push(PageAction::Settings);
         }
     }
 }
@@ -1050,7 +1156,7 @@ fn settings_button(kind: ButtonKind) -> TextButton<'static> {
 }
 
 /// The text that is published, to be changed.
-fn show_draft(ui: &mut Ui, p: &Palette, case: &Case, step: Step, todo: &mut Vec<Do>) {
+fn show_draft(ui: &mut Ui, p: &Palette, case: &Case, step: Step, todo: &mut Vec<PageAction>) {
     let draft = if step == Step::Issue { &case.issue } else { &case.pull };
     let (mut title, mut body) = (draft.title.clone(), draft.body.clone());
     let width = ui.available_width();
@@ -1059,7 +1165,7 @@ fn show_draft(ui: &mut Ui, p: &Palette, case: &Case, step: Step, todo: &mut Vec<
     let second = growing_field(ui, p, ("bug_draft_body", step), &mut body, "Text", width);
     if first.changed() || second.changed() || first.lost_focus() || second.lost_focus() {
         let done = first.lost_focus() || second.lost_focus();
-        todo.push(Do::Edit { id: case.id.clone(), step, title, body, done });
+        todo.push(PageAction::Edit { id: case.id.clone(), step, title, body, done });
     }
     ui.add_space(8.0);
     let text = match &draft.removed {
@@ -1070,7 +1176,7 @@ fn show_draft(ui: &mut Ui, p: &Palette, case: &Case, step: Step, todo: &mut Vec<
 }
 
 /// Files of the change, and the change itself.
-fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let Some(change) = &case.change else { return };
     let key = egui::Id::unique(("bug_change_open", &case.id));
     let mut is_open = ui.data(|data| data.get_temp(key)).unwrap_or(false);
@@ -1087,7 +1193,7 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
                 is_open = !is_open;
                 ui.data_mut(|data| data.insert_temp(key, is_open));
                 if is_open && matches!(state.bug_reports.diff(&case.id), Some(Err(_))) {
-                    todo.push(Do::Act(Action::ShowChange(case.id.clone())));
+                    todo.push(PageAction::Act(Action::ShowChange(case.id.clone())));
                 }
                 ui.ctx().request_repaint();
             }
@@ -1103,7 +1209,7 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
         return;
     }
     let Some(lines) = state.bug_reports.diff(&case.id) else {
-        todo.push(Do::Act(Action::ShowChange(case.id.clone())));
+        todo.push(PageAction::Act(Action::ShowChange(case.id.clone())));
         ui.label(muted(p, "Loading"));
         return;
     };
@@ -1161,7 +1267,7 @@ fn show_lines(
 }
 
 /// Asks the agent for something else before the change goes on.
-fn show_wish(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
+fn show_wish(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<PageAction>) {
     ui.add_space(14.0);
     hairline(ui, p);
     ui.add_space(12.0);
@@ -1174,7 +1280,7 @@ fn show_wish(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
     ui.add_space(8.0);
     if TextButton::new(ButtonKind::Secondary, "Ask for changes").icon(Icon::Pencil).show(ui, p).clicked() {
         ui.data_mut(|data| data.remove::<String>(key));
-        todo.push(Do::Act(Action::FollowUp { id: case.id.clone(), what: FollowUp::Wish, wish }));
+        todo.push(PageAction::Act(Action::FollowUp { id: case.id.clone(), what: FollowUp::Wish, wish }));
     }
 }
 
@@ -1188,7 +1294,7 @@ fn pull_look(state: LinkState, is_draft: bool) -> (Icon, Tone) {
 }
 
 /// The issue and the pull request on GitHub, and what can be done about them.
-fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let has_links = case.issue_link.is_some() || case.pull_link.is_some() || !case.related_pulls.is_empty();
     let can_recheck = !case.is_under_way() && (case.stage == Stage::Done || has_links);
     if !has_links && !can_recheck {
@@ -1238,7 +1344,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
 }
 
 /// Explicit GitHub recheck and direct pull request linking.
-fn show_recheck(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_recheck(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let is_busy = state.bug_reports.is_refreshing(&case.id);
     let can_act = !is_busy && !state.bug_reports.is_elsewhere();
     let open_key = egui::Id::unique(("bug_link_pr_open", &case.id));
@@ -1249,7 +1355,7 @@ fn show_recheck(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
             let check = TextButton::new(ButtonKind::Secondary, if is_busy { "Checking GitHub" } else { "Check GitHub" });
             let check = if is_busy { check.busy() } else { check.icon(Icon::RefreshCw) };
             if check.show(ui, p).clicked() {
-                todo.push(Do::Act(Action::Refresh(case.id.clone())));
+                todo.push(PageAction::Act(Action::Refresh(case.id.clone())));
             }
             if !is_linking && TextButton::new(ButtonKind::Ghost, "Link a pull request").icon(Icon::Link).show(ui, p).clicked() {
                 is_linking = true;
@@ -1286,7 +1392,7 @@ fn show_recheck(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
             ui.ctx().request_repaint();
         }
         if submit {
-            todo.push(Do::Act(Action::LinkPull { id: case.id.clone(), reference: reference.trim().to_owned() }));
+            todo.push(PageAction::Act(Action::LinkPull { id: case.id.clone(), reference: reference.trim().to_owned() }));
             ui.data_mut(|data| {
                 data.remove::<bool>(open_key);
                 data.remove::<String>(text_key);
@@ -1304,7 +1410,7 @@ fn state_text(state: LinkState) -> &'static str {
     }
 }
 
-fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (icon, tone): (Icon, Tone), todo: &mut Vec<Do>) {
+fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (icon, tone): (Icon, Tone), todo: &mut Vec<PageAction>) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(42.0)), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(8), resp.hovered() || resp.has_focus());
     let y = rect.center().y;
@@ -1316,12 +1422,12 @@ fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (ic
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &text));
     let resp = tooltip(resp, p, &link.url, None);
     if resp.clicked() {
-        todo.push(Do::Url(link.url.clone()));
+        todo.push(PageAction::Url(link.url.clone()));
     }
     crate::ui::link_menu::show_link_context_menu(&resp, p, &link.url, None);
 }
 
-fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let own = case.run.is_some() && case.is_update();
     let status = case.status.clone().unwrap_or_default();
     let PullStatus { passed, running, failed, comments, approved, draft, .. } = &status;
@@ -1349,7 +1455,7 @@ fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
         }
         // Otherwise the button below the links checks GitHub.
         if case.is_under_way() && IconButton::new(Icon::RefreshCw, "Check GitHub").small().show(ui, p).clicked() {
-            todo.push(Do::Act(Action::Refresh(case.id.clone())));
+            todo.push(PageAction::Act(Action::Refresh(case.id.clone())));
         }
     });
     if !own || case.is_under_way() || (!*draft && failed.is_empty() && *comments == 0) {
@@ -1362,11 +1468,11 @@ fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
             let ready = TextButton::new(ButtonKind::Secondary, "Ready for review").icon(Icon::GitPullRequest).show(ui, p);
             let ready = tooltip(ready, p, "Tells the maintainers that you have looked at the draft", None);
             if ready.clicked() {
-                todo.push(Do::Act(Action::Ready(case.id.clone())));
+                todo.push(PageAction::Act(Action::Ready(case.id.clone())));
             }
         }
         ui.add_enabled_ui(can_begin, |ui| {
-            let follow = |what: FollowUp| Do::Act(Action::FollowUp { id: case.id.clone(), what, wish: String::new() });
+            let follow = |what: FollowUp| PageAction::Act(Action::FollowUp { id: case.id.clone(), what, wish: String::new() });
             if !failed.is_empty() && TextButton::new(ButtonKind::Secondary, "Fix the failed checks").icon(Icon::Wrench).show(ui, p).clicked() {
                 todo.push(follow(FollowUp::Checks));
             }
@@ -1430,7 +1536,7 @@ fn flowing(text: &str) -> String {
     flowing
 }
 
-fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let Some(fix) = &case.fix else { return };
     section_title(ui, p, "Fix", None);
     card(ui, p, |ui| {
@@ -1454,7 +1560,7 @@ fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
 }
 
 /// The crash log, or what the user wrote.
-fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     let Some(log) = state.bug_reports.crash(&case.id) else {
         if !case.report.is_empty() {
             section_title(ui, p, "Your report", None);
@@ -1479,7 +1585,7 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
             // The log of the daemon does not say how long it had run.
             (Component::HexuPaseo, _) if log.is_of_daemon() && log.version.is_empty() => format!("{} ended.", log.whose()),
             (Component::HexuPaseo, _) if log.is_of_daemon() => format!("{} ended, in version {}.", log.whose(), log.version),
-            (Component::HexuCli | Component::HexuServer | Component::HexuPaseo | Component::Plugin, _) => {
+            (Component::HexuCli | Component::HexuServer | Component::HexuPaseo | Component::Plugin | Component::Installer, _) => {
                 let version = if log.version.is_empty() { String::new() } else { format!(", in version {}", log.version) };
                 let cause = log.signal.clone().or_else(|| log.exit_code.map(|code| format!("exit code {code}")));
                 let cause = cause.map(|cause| format!(" with {cause}")).unwrap_or_default();
@@ -1499,7 +1605,7 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
             }
             let copy = TextButton::new(ButtonKind::Ghost, "Copy without private data").icon(Icon::Copy);
             if copy.show(ui, p).clicked() {
-                todo.push(Do::Copy(case.id.clone()));
+                todo.push(PageAction::Copy(case.id.clone()));
             }
         });
         if is_open {
@@ -1511,7 +1617,7 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
     ui.add_space(16.0);
 }
 
-fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
     if case.history.is_empty() {
         return;
     }
@@ -1543,14 +1649,14 @@ fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
             }
             paint_focus_ring(ui, p, rect.expand2(Vec2::new(6.0, 0.0)), &resp);
             if tooltip(resp.on_hover_cursor(egui::CursorIcon::PointingHand), p, &event.url, None).clicked() {
-                todo.push(Do::Url(event.url.clone()));
+                todo.push(PageAction::Url(event.url.clone()));
             }
         }
     });
     ui.add_space(16.0);
 }
 
-fn show_removal(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
+fn show_removal(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<PageAction>) {
     let key = egui::Id::unique(("bug_removal", &case.id));
     let asked: Option<bool> = ui.data(|data| data.get_temp(key));
     let has_folder = !case.place.as_os_str().is_empty();
@@ -1567,10 +1673,10 @@ fn show_removal(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
                 ui.data_mut(|data| data.remove::<bool>(key));
                 ui.ctx().request_repaint();
                 if remove && is_all {
-                    todo.push(Do::Act(Action::Delete(case.id.clone())));
-                    todo.push(Do::Open(None));
+                    todo.push(PageAction::Act(Action::Delete(case.id.clone())));
+                    todo.push(PageAction::Open(None));
                 } else if remove {
-                    todo.push(Do::Act(Action::DeleteCheckout(case.id.clone())));
+                    todo.push(PageAction::Act(Action::DeleteCheckout(case.id.clone())));
                 }
             }
         });
@@ -1658,6 +1764,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             (Component::HexuServer, _) => "hexu-server crashed",
             (Component::HexuPaseo, _) => "hexu-paseo crashed",
             (Component::Plugin, _) => "A plugin crashed",
+            (Component::Installer, _) => "The installer crashed",
             (Component::HexuUi, true) => "hexu crashed",
             (Component::HexuUi, false) => "Something in hexu crashed",
         };
@@ -1767,6 +1874,11 @@ pub fn show_settings(
         });
         if *is_on {
             row_rule(ui, p);
+            let label = "Recent log warnings & errors";
+            setting_row(ui, p, label, "Check local logs in the background and badge unread findings.", |ui| {
+                toggle_switch(ui, p, &mut settings.scan_logs, label);
+            });
+            row_rule(ui, p);
             let label = "Daemon crashes and ugit failures";
             setting_row(ui, p, label, "Look for crashes on reconnect and investigate ugit failures that hexu receives. Fixes require your approval.", |ui| {
                 toggle_switch(ui, p, &mut settings.daemon, label);
@@ -1790,7 +1902,7 @@ pub fn show_settings(
     section_heading(ui, p, "Agent", "Choose the investigator, time limit and working folder.");
     card(ui, p, |ui| {
         if show_agent(ui, p, settings, providers, view) {
-            todo.push(Do::Act(Action::Check));
+            todo.push(PageAction::Act(Action::Check));
         }
         row_rule(ui, p);
         number_row(ui, p, "Time limit", "An agent that takes longer on one step is stopped.", &mut settings.minutes, &[30, 60, 120, 240, 480], |minutes| {
@@ -1852,14 +1964,14 @@ pub fn show_settings(
     section_heading(ui, p, "Try it", "Crash one thread to test reporting. The app stays open and publishes nothing.");
     card(ui, p, |ui| {
         if TextButton::new(ButtonKind::Secondary, "Make a test crash").icon(Icon::Bug).show(ui, p).clicked() {
-            todo.push(Do::Act(Action::TestCrash));
+            todo.push(PageAction::Act(Action::TestCrash));
         }
     });
     if view.reports.checks().is_empty() && !view.reports.is_checking() {
-        todo.push(Do::Act(Action::Check));
+        todo.push(PageAction::Act(Action::Check));
     }
     let is_changed = before != (*is_on, settings.clone());
-    let action = todo.into_iter().find_map(|what| if let Do::Act(action) = what { Some(action) } else { None });
+    let action = todo.into_iter().find_map(|what| if let PageAction::Act(action) = what { Some(action) } else { None });
     (is_changed, action)
 }
 
@@ -1933,7 +2045,7 @@ fn show_steps(ui: &mut Ui, p: &Palette, settings: &mut Settings) {
     }
     let Some(step) = ui.data(|data| data.get_temp::<Option<Step>>(key)) else { return };
     let confirm = TextButton::new(ButtonKind::Primary, "Publish without asking");
-    let repository = settings.repository.clone();
+    let repository = settings.repository_override().unwrap_or("the case’s target repository");
     let agent = if settings.sandbox {
         "The agent works in a sandbox, without the network and your other files. Where that is not possible, hexu asks you before it begins."
     } else {
@@ -1964,25 +2076,94 @@ fn show_steps(ui: &mut Ui, p: &Palette, settings: &mut Settings) {
     }
 }
 
-/// The name of a repository, which only counts once it is one.
+const REPORT_COMPONENTS: [Component; 6] = [
+    Component::HexuUi, Component::HexuServer, Component::HexuPaseo,
+    Component::HexuCli, Component::Installer, Component::Plugin,
+];
+
 fn show_repository(ui: &mut Ui, p: &Palette, settings: &mut Settings) {
-    let key = egui::Id::unique("bug_repository_draft");
-    let mut draft: String = ui.data(|data| data.get_temp(key)).unwrap_or_else(|| settings.repository.clone());
-    let is_name = crate::bug_reports::github::is_repository_name(draft.trim());
-    let detail = if is_name { "Where issues and pull requests go. With hexuai/hexu-ui, crashes of other components go to their own repositories." } else { "This is not a name such as owner/name." };
-    field(ui, p, "Repository", detail, |ui, width| {
+    let current = settings.repository_override().map(str::to_owned);
+    let mode = if current.is_some() { "Override repository is active" } else { "Automatic by component" };
+    ui.label(muted(p, mode));
+    ui.label(muted(p, "Hexu uses each report's component or plugin to choose its GitHub repository."));
+    egui::CollapsingHeader::new("Repository routing").id_salt("bug_repository_routes").show(ui, |ui| {
+        for (label, repo) in [
+            ("Desktop UI", Component::HexuUi.repository("")),
+            ("Server / gateway", Component::HexuServer.repository("")),
+            ("Daemon", Component::HexuPaseo.repository("")),
+            ("CLI", Component::HexuCli.repository("")),
+            ("Installer / bundled plugins", Component::Installer.repository("")),
+            ("Alias", Component::Plugin.repository("alias")),
+            ("Subscriptions", Component::Plugin.repository("subscriptions")),
+            ("Legacy Cleanup", Component::Plugin.repository("paseo-cleanup")),
+            ("Legacy Daybreak", Component::Plugin.repository("paseo-daybreak")),
+            ("Legacy Yolo", Component::Plugin.repository("paseo-yolo")),
+        ] {
+            ui.add(egui::Label::new(muted(p, format!("{label} · {repo}"))).wrap());
+        }
+        ui.add(egui::Label::new(muted(p, "Other plugins use their installed GitHub source when available.")).wrap());
+    });
+    if let Some(repository) = repository_input(ui, p, "bug_repository_override", "Override repository", current.as_deref().unwrap_or(""), true) {
+        settings.set_repository_override((!repository.is_empty()).then_some(repository));
+    }
+    if current.is_some() && TextButton::new(ButtonKind::Ghost, "Use automatic routing").show(ui, p).clicked() {
+        settings.set_repository_override(None);
+    }
+}
+
+fn repository_input(
+    ui: &mut Ui, p: &Palette, id: impl std::hash::Hash + std::fmt::Debug + Copy, label: &str, current: &str, allow_empty: bool,
+) -> Option<String> {
+    let key = ui.scope_id().with(("repository_input", id));
+    let mut draft = ui.data(|data| data.get_temp::<String>(key)).unwrap_or_else(|| current.to_owned());
+    let mut saved = None;
+    ui.label(muted(p, label));
+    ui.horizontal(|ui| {
+        let w = (ui.available_width() - 66.0).max(60.0);
         let style = FieldStyle { mono: true, ..FieldStyle::default() };
-        let resp = text_field(ui, p, "bug_repository", &mut draft, "owner/name", width, style);
-        if resp.changed() {
+        let response = text_field(ui, p, id, &mut draft, "owner/name", w, style);
+        if response.changed() {
             ui.data_mut(|data| data.insert_temp(key, draft.clone()));
         }
-        if resp.lost_focus() {
+        let trimmed = draft.trim();
+        let valid = (allow_empty && trimmed.is_empty()) || crate::bug_reports::github::is_repository_name(trimmed);
+        if ui.add_enabled_ui(valid && trimmed != current, |ui| TextButton::new(ButtonKind::Secondary, "Apply").show(ui, p)).inner.clicked() {
+            saved = Some(trimmed.to_owned());
             ui.data_mut(|data| data.remove::<String>(key));
-            if crate::bug_reports::github::is_repository_name(draft.trim()) {
-                draft.trim().clone_into(&mut settings.repository);
-            }
         }
     });
+    if !draft.trim().is_empty() && !crate::bug_reports::github::is_repository_name(draft.trim()) {
+        ui.label(muted(p, "Enter a GitHub repository as owner/name."));
+    }
+    saved
+}
+
+fn show_case_repository(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<PageAction>) {
+    let target = case.repository(&state.config.bug_reports);
+    let pending = ui.scope_id().with(("bug_repository_pending", &case.id));
+    if !state.bug_reports.can_change_repository(case) {
+        ui.label(muted(p, format!("Target repository · {target}")));
+        return;
+    }
+    if let Some(repository) = repository_input(ui, p, ("bug_case_repository", case.id.as_str()), "Target repository", target, false) {
+        if case.repository_change_restarts_case() && !repository.eq_ignore_ascii_case(target) {
+            ui.data_mut(|data| data.insert_temp(pending, repository));
+            ui.ctx().request_repaint();
+        } else {
+            todo.push(PageAction::Act(Action::SetRepository { id: case.id.clone(), repository }));
+        }
+    }
+    let Some(repository) = ui.data(|data| data.get_temp::<String>(pending)) else { return };
+    let content = |ui: &mut Ui| {
+        ui.label(muted(p, format!("Switch to {repository} and reset the analysis and drafts for this case.")));
+    };
+    let confirm = TextButton::new(ButtonKind::Danger, "Switch repository");
+    if let Some(accepted) = confirm_dialog(ui.ctx(), p, "bug_confirm_repository", DIALOG_WIDTH, "Change target repository?", content, confirm) {
+        ui.data_mut(|data| data.remove::<String>(pending));
+        if accepted {
+            todo.push(PageAction::Act(Action::SetRepository { id: case.id.clone(), repository }));
+        }
+    }
 }
 
 /// Returns whether the requirements have to be looked at again.

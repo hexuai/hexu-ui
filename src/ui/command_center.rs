@@ -3177,6 +3177,12 @@ fn show_sections(
                     paint_item(ui, state, p, &item, &matches, rect, asks);
                 }
             }
+            if let RowRef::Owned(item) = &scored.row
+                && matches!(**item, Item::Command(Command::Open(Page::BugReports)))
+                && let Some(log) = bug_log_badge(state)
+            {
+                super::widgets::tooltip(resp.clone(), p, &log.tooltip(), None);
+            }
             let activate = if selected && state.command_center.confirming {
                 super::widgets::clicked_alone(&resp)
             } else {
@@ -3363,6 +3369,11 @@ fn paint_conversation(
     );
 }
 
+fn bug_log_badge(state: &AppState) -> Option<crate::bug_reports::log_health::Badge> {
+    let log = state.bug_reports.log_health.snapshot.badge;
+    (state.config.sidebar.show_badges && log.errors + log.warnings > 0).then_some(log)
+}
+
 fn paint_item(
     ui: &mut Ui,
     state: &AppState,
@@ -3535,7 +3546,12 @@ fn paint_item(
                     key_cap(&mut child, p, &shortcut);
                     right = child.cursor().right() - 8.0;
                 }
-                if let Some((badge_text, accent)) = command.status_badge(state) {
+                if *command == Command::Open(Page::BugReports)
+                    && let Some(log) = bug_log_badge(state)
+                    && let Some(text) = log.text()
+                {
+                    right = paint_inline_pill(ui, p, right, cy, super::bug_reports::log_tone(log.severity()), &text);
+                } else if let Some((badge_text, accent)) = command.status_badge(state) {
                     let tone = if accent { Tone::Accent } else { Tone::Neutral };
                     right = paint_inline_pill(ui, p, right, cy, tone, &badge_text);
                 } else if command.is_active(state) {

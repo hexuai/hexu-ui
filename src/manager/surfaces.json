@@ -434,6 +434,7 @@
   },
   "PAGE_CONTROLS": {
     "ui/activity_inspector::Action": "manager_agent_manage and manager_builtin_action stop agents and their jobs.",
+    "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",
     "ui/command_center::Menu": "Groups of Command, which is checked.",
     "ui/command_center::Page": "Each page is an ActiveView, which is checked.",
     "ui/composer/broadcast::BroadcastAction": "manager_layout_action broadcast.",
