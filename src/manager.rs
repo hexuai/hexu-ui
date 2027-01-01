@@ -1607,7 +1607,7 @@ impl AppState {
     /// Sends a prompt straight to the Manager chat instructing it to compress all saved memories
     /// without losing semantic meaning and persist the compressed entries back.
     pub(crate) fn compress_manager_memories(&mut self, ctx: &egui::Context) {
-        let prompt = "Review all currently saved memory facts using manager_memory_list. Compress every entry by cutting every word that can be cut without losing any semantic meaning, or rephrasing with shorter words, while preserving all technical details, keys, categories, and tags. Save every compressed entry back via manager_memory_remember (and remove any redundant duplicate keys with manager_memory_forget), then reply with a concise before/after word count summary.";
+        let prompt = "List all memories with manager_memory_list. Cut or shorten every word you can in each without losing meaning; keep all technical details, keys, categories, and tags. Save each with manager_memory_remember, remove redundant duplicate keys with manager_memory_forget, then reply with a short before/after word count.";
         self.send_prompt_to_manager(ctx, prompt.to_owned());
     }
 
@@ -5417,7 +5417,7 @@ mod tests {
         }
         let prompt = sent_prompt.expect("expected SendMessage to Manager");
         assert!(prompt.contains("manager_memory_list"));
-        assert!(prompt.contains("without losing any semantic meaning"));
+        assert!(prompt.contains("without losing meaning; keep all technical details, keys, categories, and tags"));
         assert!(prompt.contains("manager_memory_remember"));
 
         // Delete failure rolls back the removed entry cleanly.
