@@ -144,7 +144,8 @@ async function build(kind: "build" | "test", ghostty: string): Promise<string> {
     ? ["--lib", "--no-run"]
     : ["--bin", "hexu-ui", "--features", "bench"];
   const stdout = await run(["gust", "cargo", kind, "--locked", "-j", "64", ...flags, "--message-format=json-render-diagnostics"],
-    { capture: true, env: { ...process.env, HEXU_UI_GHOSTTY_PREFIX: ghostty } });
+    // Cold compiles can wait behind another Cargo invocation for the same target.
+    { capture: true, env: { ...process.env, HEXU_UI_GHOSTTY_PREFIX: ghostty } }, 2700);
   for (const line of stdout.split("\n").reverse()) {
     if (!line.startsWith("{")) continue;
     const message = JSON.parse(line);
