@@ -212,12 +212,13 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 show(ui, &palette, 1, "/repo", &timeline.rows[..second]);
                 show(ui, &palette, 2, "/repo", &timeline.rows[second..]);
                 crate::ui::explorer::show_diff_popup(ui.ctx(), &mut state);
-            })
-            .shapes
+            });
+            output.textures_delta.clear();
+            output.shapes
         };
         let _ = frame(vec![]);
         let chips = frame(vec![]);
