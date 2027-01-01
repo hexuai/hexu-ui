@@ -1,0 +1,27 @@
+name: Verify default-branch terminal library reuse
+
+on:
+  push:
+    branches: [tempo/verify-main-linux-ghostty]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-release-ghostty
+        with:
+          zig-sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      - name: Check the restored archive and release bridge
+        shell: bash
+        run: |
+          (cd builds/ghostty-release-cache && sha256sum --check --quiet SHA256SUMS)
+          cmp builds/ghostty-release-cache/lib/libghostty-vt.a builds/ghostty-vt/lib/libghostty-vt.a
+          make ghostty
+          cc -DGHOSTTY_STATIC -I builds/ghostty-vt/include -c deps/ghostty/hexu-ui.c -o "$RUNNER_TEMP/bridge.o"
