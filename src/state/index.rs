@@ -965,7 +965,8 @@ impl AppState {
             slot.latest_agent_updated_secs = None;
             slot.waiting_on = 0;
         }
-        ws_index.reserve(self.workspaces.len().saturating_sub(ws_index.len()));
+        let additional = self.workspaces.len().saturating_sub(ws_index.len());
+        ws_index.reserve(additional);
         let manager = self.pinned_manager_agent();
         let sort_mode = self.config.sidebar_sort;
         let mut keyed: Vec<_> = self.agents.iter().map(|(id, entry)| {
