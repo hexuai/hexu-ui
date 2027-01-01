@@ -34,7 +34,7 @@ const COLUMN_INDENT: f32 = 26.0;
 const COLUMN_GAP: f32 = 30.0;
 const ZOOM: RangeInclusive<f32> = 0.12..=2.0;
 /// From this zoom on a task shows all that is known about it. Below it is a title, then an icon.
-const READABLE: f32 = 0.82;
+const READABLE: f32 = 0.70;
 const TITLED: f32 = 0.44;
 const SMALLEST: f32 = 10.5;
 /// Seconds that a result takes to its parent, and that a flash takes to fade.

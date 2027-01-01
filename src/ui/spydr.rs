@@ -2641,10 +2641,10 @@ mod tests {
             let root = app.state.spydr.submit(&draft, place);
             let mut ids = HashMap::from([("Ship offline mode", root)]);
             let rows: [(&str, &[&'static str]); 4] = [
-                ("Ship offline mode", &["Map the sync protocol", "Local write queue", "Resolve conflicts", "Settings and status UI", "Release notes"]),
+                ("Ship offline mode", &["Map the sync protocol", "Local write queue", "Resolve conflicts", "Settings and status UI"]),
                 ("Local write queue", &["Journal format", "Replay after restart", "Back-pressure", "Queue metrics"]),
                 ("Resolve conflicts", &["Three-way merge", "Conflict dialog", "Property tests"]),
-                ("Settings and status UI", &["Offline banner", "Storage limits"]),
+                ("Settings and status UI", &["Offline banner", "Storage limits", "Release notes"]),
             ];
             for (parent, titles) in rows {
                 let children = app.state.spydr.grow(ids[parent], titles);
@@ -3683,14 +3683,19 @@ mod tests {
     fn a_picture_that_is_let_go_glides_on_and_then_stands_still() {
         let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
         app.settle();
+        // The pointer has a speed only when it moves several times in a tenth of a second.
+        let quick = |app: &mut App, event| {
+            app.time -= 0.084;
+            app.frame(vec![event]);
+        };
         let from = pos2(330.0, 700.0);
         let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         app.frame(vec![Event::PointerMoved(from)]);
         app.frame(vec![press(from, true)]);
         for i in 1..=6 {
-            app.frame(vec![Event::PointerMoved(from + vec2(40.0 * i as f32, 0.0))]);
+            quick(&mut app, Event::PointerMoved(from + vec2(40.0 * i as f32, 0.0)));
         }
-        app.frame(vec![press(from + vec2(240.0, 0.0), false)]);
+        quick(&mut app, press(from + vec2(240.0, 0.0), false));
         let target = |app: &App| app.state.spydr.view.stage.camera.unwrap().target;
         let released = target(&app);
         app.settle();

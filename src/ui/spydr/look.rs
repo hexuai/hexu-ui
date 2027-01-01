@@ -149,7 +149,16 @@ fn id(p: &Palette, coat: &Coat, wax: &Wax, shadow: Color32) -> u64 {
 fn coat(p: &Palette) -> Coat {
     let honey = honey(p);
     let (paper, night) = if p.dark { (p.foreground, p.surface0) } else { (p.surface0, p.foreground) };
-    let ink = night.lerp_to_gamma(honey, if p.high_contrast || p.eink { 0.0 } else { 0.09 });
+    let mut ink = night.lerp_to_gamma(honey, if p.high_contrast || p.eink { 0.0 } else { 0.09 }).to_opaque();
+    // Some themes write in a soft grey, which is too pale for stripes.
+    for _ in 0..16 {
+        if contrast(honey, ink) >= 4.6 {
+            break;
+        }
+        for i in 0..3 {
+            ink[i] = (f32::from(ink[i]) * 0.88) as u8;
+        }
+    }
     Coat {
         honey,
         light: honey.lerp_to_gamma(paper, 0.42),
