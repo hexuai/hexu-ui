@@ -51,6 +51,7 @@ enum Action {
     Keep,
     Snooze,
     Archive,
+    ArchiveMatching,
     Open,
     Skip,
     Previous,
@@ -77,6 +78,7 @@ pub struct Sweep {
     undo: Vec<Decision>,
     kept: usize,
     archived: usize,
+    pub(crate) bulk: super::bulk_archive::BulkArchive,
     pub(crate) confirming: Option<String>,
     pending: HashSet<String>,
     reset_scroll: bool,
@@ -101,6 +103,16 @@ impl Sweep {
     /// Forces the quiet-workspace queue to rebuild on the next frame.
     pub(crate) fn refresh(&mut self) {
         self.key = None;
+    }
+
+    pub(crate) fn note_bulk_archived(&mut self, count: usize) {
+        self.archived += count;
+        self.refresh();
+    }
+
+    pub(crate) fn note_bulk_restored(&mut self, count: usize) {
+        self.archived = self.archived.saturating_sub(count);
+        self.refresh();
     }
 
     pub(crate) fn finish_archive(&mut self, id: &str, success: bool) {
@@ -196,6 +208,11 @@ fn apply(state: &mut AppState, action: Action) {
             sweep.undo.push(Decision { id: id.clone(), previous, kept });
             state.put_off_sweep(id, if kept { KEEP } else { WEEK });
         }
+        Action::ArchiveMatching => {
+            let ids: Vec<_> = sweep.queue.iter().map(|(id, _)| id.clone()).collect();
+            let preview = super::bulk_archive::Preview::new(state, ids);
+            state.ask_to_archive_batch(preview);
+        }
         Action::Archive => {
             let id = sweep.queue[sweep.at].0.clone();
             sweep.confirming = Some(id.clone());
@@ -249,6 +266,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let mut row_text = std::mem::take(&mut state.sweep.row_text);
     page(ui, "sweep", 1120.0, |ui| {
         page_header(ui, &p, "Sweep", "Review workspaces quiet for at least a week.", |ui| {
+            let archive = TextButton::new(ButtonKind::Secondary, "Archive matching")
+                .enabled(state.sweep.queue.len() > 1 && !state.sweep.bulk.busy()
+                    && matches!(state.connection, ConnectionState::Connected(_)))
+                .show(ui, &p);
+            if clicked_alone(&archive) {
+                action = Some(Action::ArchiveMatching);
+            }
             key_cap(ui, &p, "Z");
             let undo = TextButton::new(ButtonKind::Ghost, "Undo").icon(Icon::Undo2)
                 .enabled(!state.sweep.undo.is_empty()).show(ui, &p);

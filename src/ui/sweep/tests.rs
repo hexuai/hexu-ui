@@ -230,3 +230,91 @@ fn the_session_tally_wraps_before_it_can_cover_progress() {
     assert!(bounds("1 reviewed").bottom() <= bounds("1 kept").top());
     out.drop_without_applying_deltas();
 }
+
+#[test]
+fn bulk_archive_preview_cancel_and_partial_undo() {
+    use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+
+    let mut page = Page::new(3);
+    let features = ServerFeatures {
+        workspace_archive_warnings: true,
+        workspace_archive_undo: true,
+        ..Default::default()
+    };
+    page.state.connection = ConnectionState::Connected(ServerInfo { features, ..Default::default() });
+    let agent = AgentSnapshot { id: "one".into(), workspace_id: Some("w0000".into()), status: "idle".into(), ..Default::default() };
+    page.state.agents.insert(agent.id.clone(), AgentEntry::from_snapshot(agent.clone(), None));
+    page.state.rebuild_sorted_agents();
+    page.state.rebuild_sorted_workspaces();
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    page.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+
+    for confirm in [false, true] {
+        let button = page.position("Archive matching");
+        page.click(button);
+        let inspect = std::iter::from_fn(|| sent.try_recv().ok()).find_map(|cmd| match cmd {
+            UiCommand::Ask(ask @ Ask::InspectArchive { .. }) => Some(ask),
+            _ => None,
+        }).expect("bulk inspection");
+        assert_eq!(page.state.loss_question.as_ref().unwrap().name, "3 workspaces and 1 agent");
+        assert_eq!(page.state.workspaces.len(), 3);
+        assert_eq!(page.state.agents.len(), 1);
+        page.state.take_answer(inspect, Ok(json!({"results": [
+            {"workspaceId":"w0000","warnings":[]},
+            {"workspaceId":"w0001","warnings":[]},
+            {"workspaceId":"w0002","warnings":[]},
+        ]})));
+        page.state.answer_loss_question(confirm);
+        if !confirm {
+            assert!(sent.try_recv().is_err());
+        }
+    }
+
+    let before = page.state.workspaces.clone();
+    let mut archived = 0;
+    while let Ok(cmd) = sent.try_recv() {
+        if let UiCommand::Ask(ask @ Ask::ArchiveWorkspace { .. }) = cmd {
+            let Ask::ArchiveWorkspace { workspace_id, force } = &ask else { unreachable!() };
+            assert!(!force);
+            let answer = if workspace_id == "w0002" { Err("Refused".into()) } else { Ok(json!({})) };
+            page.state.take_answer(ask, answer);
+            archived += 1;
+        }
+    }
+    assert_eq!(archived, 3);
+    assert_eq!(page.state.sweep.reviewed(), 2);
+    for id in ["w0000", "w0001"] {
+        event_tx.send(DaemonEvent::WorkspaceRemove {
+            id: id.into(), empty_project: None, removed_project_id: None,
+        }).unwrap();
+    }
+    event_tx.send(DaemonEvent::AgentRemove(agent.id.clone())).unwrap();
+    page.state.drain_daemon_events(&page.ctx);
+    assert_eq!(page.state.workspaces.len(), 1);
+    assert!(page.state.agents.is_empty());
+    let undo = std::mem::take(&mut page.state.sweep.bulk.offer);
+    assert_eq!(undo, ["w0000", "w0001"]);
+    assert!(page.state.toast.as_ref().unwrap().until > crate::time::Instant::now());
+    while sent.try_recv().is_ok() {}
+    page.state.send_bulk_archive(undo, true);
+    for expected in ["w0000", "w0001"] {
+        let Ok(UiCommand::Ask(ask @ Ask::UndoArchive { .. })) = sent.try_recv() else {
+            panic!("Undo must use the workspace restore command");
+        };
+        assert!(matches!(&ask, Ask::UndoArchive { workspace_id } if workspace_id == expected));
+        page.state.take_answer(ask, Ok(json!({"accepted": true})));
+    }
+    assert_eq!(page.state.sweep.reviewed(), 0);
+    assert!(matches!(sent.try_recv(), Ok(UiCommand::RefreshAll)));
+    assert!(page.state.sweep.bulk.offer.is_empty());
+    for id in ["w0000", "w0001"] {
+        event_tx.send(DaemonEvent::WorkspaceUpsert(before[id].clone())).unwrap();
+    }
+    event_tx.send(DaemonEvent::AgentUpsert(agent, None)).unwrap();
+    page.state.drain_daemon_events(&page.ctx);
+    assert_eq!(page.state.workspaces.len(), 3);
+    assert_eq!(page.state.agents["one"].snapshot.workspace_id.as_deref(), Some("w0000"));
+    page.pass(vec![]);
+    assert_eq!(page.state.sweep.queue.len(), 3);
+}

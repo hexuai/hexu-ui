@@ -687,7 +687,8 @@ pub(super) fn toast_rect(ctx: &egui::Context, state: &AppState) -> Option<Rect> 
 /// Shows the latest toast with its `pivot` at `anchor`. It stays while the pointer rests on it.
 pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2, pivot: Align2) {
     const FADE: f32 = 0.15;
-    let undoable = state.toast_undo.is_some();
+    let bulk_undo = !state.sweep.bulk.offer.is_empty();
+    let undoable = bulk_undo || state.toast_undo.is_some();
     // An open menu is in use, so the toast stays behind it.
     let is_behind = egui::Popup::is_any_open(ctx);
     let Some(toast) = &mut state.toast else {
@@ -696,13 +697,16 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
     let now = Instant::now();
     let place = ctx.memory(|m| m.area_rect(toast_area())).filter(|_| toast.appeared < now);
     let pointed = ctx.pointer_latest_pos().zip(place).is_some_and(|(at, place)| place.contains(at));
-    if pointed && !is_behind && (toast.held || now < toast.until) {
+    if bulk_undo {
+        toast.held = false;
+    } else if pointed && !is_behind && (toast.held || now < toast.until) {
         toast.held = true;
     } else if std::mem::take(&mut toast.held) {
         toast.until = toast.until.max(now + Duration::from_secs(2));
     }
     if !toast.held && now >= toast.until {
         state.toast = None;
+        state.sweep.bulk.offer.clear();
         return;
     }
     let remaining = if toast.held { f32::INFINITY } else { (toast.until - now).as_secs_f32() };
@@ -855,8 +859,13 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
     } else if dismiss {
         state.toast = None;
     }
-    if undo && let Some(workspace_id) = state.toast_undo.take() {
-        state.undo_archive(workspace_id);
+    if undo {
+        if bulk_undo {
+            let ids = std::mem::take(&mut state.sweep.bulk.offer);
+            state.send_bulk_archive(ids, true);
+        } else if let Some(workspace_id) = state.toast_undo.take() {
+            state.undo_archive(workspace_id);
+        }
     }
 }
 

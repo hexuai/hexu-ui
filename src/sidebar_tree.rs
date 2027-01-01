@@ -205,6 +205,7 @@ pub struct WorkspaceRowLoc {
 #[derive(Clone, Debug, Default)]
 pub struct SidebarTree {
     rows: Vec<SidebarRow>,
+    path_suffixes: HashMap<String, String>,
     fingerprint: Option<u64>,
     dirty: bool,
     /// Parent collapse key for nested project groups (used for folded CPU rollup).
@@ -368,6 +369,10 @@ impl SidebarTree {
         let agents = state.agents_in(ws_id);
         let meta = build_workspace_meta(state, ws, agents, loc.naming);
         let title_str = workspace_row_title(state, ws, loc.naming);
+        let title_str = match self.path_suffixes.get(ws_id) {
+            Some(suffix) => Cow::Owned(format!("{title_str} · {suffix}")),
+            None => title_str,
+        };
         if let SidebarRowKind::Workspace {
             workspace_id,
             title,
@@ -553,6 +558,7 @@ impl SidebarTree {
             ^ ((state.config.list_subagents as u64) << 2)
             ^ ((nested as u64) << 1)
             ^ (state.sidebar_filter.len() as u64)
+            ^ ((state.config.workspace_names as u64) << 56)
             ^ state.provider_subagents_version.wrapping_mul(0x517c_c1b7_2722_0a95);
         // The sections go by age.
         let fast_fp = if state.sidebar_grouping == SidebarGrouping::ByActivity {
@@ -570,6 +576,9 @@ impl SidebarTree {
 
     fn rebuild(&mut self, state: &AppState, nested: bool) {
         self.rows.clear();
+        self.path_suffixes = crate::ui::bulk_archive::path_suffixes(state.workspaces.values().map(|ws| {
+            (ws.id.as_str(), ws.sidebar_name(state.config.workspace_names), ws.directory())
+        }));
         self.pinned_section = 0..0;
         self.project_parents.clear();
         self.ws_group_ranges.clear();
@@ -578,6 +587,14 @@ impl SidebarTree {
         if !state.workspaces.is_empty() || !state.empty_projects.is_empty() {
             self.rows.reserve(state.sorted_workspace_ids.len() + 32);
             self.rebuild_from_workspaces(state, nested);
+            for row in &mut self.rows {
+                if let SidebarRowKind::Workspace { workspace_id, title, .. } = &mut row.kind
+                    && let Some(suffix) = self.path_suffixes.get(workspace_id)
+                {
+                    title.push_str(" · ");
+                    title.push_str(suffix);
+                }
+            }
         } else {
             self.rows.reserve(state.listed_agent_ids.len() + 32);
             self.rebuild_from_agents(state, nested);

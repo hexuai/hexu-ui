@@ -5,6 +5,7 @@ pub mod agent_graph;
 pub(crate) mod arena;
 pub mod better_paseo;
 pub mod browser;
+pub mod bulk_archive;
 #[cfg(hexu_ui_ghostty)]
 mod cell_lines;
 pub mod command_center;

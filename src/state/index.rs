@@ -591,6 +591,8 @@ impl AppState {
         };
         if old_ws.project_id != ws.project_id
             || old_ws.project_root_path != ws.project_root_path
+            || old_ws.directory() != ws.directory()
+            || old_ws.sidebar_name(self.config.workspace_names) != ws.sidebar_name(self.config.workspace_names)
             || old_ws.pinned_at.is_some() != ws.pinned_at.is_some()
         {
             return Err(ws);

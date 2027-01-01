@@ -2,12 +2,13 @@
 
 use crate::ask::Ask;
 use crate::client::{NOT_CONNECTED, UiCommand};
-use crate::display::{plural, single_line_summary};
+use crate::display::{home_relative, plural, single_line_summary};
 use crate::icons::Icon;
 use crate::processes::terminal_is_idle;
 use crate::protocol::BackgroundWorkItem;
 use crate::state::{AppState, ConnectionState};
 use crate::toast::Toast;
+use crate::ui::bulk_archive::Preview;
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
 use std::path::Path;
@@ -19,6 +20,7 @@ pub enum Removal {
     /// The tab of an agent. The agent stays, and its background work is stopped.
     Tab(String),
     Workspace(String),
+    Workspaces(Preview),
     Project(String),
     Terminal(String),
 }
@@ -26,7 +28,7 @@ pub enum Removal {
 impl Removal {
     pub const fn verb(&self) -> &'static str {
         match self {
-            Self::Agent(_) | Self::Workspace(_) => "Archive",
+            Self::Agent(_) | Self::Workspace(_) | Self::Workspaces(_) => "Archive",
             Self::Project(_) => "Remove",
             Self::Tab(_) | Self::Terminal(_) => "Close",
         }
@@ -99,6 +101,24 @@ impl Loss {
             _ => Self::other(message.to_owned()),
         }
     }
+}
+
+fn add_workspace_warnings(
+    workspaces: &std::collections::HashMap<String, crate::protocol::WorkspaceDescriptor>,
+    id: &str,
+    losses: &mut Vec<Loss>,
+    warnings: Vec<Loss>,
+) {
+    if warnings.is_empty() {
+        return;
+    }
+    let label = workspaces.get(id).map_or_else(|| id.to_owned(), |ws| {
+        format!("{} · {}", ws.display_name(), home_relative(Path::new(ws.directory())))
+    });
+    losses.extend(warnings.into_iter().map(|mut warning| {
+        warning.workspace = Some(label.clone());
+        warning
+    }));
 }
 
 fn running_agents(count: usize) -> String {
@@ -180,7 +200,7 @@ fn check_terminal(terminal_id: String, ctx: egui::Context) -> Option<Receiver<bo
 impl LossQuestion {
     pub fn confirm_label(&self) -> &'static str {
         match self.removal {
-            Removal::Agent(_) | Removal::Workspace(_)
+            Removal::Agent(_) | Removal::Workspace(_) | Removal::Workspaces(_)
                 if self.losses.iter().any(|loss| loss.icon == Icon::Trash) =>
             {
                 "Archive and delete files"
@@ -335,10 +355,49 @@ impl AppState {
         std::mem::take(&mut self.restart_requested) || paused && self.restarts_by_itself() && is_settled
     }
 
+    pub(crate) fn ask_to_archive_batch(&mut self, preview: Preview) {
+        if self.loss_question.is_some() || self.sweep.bulk.busy() || preview.ids.is_empty()
+            || !matches!(self.connection, ConnectionState::Connected(_))
+        {
+            return;
+        }
+        self.sweep.bulk.force.clear();
+        let name = preview.summary();
+        let mut losses = Vec::new();
+        let checks = self.features().workspace_archive_warnings;
+        if !checks {
+            let mut working = std::collections::HashMap::new();
+            for agent in self.agents.values().filter(|agent| !agent.snapshot.is_finished()) {
+                if let Some(id) = agent.snapshot.workspace_id.as_deref() {
+                    *working.entry(id).or_insert(0) += 1;
+                }
+            }
+            for id in &preview.ids {
+                let warnings = self.seen_losses_with(id, working.get(id.as_str()).copied().unwrap_or(0));
+                if !warnings.is_empty() {
+                    self.sweep.bulk.force.insert(id.clone());
+                    add_workspace_warnings(&self.workspaces, id, &mut losses, warnings);
+                }
+            }
+        }
+        let workspace_ids = preview.ids.clone();
+        let removal = Removal::Workspaces(preview);
+        self.loss_question = Some(LossQuestion {
+            removal: removal.clone(), name, losses, kept: None, checking: checks.then(Instant::now), idle: None,
+        });
+        if checks && !self.try_send_cmd(UiCommand::Ask(Ask::InspectArchive { removal, workspace_ids })) {
+            self.loss_question = None;
+            self.show_toast(Toast::warning("Not archived").detail(NOT_CONNECTED));
+        }
+    }
+
     /// Archives a workspace, after a question if that stops work or deletes files.
     pub fn ask_to_archive_workspace(&mut self, workspace_id: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             self.show_toast(Toast::warning("Workspace not archived").detail(NOT_CONNECTED));
+            return;
+        }
+        if self.sweep.bulk.contains(&workspace_id) {
             return;
         }
         let Some(workspace) = self.workspaces.get(&workspace_id) else {
@@ -443,6 +502,15 @@ impl AppState {
             Ok(answer) => {
                 for id in workspace_ids {
                     let mut losses = read_losses(&answer, id);
+                    if matches!(removal, Removal::Workspaces(_)) {
+                        // Only a warning from a completed, successful check authorizes force.
+                        let hazard = losses.iter().any(|loss| matches!(loss.icon, Icon::Trash | Icon::CircleStop));
+                        if hazard {
+                            self.sweep.bulk.force.insert(id.clone());
+                        }
+                        add_workspace_warnings(&self.workspaces, id, &mut question.losses, losses);
+                        continue;
+                    }
                     if let (Removal::Project(_), Some(workspace)) = (removal, self.workspaces.get(id)) {
                         for loss in &mut losses {
                             loss.workspace = Some(workspace.display_name().to_owned());
@@ -478,6 +546,16 @@ impl AppState {
             Removal::Agent(agent_id) => self.archive_agent(agent_id),
             Removal::Tab(agent_id) => self.stop_work_and_close_tab(agent_id),
             Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, !question.losses.is_empty()),
+            Removal::Workspaces(preview) => {
+                let current = preview.recheck(self);
+                if current == preview {
+                    self.send_bulk_archive(current.ids, false);
+                } else if current.ids.is_empty() {
+                    self.show_toast(Toast::warning("No matching workspaces left"));
+                } else {
+                    self.ask_to_archive_batch(current);
+                }
+            }
             Removal::Project(project_id) => {
                 if !self.pending_project_removals.insert(project_id.clone()) {
                     return;
@@ -549,7 +627,10 @@ impl AppState {
 
     /// What this window knows would be lost with a workspace. An older daemon does not say.
     fn seen_losses(&self, workspace_id: &str) -> Vec<Loss> {
-        let working = self.unfinished_in(workspace_id);
+        self.seen_losses_with(workspace_id, self.unfinished_in(workspace_id))
+    }
+
+    fn seen_losses_with(&self, workspace_id: &str, working: usize) -> Vec<Loss> {
         let mut losses = Vec::new();
         let workspace = self.workspaces.get(workspace_id);
         let changes = workspace

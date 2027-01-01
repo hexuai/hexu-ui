@@ -311,19 +311,34 @@ impl AppState {
                         };
                         if let Some(path) = path {
                             let path = home_relative(Path::new(path));
-                            match reason.filter(|r| !r.is_empty()) {
-                                Some(reason) => self.show_toast(
-                                    Toast::warning(format!("Workspace archived, but its folder is still there: {path}"))
-                                        .detail(reason),
-                                ),
-                                None => self.show_toast(Toast::warning(format!(
-                                    "Workspace archived, but its folder is still there: {path}"
-                                ))),
+                            let reason = reason.filter(|r| !r.is_empty());
+                            if self.sweep.bulk.contains(&workspace_id) {
+                                let warning = format!("Folder left behind: {path}");
+                                self.sweep.bulk.warning.get_or_insert_with(|| match reason {
+                                    Some(reason) => format!("{warning}. {reason}"),
+                                    None => warning,
+                                });
+                            } else {
+                                match reason {
+                                    Some(reason) => self.show_toast(
+                                        Toast::warning(format!("Workspace archived, but its folder is still there: {path}"))
+                                            .detail(reason),
+                                    ),
+                                    None => self.show_toast(Toast::warning(format!(
+                                        "Workspace archived, but its folder is still there: {path}"
+                                    ))),
+                                }
                             }
                         }
                     }
+                    self.take_bulk_archive_reply(&workspace_id, false, Ok(()));
                 }
                 Err(reason) => {
+                    if self.sweep.bulk.contains(&workspace_id)
+                        && self.take_bulk_archive_reply(&workspace_id, false, Err(reason.clone()))
+                    {
+                        return;
+                    }
                     if self.toast_undo.as_deref() == Some(workspace_id.as_str()) {
                         self.toast_undo = None;
                     }
@@ -339,11 +354,19 @@ impl AppState {
             },
             Ask::UndoArchive { workspace_id } => {
                 let accepted = output.as_ref().is_ok_and(|a| a.get("accepted") == Some(&Value::Bool(true)));
+                let result = if accepted { Ok(()) } else {
+                    Err(output.err().unwrap_or_else(|| "The host could not restore it".to_owned()))
+                };
+                if self.sweep.bulk.contains(&workspace_id)
+                    && self.take_bulk_archive_reply(&workspace_id, true, result.clone())
+                {
+                    return;
+                }
                 if accepted {
                     self.open_when_back = Some(workspace_id);
                     self.show_toast(Toast::done("Workspace restored"));
                 } else {
-                    let reason = output.err().unwrap_or_else(|| "it is gone".to_owned());
+                    let reason = result.unwrap_err();
                     self.show_toast(Toast::failed("Workspace not restored").detail(reason));
                 }
             }
@@ -557,6 +580,7 @@ impl AppState {
         self.daybreak_in_flight.clear();
         self.pending_project_removals.clear();
         self.toast_undo = None;
+        self.sweep.bulk.offer.clear();
         if self.loss_question.take().is_some_and(|q| q.checking.is_some()) {
             self.show_toast(Toast::failed("Not archived").detail("The connection dropped before the check was done"));
         }
