@@ -260,7 +260,7 @@ pub fn triage_prompt(facts: &Facts) -> String {
 
 fn add_component_source(text: &mut String, component: Component) {
     text.push_str(match component {
-        Component::HexuUi => "- App source: `source/native/hexu-ui/`.\n",
+        Component::HexuUi => "- App source: `source/`.\n",
         Component::Paseo => "",
         Component::Hexu => "- hexu CLI source: `source/src/hexu/`. Test there with `cargo test --locked`.\n",
     });
@@ -300,7 +300,7 @@ fn add_sandbox(text: &mut String, confined: bool, refused: bool) {
     }
     text.push_str(
         "- You work in a sandbox: commands have no network, write only in this folder, and do not see the rest of the home folder. \
-         Dependencies of `source/native/hexu-ui` are downloaded and cargo is set to offline. Leave the sandbox as it is. \
+         Dependencies of `source/` are downloaded and cargo is set to offline. Leave the sandbox as it is. \
          Builds run on this computer, even where the repository asks for another, so build and test only what you need.\n",
     );
     text.push_str(if refused {

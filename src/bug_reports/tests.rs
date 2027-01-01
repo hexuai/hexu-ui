@@ -308,6 +308,18 @@ impl App {
 }
 
 #[test]
+fn bug_report_settings_use_the_split_ui_repository() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.repository, "maci0/hexu-ui");
+    settings.repository = "maci0/hexu".into();
+    settings.clamp();
+    assert_eq!(settings.repository, "maci0/hexu-ui");
+    settings.repository = "example/desktop".into();
+    settings.clamp();
+    assert_eq!(settings.repository, "example/desktop");
+}
+
+#[test]
 fn settings_that_make_no_sense_are_repaired() {
     let text = r#"{"cause": "off", "fix": "off", "pull": "automatic", "repository": "a;b", "daily": 900, "minutes": 0}"#;
     let mut settings: Settings = serde_json::from_str(text).expect("settings");
