@@ -73,6 +73,16 @@ pub(super) fn check(phase: &str, state: &AppState, ctx: &egui::Context) {
             assert_eq!(state.explorer.active_tab, ExplorerTab::Memory);
             assert!(!state.manager_available());
             assert!(!state.manager_row_visible());
+            assert!(!state.manager_install_busy());
+            assert!(
+                !state
+                    .plugins
+                    .iter()
+                    .any(|plugin| crate::plugins::same_plugin_id(
+                        &plugin.id,
+                        crate::manager::PLUGIN
+                    ))
+            );
         }
         "sortie" => {
             assert_eq!(state.explorer.active_tab, ExplorerTab::Sortie);
