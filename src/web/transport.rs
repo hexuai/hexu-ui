@@ -251,6 +251,7 @@ enum PendingReq {
     FetchCheckoutStatus,
     SendMessage(String),
     CreateAgent,
+    PluginStorage(String),
 }
 
 pub struct LiveWsBackend {
@@ -347,6 +348,11 @@ impl LiveWsBackend {
                 self.connect(tx, ctx);
             }
             UiCommand::SteerQueue(request) => self.send_raw(&request.encode()),
+            UiCommand::PluginStorage { request_id, plugin_id, operation } => {
+                self.send_raw(&crate::client::encode_plugin_storage(&request_id, &plugin_id, &operation));
+                self.pending.retain(|_, pending| !matches!(pending, PendingReq::PluginStorage(_)));
+                self.pending.insert(request_id, PendingReq::PluginStorage(plugin_id));
+            }
             UiCommand::RefreshAll => {
                 self.request_snapshots();
             }
@@ -720,6 +726,23 @@ impl LiveWsBackend {
                     let reason = msg.get("error").and_then(Value::as_str)
                         .unwrap_or("Invalid daemon settings response");
                     let _ = tx.send(DaemonEvent::DaemonConfigSaveFailed { error: reason.to_owned(), profiles: false });
+                }
+            }
+            "plugin.storage.manage.response" => {
+                if let Ok(reply) = serde_json::from_value::<crate::protocol::plugin_storage::Reply>(msg.clone()) {
+                    self.pending.remove(&reply.request_id);
+                    let _ = tx.send(DaemonEvent::PluginStorage(reply));
+                }
+            }
+            "rpc_error" => {
+                if let Some(request_id) = msg.get("requestId").and_then(Value::as_str)
+                    && matches!(self.pending.get(request_id), Some(PendingReq::PluginStorage(_)))
+                    && let Some(PendingReq::PluginStorage(plugin_id)) = self.pending.remove(request_id)
+                {
+                    let error = msg.get("error").and_then(Value::as_str).unwrap_or("Plugin storage request failed");
+                    let _ = tx.send(DaemonEvent::PluginStorage(crate::protocol::plugin_storage::Reply {
+                        request_id: request_id.to_owned(), plugin_id, result: None, error: Some(error.to_owned()),
+                    }));
                 }
             }
             "get_providers_snapshot_response" | "providers_snapshot_update"

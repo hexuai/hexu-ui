@@ -458,6 +458,7 @@ pub struct PluginsView<'a> {
     pub catalog: &'a [PluginCatalogEntry],
     pub logs: &'a HashMap<String, Vec<PluginLogEntry>>,
     pub aot: &'a AotPluginHost,
+    pub(crate) storage: Option<super::plugin_settings::storage::View<'a>>,
 }
 
 /// Voice state passed into Settings → Voice (borrows `DaemonConfig` via `DaemonView`).
@@ -496,6 +497,7 @@ pub struct SettingsAction {
     pub install_hexu_ui_skills: bool,
     pub install_hexu_skills: bool,
     pub plugin_action: Option<PluginAction>,
+    pub(crate) plugin_storage: Option<(String, crate::state::plugin_storage::Action)>,
     pub bug_report: Option<crate::bug_reports::Action>,
     pub clipboard_sync_changed: bool,
     pub clipboard_sync_toggle_pause: bool,
@@ -4295,7 +4297,7 @@ mod tests {
                         serde_json::from_value(json!({"id": "shared-board", "enabled": false, "status": "disabled"})).unwrap();
                     let plugins = PluginsView {
                         connected: true, manager_install: None, repo_host: None, workspace_folder: None, gallery: &gallery,
-                        features: Default::default(), plugins: &[board], catalog: &[], logs: &logs, aot: &aot,
+                        features: Default::default(), plugins: &[board], catalog: &[], logs: &logs, aot: &aot, storage: None,
                     };
                     show_experimental_section(ui, config, &p, &Default::default(), plugins, &mut action);
                 });

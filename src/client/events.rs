@@ -404,6 +404,7 @@ pub enum DaemonEvent {
     TerminalEnded { generation: u64, error: Option<String> },
     McpClientReply { request_id: String, reply: super::mcp::Reply },
     PluginsListed(Vec<PluginListItem>),
+    PluginStorage(crate::protocol::plugin_storage::Reply),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
     PluginLogsLoaded {
         plugin_id: String,

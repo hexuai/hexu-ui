@@ -422,6 +422,7 @@ impl AppState {
                     self.reconnecting = false;
                     self.host_presence.clear();
                     self.question_queue.reset();
+                    self.plugin_storage = Default::default();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sync_port_forward_connection();
                     self.sortie_running = None;
@@ -2338,6 +2339,7 @@ impl AppState {
                         ctx.request_repaint();
                     }
                 }
+                DaemonEvent::PluginStorage(reply) => self.receive_plugin_storage(ctx, reply),
                 DaemonEvent::PluginsListed(list) => {
                     self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
                     self.gallery.revision = Default::default();

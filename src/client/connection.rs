@@ -1185,6 +1185,10 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         _ => None,
                                     };
                                     let request_id = next_req_id("send");
+                                    if let UiCommand::PluginStorage { request_id, .. } = &other {
+                                        requests.mutations.retain(|_, cmd| !matches!(cmd, UiCommand::PluginStorage { .. }));
+                                        requests.mutations.insert(request_id.clone(), other.clone());
+                                    }
                                     if matches!(&other,
                                         UiCommand::CloseTerminal { .. }
                                         | UiCommand::CreateFork { .. }

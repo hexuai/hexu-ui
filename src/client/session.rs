@@ -679,6 +679,11 @@ pub(super) fn handle_inbound_session_value(
                 }
             }
         }
+        "plugin.storage.manage.response" => {
+            if let Ok(reply) = serde_json::from_value(payload.clone()) {
+                emit(tx, ctx, DaemonEvent::PluginStorage(reply));
+            }
+        }
         "plugin.list.response" => {
             if let Some(list_val) = payload.get("plugins")
                 && let Some(list) = readable::<PluginListItem>(list_val)

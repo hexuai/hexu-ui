@@ -16,6 +16,7 @@ mod history;
 mod index;
 mod permissions;
 mod plugins;
+pub(crate) mod plugin_storage;
 pub(crate) use plugins::sortie_manager_link;
 mod profiles;
 mod resources;
@@ -588,6 +589,7 @@ pub struct AppState {
     pub gallery: crate::plugins::Gallery,
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
+    pub(crate) plugin_storage: plugin_storage::Panel,
     pub subscriptions: SubscriptionsStateView,
     pub subscriptions_refreshing: bool,
     pub subscriptions_revision: u64,
@@ -987,6 +989,7 @@ impl AppState {
             gallery: Default::default(),
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
+            plugin_storage: Default::default(),
             subscriptions: SubscriptionsStateView::default(),
             subscriptions_refreshing: false,
             subscriptions_revision: 0,
@@ -1748,6 +1751,7 @@ impl AppState {
         self.board = Default::default();
         self.cua = Default::default();
         self.plugin_logs.clear();
+        self.plugin_storage = Default::default();
         self.daemon_config = None;
         self.profile_revision += 1;
         self.new_workspace.clear_profile();

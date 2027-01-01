@@ -26,6 +26,8 @@ pub(super) fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::
 }
 
 pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    state.poll_plugin_storage(ui.ctx());
+    let storage_local = state.is_local_host() && !cfg!(target_arch = "wasm32");
     let manager_install = state.manager_install_available().then(|| state.manager_install_busy());
     let profile_controls = state.daemon_drafts.profiles.controls_key()
         .filter(|_| state.supports_profiles())
@@ -156,6 +158,12 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             catalog: &state.plugin_catalog,
             logs: &state.plugin_logs,
             aot: &state.aot_plugins,
+            storage: Some(super::plugin_settings::storage::View {
+                panel: &state.plugin_storage,
+                local: storage_local,
+                connected: tone == ConnectionTone::Connected,
+                available: tone == ConnectionTone::Connected && (features.plugin_storage || storage_local),
+            }),
         },
         settings::LanConnectionView {
             computer,
@@ -233,6 +241,9 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if action.install_hexu_skills {
         state.send_cmd(UiCommand::ReconcileAgentSkills);
+    }
+    if let Some((id, storage)) = action.plugin_storage {
+        state.manage_plugin_storage(ui.ctx(), id, storage);
     }
     if let Some(pa) = action.plugin_action {
         match pa {

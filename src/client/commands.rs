@@ -278,6 +278,11 @@ pub enum UiCommand {
         data: String,
     },
     PluginList,
+    PluginStorage {
+        request_id: String,
+        plugin_id: String,
+        operation: crate::protocol::plugin_storage::Operation,
+    },
     McpPreview { request_id: String, source: super::mcp::Source },
     McpProbe { request_id: String, preview_id: String, index: usize },
     PluginEnable {
@@ -483,6 +488,11 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             DaemonEvent::ArenaCreated { request_id, agent: None, error: Some(error()) }
         }
         UiCommand::ArenaRead { request_id, .. } => DaemonEvent::ArenaRead { request_id, result: Err(error()) },
+        UiCommand::PluginStorage { request_id, plugin_id, .. } => {
+            DaemonEvent::PluginStorage(crate::protocol::plugin_storage::Reply {
+                request_id, plugin_id, result: None, error: Some(error()),
+            })
+        }
         UiCommand::PluginRpc { plugin_id, method, input } => DaemonEvent::PluginRpcFailed {
             refresh_usage: is_subscriptions_usage_refresh(&plugin_id, &method, &input),
             plugin_id,
@@ -656,6 +666,19 @@ pub(super) fn encode_explorer_prefetch(id: u64, cwd: &str, path: &str, directory
         message["maxBytes"] = json!(crate::state::MAX_PREFETCH_FILE_BYTES);
     }
     crate::protocol::wrap_session(message)
+}
+
+pub(crate) fn encode_plugin_storage(
+    request_id: &str,
+    plugin_id: &str,
+    operation: &crate::protocol::plugin_storage::Operation,
+) -> String {
+    crate::protocol::wrap_session(serde_json::json!({
+        "type": "plugin.storage.manage.request",
+        "requestId": request_id,
+        "pluginId": plugin_id,
+        "operation": operation,
+    }))
 }
 
 pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
@@ -845,6 +868,9 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             "type": "mcp.client.probe.request", "requestId": request_id, "previewId": preview_id, "index": index,
         }))),
         UiCommand::PluginList => Some(build_plugin_list(&next_req_id("plist"))),
+        UiCommand::PluginStorage { request_id, plugin_id, operation } => {
+            Some(encode_plugin_storage(&request_id, &plugin_id, &operation))
+        }
         UiCommand::PluginEnable { plugin_id } => {
             Some(build_plugin_enable(send_id, &plugin_id))
         }
