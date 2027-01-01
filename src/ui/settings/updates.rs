@@ -1033,6 +1033,7 @@ pub(crate) mod tests {
         }
         let local = Local {
             report: Report {
+                findings: Vec::new(),
                 prefix: "/home/me/.local".into(),
                 tag: Some(tag.into()),
                 home: "/home/me/.paseo".into(),
