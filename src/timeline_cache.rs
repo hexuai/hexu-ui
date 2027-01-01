@@ -1693,6 +1693,7 @@ pub(super) fn worker_loop(
 ) {
     perf::boost_io_thread_priority();
     let mut state = WorkerState::new(paths, queries, local_db_ready);
+    let mut local_write: Option<PersistRequest> = None;
 
     loop {
         let (work, active_server_key, server_id, is_local, ctx) = {
@@ -1705,6 +1706,18 @@ pub(super) fn worker_loop(
                         .remove(&(req.server_key.clone(), req.agent_id.clone()));
                     break (
                         WorkItem::Urgent(req),
+                        guard.server_key.clone(),
+                        guard.server_id.clone(),
+                        guard.is_local,
+                        guard.ctx.clone(),
+                    );
+                }
+                // Let urgent reads interrupt cache writes without retaining an unbounded queue.
+                if let Some(req) = local_write.take()
+                    && req.server_key == guard.server_key
+                {
+                    break (
+                        WorkItem::Persist(vec![req]),
                         guard.server_key.clone(),
                         guard.server_id.clone(),
                         guard.is_local,
@@ -1794,7 +1807,7 @@ pub(super) fn worker_loop(
                         ctx.request_repaint();
                     }
                     if let Some(persist) = persist {
-                        state.persist_batch(vec![persist], &active_server_key, server_id.as_deref(), is_local);
+                        local_write = Some(persist);
                     }
                 }
             }
@@ -1826,7 +1839,7 @@ pub(super) fn worker_loop(
                             ctx.request_repaint();
                         }
                         if let Some(persist) = persist {
-                            state.persist_batch(vec![persist], &active_server_key, server_id.as_deref(), is_local);
+                            local_write = Some(persist);
                         }
                     }
                 }
@@ -4221,11 +4234,18 @@ mod tests {
         let blobs_dir = cache_blobs_dir(paths.cache_db.as_deref().unwrap());
         let blob = std::fs::read_dir(blobs_dir).unwrap().next().unwrap().unwrap().path();
         std::fs::write(blob, [CACHE_FORMAT_VERSION_RAW, 0]).unwrap();
-        let (_, repaired) = worker.load_page(&req, None, true).unwrap();
-        assert!(repaired.is_some());
+        let (page, repaired) = worker.load_page(&req, None, true).unwrap();
         assert_eq!(worker.stats.disk.errors, 1);
+        let write = local_persist(&req, &page, repaired).unwrap();
+        worker.persist_batch(vec![write], &req.server_key, None, true);
 
-        daemon.execute_batch("UPDATE timeline_scopes SET active_count = 0, next_seq = 10;").unwrap();
+        daemon.execute_batch("UPDATE timeline_scopes SET epoch = 'new-epoch';").unwrap();
+        let (page, version) = worker.load_page(&req, None, true).unwrap();
+        assert_eq!(page.end.as_ref().unwrap().epoch, "new-epoch");
+        let write = local_persist(&req, &page, version).unwrap();
+        worker.persist_batch(vec![write], &req.server_key, None, true);
+
+        daemon.execute_batch("UPDATE timeline_scopes SET active_count = 0;").unwrap();
         assert!(worker.load_page(&req, None, true).is_none());
     }
 
