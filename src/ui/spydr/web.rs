@@ -402,9 +402,9 @@ impl Stage {
             focus: hovered.or(scene.selected),
             zoom: camera.zoom,
             camera,
-            // Without motion the lights stand still.
-            time: if moves { time } else { 0.0 },
-            moves,
+            // At rest everything holds one pose, also when the pointer asks for a frame.
+            time: if moves && is_alive { time } else { 0.0 },
+            moves: moves && is_alive,
             outline: scene.mode.outline(),
         };
         if let Some(texture) = scene.texture {
@@ -790,7 +790,7 @@ fn goal(scene: &Scene<'_>, node: &Node, bee: &Wanted, time: f64, zoom: f32) -> G
     let (x, hovers) = match bee.mood {
         Mood::Busy => (reach * hop(egui::lerp(5.2..=2.3, bee.energy)), false),
         Mood::Idle if bee.who == Who::Queen => (0.0, false),
-        Mood::Idle => (0.34, true),
+        Mood::Idle => (0.34, false),
         Mood::Asks => (if bee.who == Who::Queen { 0.0 } else { 0.26 + 0.3 * seat(bee.who) as f32 }, false),
         Mood::Rests => (if bee.who == Who::Queen { 0.0 } else { -0.34 }, false),
         Mood::Cheers => (0.0, bee.who != Who::Queen),
@@ -801,7 +801,7 @@ fn goal(scene: &Scene<'_>, node: &Node, bee: &Wanted, time: f64, zoom: f32) -> G
     let slope = if x == 0.0 { 0.0 } else { slope };
     let out = vec2(slope.sin(), -slope.cos());
     let looks_left = match bee.mood {
-        Mood::Idle => (time as f32 * 0.19 + seed).fract() < 0.4,
+        Mood::Idle => seed < 0.4,
         _ => x > 0.0,
     };
     let sway = if hovers { vec2((time * 1.3 + f64::from(seed) * 9.0).sin() as f32 * 3.0, (time * 2.3).sin() as f32 * 2.4) * size } else { Vec2::ZERO };
