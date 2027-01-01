@@ -656,10 +656,15 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
         };
     });
     if mode != state.config.agent_graph_mode {
+        if !matches!(
+            (state.config.agent_graph_mode, mode),
+            (GraphMode::Classic, GraphMode::Spydr) | (GraphMode::Spydr, GraphMode::Classic)
+        ) {
+            graph.view.playing = false;
+            graph.view.time = None;
+        }
         state.config.agent_graph_mode = mode;
         state.config.save();
-        graph.view.playing = false;
-        graph.view.time = None;
         state.changes.pane(crate::pane::Pane::Page);
         ui.ctx().request_repaint();
     }
