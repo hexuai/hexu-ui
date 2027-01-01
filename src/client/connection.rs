@@ -1544,6 +1544,8 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                     if matches!(
                         ask,
                         Ask::PairingOffer(_)
+                            | Ask::ListRemoteDevices(_)
+                            | Ask::RevokeRemoteDevice { .. }
                             | Ask::PluginRegistry
                             | Ask::CheckPluginUpdates
                             | Ask::UpdatePlugin { .. }

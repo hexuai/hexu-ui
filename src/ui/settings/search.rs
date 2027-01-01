@@ -190,6 +190,7 @@ const GROUPS: &[Destination] = &[
     group(Git, "Worktrees", "worktree root directory folder path managed"),
     group(Connection, "Connection", "daemon websocket ws wss url host port address pairing link password save reconnect status fingerprint default 6767"),
     group(Connection, "Pair another device", "show pairing qr code copy link phone scan relay"),
+    group(Connection, "Paired devices", "revoke access credential"),
     group(
         Connection,
         "Clipboard sync",
@@ -590,6 +591,7 @@ mod tests {
             ("starts per second", "Git", Expert),
             ("websocket port", "Connection", Standard),
             ("pairing qr", "Pair another device", Standard),
+            ("revoke device", "Paired devices", Standard),
             ("network scan", "On this network", Standard),
             ("leave out credentials", "Clipboard sync", Standard),
             ("clipboard access tokens", "Clipboard sync", Standard),

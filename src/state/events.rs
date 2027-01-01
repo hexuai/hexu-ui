@@ -275,6 +275,7 @@ impl AppState {
                     self.reconnecting = false;
                     self.host_presence.clear();
                     self.pairing.hide();
+                    self.remote_devices.reset();
                     self.abort_dictation_on_connection_change(Some(ctx), None);
                     if self.last_connected_hostname.is_some() {
                         self.processes.recover_qos(ctx);
@@ -391,6 +392,7 @@ impl AppState {
                     self.pending_previous_turn = None;
                     self.steer_queue = Default::default();
                     self.pairing.hide();
+                    self.remote_devices.reset();
                     self.daemon_status = None;
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
                     if was_connecting
