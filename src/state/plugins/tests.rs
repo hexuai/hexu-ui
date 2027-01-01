@@ -72,6 +72,13 @@ fn changes_refresh_only_the_affected_aot_sections() {
     assert!(Arc::ptr_eq(&workspaces, state.aot_feed.workspaces.as_ref().unwrap()));
     state.workspaces.get_mut("w").unwrap().status = "running".into();
     assert_eq!(feed_json(&mut state)["workspaces"]["w"]["status"], "running");
+    state.workspaces.get_mut("w").unwrap().status = "idle".into();
+    assert_eq!(feed_json(&mut state)["workspaces"]["w"]["status"], "idle");
+    let agent = &mut state.agents.get_mut("a").unwrap().snapshot;
+    agent.workspace_id = Some("w".into());
+    agent.status = "running".into();
+    state.rebuild_sorted_agents();
+    assert_eq!(feed_json(&mut state)["workspaces"]["w"]["status"], "running");
 
     state.aliases.revision = "r1".into();
     state.aliases.aliases.insert("a".into(), "do work".into());
@@ -100,7 +107,9 @@ fn changes_refresh_only_the_affected_aot_sections() {
     let online = feed_json(&mut state);
     assert_eq!(online["host"], json!({"serverId":"h","id":"h","label":"Local","status":"online"}));
     state.connection = ConnectionState::Disconnected(String::new());
-    assert_eq!(feed_json(&mut state)["hosts"][0]["status"], "offline");
+    let offline = feed_json(&mut state);
+    assert_eq!(offline["host"]["status"], "offline");
+    assert!(offline["hosts"].as_array().unwrap().contains(&offline["host"]));
     let theme = feed_json(&mut state)["theme"].clone();
     state.palette.status_danger = egui::Color32::BLUE;
     assert_ne!(feed_json(&mut state)["theme"], theme);
