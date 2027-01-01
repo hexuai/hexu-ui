@@ -1978,7 +1978,9 @@ fn show_nav_menu(
                         }
                     }
                 }
-                action = sidebar_tool_menu(ui, p, page_plugin_id(page), label, pinned).or(action);
+                if let Some(picked) = sidebar_tool_menu(ui, p, page_plugin_id(page), label, pinned) {
+                    action = Some(picked);
+                }
             });
         }
         NavMenu::Plugin {
@@ -2029,7 +2031,9 @@ fn show_nav_menu(
                 if menu_row(ui, p, settings_row).clicked() {
                     action = Some(ToolMenuAction::OpenPluginsSettings);
                 }
-                action = sidebar_tool_menu(ui, p, key, label, pinned).or(action);
+                if let Some(picked) = sidebar_tool_menu(ui, p, key, label, pinned) {
+                    action = Some(picked);
+                }
             });
         }
     }

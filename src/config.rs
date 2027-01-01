@@ -404,6 +404,16 @@ pub enum SidebarStart {
 }
 
 impl SidebarStart {
+    pub const ALL: [Self; 3] = [Self::Remember, Self::Expanded, Self::Collapsed];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Remember => "Remember",
+            Self::Expanded => "Expanded",
+            Self::Collapsed => "Collapsed",
+        }
+    }
+
     pub fn open(self, previous: bool) -> bool {
         match self {
             Self::Remember => previous,

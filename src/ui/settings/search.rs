@@ -266,7 +266,7 @@ fn search_settings(query: &str) -> impl Iterator<Item = Destination> + '_ {
             .filter(|word| !word.is_empty())
             .all(|word| {
                 let contains = |s: &str| {
-                    // "pin" is a command, not the middle of "spinner" or "grouping".
+                    // Match the command without picking up "spinner" and "grouping".
                     if word.eq_ignore_ascii_case("pin") {
                         return s.split_whitespace().any(|part| part.eq_ignore_ascii_case(word));
                     }

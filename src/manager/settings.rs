@@ -135,10 +135,7 @@ fn choices(key: &str, plugin_themes: &[AotPluginTheme]) -> Value {
         "settingsLevel" => encode(SettingsLevel::ALL),
         "onboardingPreset" => encode(config::OnboardingPreset::ALL),
         "density" => encode(DensityPreset::ALL),
-        "sidebar.inbox.start" | "sidebar.working.start" | "sidebar.tools.start" => {
-            use config::SidebarStart::*;
-            encode([Remember, Expanded, Collapsed])
-        }
+        "sidebar.inbox.start" | "sidebar.working.start" | "sidebar.tools.start" => encode(config::SidebarStart::ALL),
         "sidebarSort" => encode(SidebarSort::ALL),
         "sidebarTrailing" => encode(SidebarTrailing::ALL),
         "workspaceNames" => encode(WorkspaceNames::ALL),

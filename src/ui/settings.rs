@@ -2973,7 +2973,7 @@ fn show_sidebar_section(
         );
     });
     section_gap(ui);
-    group_heading(ui, p, Icon::Pin, "Sections & Manager", "Reorder sections and choose which folds open on startup.");
+    group_heading(ui, p, Icon::Pin, "Sections & Manager", "Reorder sections and choose which ones open on startup.");
     card(ui, p, |ui| {
         changed |= sidebar_options::sections(ui, config, p);
         row_rule(ui, p);

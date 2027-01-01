@@ -339,7 +339,7 @@ pub(super) fn sidebar(ui: &mut Ui, p: &Palette, c: &AppConfig, tools: &[crate::u
             let trailing = match c.sidebar_trailing {
                 SidebarTrailing::Timestamp => ["8m", "1h", "2m"][i],
                 SidebarTrailing::Changes => ["+18 −2", "+4 −1", "+6"][i],
-                SidebarTrailing::Provider => ["Codex", "Claude", "Pi"][i],
+                SidebarTrailing::Provider => ["Local", "Cloud", "Team"][i],
                 SidebarTrailing::None => "",
             };
             row(

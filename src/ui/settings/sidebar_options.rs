@@ -3,17 +3,13 @@ use crate::config::{SidebarFold, SidebarSection, SidebarStart, ToolCategory};
 use crate::ui::sidebar::tools::Tool;
 
 fn startup(ui: &mut Ui, p: &Palette, section: SidebarSection, fold: &mut SidebarFold) -> bool {
-    let choices = [
-        (SidebarStart::Remember, "Remember"),
-        (SidebarStart::Expanded, "Expanded"),
-        (SidebarStart::Collapsed, "Collapsed"),
-    ];
     let mut changed = false;
-    let current = choices.iter().find(|(mode, _)| *mode == fold.start).unwrap().1;
-    let style = SelectStyle { width: Some(ui_row(118.0)), ..Default::default() };
+    let current = fold.start.label();
+    let width = ui_row(118.0).min(ui.available_width().max(64.0));
+    let style = SelectStyle { width: Some(width), ..Default::default() };
     select(ui, p, ("sidebar_start", section), current, style, |ui| {
-        for (mode, label) in choices {
-            let row = MenuRow { label, selected: fold.start == mode, ..Default::default() };
+        for mode in SidebarStart::ALL {
+            let row = MenuRow { label: mode.label(), selected: fold.start == mode, ..Default::default() };
             if menu_row(ui, p, row).clicked() {
                 fold.start = mode;
                 changed = true;
@@ -63,7 +59,8 @@ pub(super) fn sections(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool
                     (Icon::ArrowDown, "Move down", (index + 1 < order.len()).then_some(index + 1)),
                     (Icon::ArrowUp, "Move up", index.checked_sub(1)),
                 ] {
-                    let button = IconButton::new(icon, hint).small();
+                    let hint = format!("{hint} · {title}");
+                    let button = IconButton::new(icon, &hint).small();
                     if ui.add_enabled_ui(next.is_some(), |ui| button.show(ui, p)).inner.clicked() {
                         destination = next;
                     }
@@ -127,7 +124,8 @@ pub(super) fn tools(ui: &mut Ui, config: &mut AppConfig, p: &Palette, tools: &[T
                                 changed = true;
                             }
                             let hint = if pinned { "Unpin from sidebar" } else { "Pin to sidebar" };
-                            if IconButton::new(Icon::Pin, hint).small().active(pinned).show(ui, p).clicked() {
+                            let hint = format!("{hint} · {}", tool.label);
+                            if IconButton::new(Icon::Pin, &hint).small().active(pinned).show(ui, p).clicked() {
                                 sidebar.toggle_pin(key);
                                 changed = true;
                             }
@@ -161,4 +159,66 @@ fn option_row(ui: &mut Ui, p: &Palette, icon: Icon, title: &str, nested: bool, c
     paint_icon(ui, icon, Pos2::new(x + 8.0, y), 15.0, color);
     let weight = if nested { Weight::Regular } else { Weight::SemiBold };
     paint_truncated_text(ui.painter(), x + 24.0, y, right.min_rect().left() - x - 32.0, title, ui_font(weight, 13.0), p.foreground);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_sidebar_controls_reorder_pin_hide_and_reset() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = AppConfig { settings_level: SettingsLevel::Standard, ..Default::default() };
+        let mut action = SettingsAction::default();
+        let host = AotPluginHost::default();
+        let plugins = PluginsView {
+            connected: false, manager_install: None, repo_host: None, workspace_folder: None,
+            gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[],
+            logs: &Default::default(), aot: &host,
+        };
+        let mut frame = |config: &mut AppConfig, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(780.0, 5000.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                show_sidebar_section(ui, config, &Palette::for_theme(ThemeKind::Light), plugins, &mut action);
+            });
+            let tree = out.platform_output.accesskit_update.take().unwrap();
+            out.drop_without_applying_deltas();
+            tree.nodes.into_iter().filter_map(|(_, node)| {
+                let bounds = node.bounds()?;
+                let center = Pos2::new((bounds.x0 + bounds.x1) as f32, (bounds.y0 + bounds.y1) as f32) * 0.5;
+                Some((node.label()?.to_owned(), center))
+            }).collect::<HashMap<_, _>>()
+        };
+        let controls = frame(&mut config, Vec::new());
+        for name in ["Pin Manager chat", "Tasks card", "Working", "Tools", "Badge counts", "Agents", "Subagents", "CPU use", "Nest projects"] {
+            assert!(controls.contains_key(name), "{name}");
+        }
+        let mut click = |config: &mut AppConfig, name: &str| {
+            let controls = frame(config, Vec::new());
+            let pos = controls[name];
+            frame(config, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(config, vec![egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        };
+        click(&mut config, "Move up · Tools");
+        assert_eq!(config.sidebar.order[3], SidebarSection::Tools);
+        click(&mut config, "Pin to sidebar · Map");
+        assert!(config.sidebar.pinned_tools.contains("hexu-ui-map"));
+        click(&mut config, "Badge counts");
+        assert!(!config.sidebar.show_badges);
+        click(&mut config, "Views & insights");
+        assert!(config.sidebar.hidden_categories.contains(&ToolCategory::Views));
+        click(&mut config, "Reset sidebar defaults");
+        assert_eq!(config.sidebar, Default::default());
+        assert!(action.sidebar_reset && action.config_changed);
+    }
 }
