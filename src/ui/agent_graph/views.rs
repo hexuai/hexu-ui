@@ -9,11 +9,13 @@ use std::hash::{Hash, Hasher};
 mod art;
 mod hive;
 pub(super) mod platinum;
+pub(super) mod unix3d;
 
-const MODES: [(GraphMode, Icon, &str, &str); 5] = [
+const MODES: [(GraphMode, Icon, &str, &str); 6] = [
     (GraphMode::Classic, Icon::Globe, "Classic", "Galaxy and replay"),
     (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
     (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop and replay"),
+    (GraphMode::Unix3d, Icon::LayoutGrid, "Unix 3D", "Fly through the filesystem"),
     (GraphMode::Sortie, Icon::Server, "Sortie", "Context and activity"),
     (GraphMode::Spydr, Icon::Hive, "Hive", "Colony and replay"),
 ];
@@ -394,7 +396,7 @@ impl Layout {
                 }
                 104.0
             }
-            GraphMode::Classic => unreachable!(),
+            GraphMode::Classic | GraphMode::Unix3d => unreachable!(),
         };
         let rows = ((grid.height() / ui_row(height)) as usize).clamp(1, 16);
         Self { field, grid, rows, columns, gap }
@@ -449,7 +451,7 @@ impl Board<'_> {
                 art::honeycomb(&p, l, palette);
                 self.cables(&p);
             }
-            GraphMode::Classic => unreachable!(),
+            GraphMode::Classic | GraphMode::Unix3d => unreachable!(),
         }
         let hover_pos = self.ui.input(|i| i.pointer.hover_pos());
         for pos in self.first..self.end {
@@ -515,7 +517,7 @@ impl Board<'_> {
                     GraphMode::Platinum => tile.computer(),
                     GraphMode::Sortie => tile.blade(pos),
                     GraphMode::Spydr => tile.port(pos % 2 == 0 || l.columns == 1),
-                    GraphMode::Classic => unreachable!(),
+                    GraphMode::Classic | GraphMode::Unix3d => unreachable!(),
                 }
                 if focus {
                     outline(&pen, r.shrink(2.0), 3, 2.0, palette.foreground);

@@ -393,6 +393,7 @@ pub struct View {
     bars: Bars,
     roster: views::Roster,
     platinum: views::platinum::Desktop,
+    unix3d: views::unix3d::World,
 }
 
 impl Default for View {
@@ -431,6 +432,7 @@ impl Default for View {
             bars: Bars::default(),
             roster: views::Roster::default(),
             platinum: Default::default(),
+            unix3d: Default::default(),
         }
     }
 }
@@ -439,6 +441,7 @@ impl View {
     /// Resets the camera framing and clears the active selection or timeline replay.
     pub(crate) fn reset_view(&mut self) {
         self.platinum = Default::default();
+        self.unix3d = Default::default();
         self.moved = false;
         self.follows = false;
         self.selected = None;
@@ -656,12 +659,14 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
             scene.show(ui)
         } else if *scene.mode == GraphMode::Platinum {
             views::platinum::show(ui, &mut scene)
+        } else if *scene.mode == GraphMode::Unix3d {
+            views::unix3d::show(ui, &mut scene)
         } else {
             scene.show_roster(ui)
         };
     });
     if mode != state.config.agent_graph_mode {
-        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum | GraphMode::Spydr);
+        let replay = |mode| matches!(mode, GraphMode::Classic | GraphMode::Platinum | GraphMode::Spydr | GraphMode::Unix3d);
         if !replay(mode) || !replay(state.config.agent_graph_mode) {
             graph.view.playing = false;
             graph.view.time = None;
@@ -923,8 +928,8 @@ impl Scene<'_> {
         let busy = self.graph.galaxy.activity[self.graph.galaxy.bucket(time as i64)].sqrt();
         let pace = (last - first) as f64 / REPLAY_SECS / f64::from(0.35 + 1.3 * busy);
         let next = time + dt * pace;
-        // Platinum samples timestamped packets at the playhead, including on rewind.
-        if *self.mode != GraphMode::Platinum {
+        // Platinum and Unix 3D sample timestamped packets at the playhead, including on rewind.
+        if !matches!(*self.mode, GraphMode::Platinum | GraphMode::Unix3d) {
             self.graph.galaxy.replay(time as i64, next as i64);
         }
         let is_over = next >= last as f64;
@@ -2035,7 +2040,7 @@ impl Scene<'_> {
             let time = (at.x < bars.right() - 2.0).then(|| time_at(at.x));
             if let (Some(before), Some(after)) = (self.graph.view.time, time)
                 && after > before
-                && *self.mode != GraphMode::Platinum
+                && !matches!(*self.mode, GraphMode::Platinum | GraphMode::Unix3d)
             {
                 self.graph.galaxy.replay(before as i64, after as i64);
             }
