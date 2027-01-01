@@ -1,6 +1,6 @@
 # Manager
 
-Operates workspaces, agents, schedules, and live hexu controls from a persistent chat (`hexu` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](../../docs/guides/hexu-ui.md#manager) for the shortcut and attachment review.
+Operates workspaces, agents, schedules, and live hexu controls from a persistent chat (`hexu` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](https://github.com/maci0/hexu/blob/main/docs/guides/hexu-ui.md#manager) for the shortcut and attachment review.
 
 ## Using Manager
 
@@ -15,7 +15,7 @@ Manager cannot archive/cancel itself or archive its own workspace. Confirmation 
 
 ## Action reference
 
-See [website coverage](../../docs/reference/manager-website-parity.md) for action examples and explicit exclusions. The [action inputs](shared/surface.ts) and [contracts](shared/contracts.ts) define the accepted parameters. The last column lists actions needing confirmation.
+See [website coverage](https://github.com/maci0/hexu/blob/main/docs/reference/manager-website-parity.md) for action examples and explicit exclusions. The [action inputs](shared/surface.ts) and [contracts](shared/contracts.ts) define the accepted parameters. The last column lists actions needing confirmation.
 
 | RPC / tool | Actions and targets | Confirm |
 | --- | --- | --- |
@@ -30,8 +30,8 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager.statistics.query` / `manager_statistics` | Read-only query of local `statistics.db` (below `HEXU_HOME`, by default `~/.hexu/ui`; works without a hexu window). Group by `project`, `model`, `effort`, `agent`, `provider`, or `day` (UTC); filter by `range` (`24h`/`7d`/`30d`/`90d`/`all`), `since`/`until`, `project`, `model`, `provider`, `effort`, `agent`; page with `limit`/`offset`. Reads only `usage`, `contexts`, `agents`, and `projects`; returns `"unavailable"` when data or price tables are missing. | |
 | `manager_model_benchmarks` | Lists available models with benchmark scores, measured task cost, quota, harness, effort, source, and date. Reads hexu’s benchmark cache and can fetch models.dev into memory without a hexu window. Score and cost sorting require a benchmark and version. | |
 | `manager.microvm.action` / `manager_microvm_action` | Setup, images, workspace machines, and guest tasks. See [MicroVMs](#microvms). | See [access and confirmations](#access-and-confirmations). |
-| `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `hexu_*` diagnostics. See [repository plugins](../../docs/guides/external-plugins.md#manager). | `switch_host` and plugin changes |
-| `manager.resources.action` / `manager_resource_action` | `summary` (concise overview: totals, top consumers/agents/workspaces/suggestions, counts, `sampledAt`/`dataAt`, `availability`) and `inspect` (same or targeted `section`: `overview`, `processes`, `agents`, `workspaces`, `folders`, `filesystems`, `kernel`, `worktrees`, `units`, `scratch`, `agent_data`, `suggestions`, `ports`, `port_forwards`, `gpus`, `cgroups`). Supports `query`, `agentId`, `workspaceId`, `sortBy` (`cpu`, `memory`, `gpu`, `disk`, `network`, `agent`, `workspace`, `name`), `sortOrder` (`asc`/`desc`), `limit` (max 50), `offset`/`cursor`. Returns `null` with `availability` markers for unavailable metrics (never `0`). Process suggestions include `pid`, `started`, `startTime`, `startedAt`, `cwd`, `owningAgentId`, and `owningArchivedAgent`; raw CLI `args` and prompt text are omitted. Also `refresh`; [QoS](../../docs/guides/hexu-ui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
+| `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `hexu_*` diagnostics. See [repository plugins](https://github.com/maci0/hexu/blob/main/docs/guides/external-plugins.md#manager). | `switch_host` and plugin changes |
+| `manager.resources.action` / `manager_resource_action` | `summary` (concise overview: totals, top consumers/agents/workspaces/suggestions, counts, `sampledAt`/`dataAt`, `availability`) and `inspect` (same or targeted `section`: `overview`, `processes`, `agents`, `workspaces`, `folders`, `filesystems`, `kernel`, `worktrees`, `units`, `scratch`, `agent_data`, `suggestions`, `ports`, `port_forwards`, `gpus`, `cgroups`). Supports `query`, `agentId`, `workspaceId`, `sortBy` (`cpu`, `memory`, `gpu`, `disk`, `network`, `agent`, `workspace`, `name`), `sortOrder` (`asc`/`desc`), `limit` (max 50), `offset`/`cursor`. Returns `null` with `availability` markers for unavailable metrics (never `0`). Process suggestions include `pid`, `started`, `startTime`, `startedAt`, `cwd`, `owningAgentId`, and `owningArchivedAgent`; raw CLI `args` and prompt text are omitted. Also `refresh`; [QoS](https://github.com/maci0/hexu/blob/main/docs/guides/hexu-ui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
 | (same) | `history` ([recent peaks and samples](#resource-history)). | |
 | (same) | `set_cpu_limit` (`percent` 1–100/`null`), `set_disk_limit` (`diskMode`: `off`/`auto`/`gentle`/`heavy`/`strict`); local Linux daemon group only. | Both |
 | (same) | `compact_database` (`mode`: `checkpoint`/`vacuum`), `clean_scratch` (local file marked cleanable: `path`, `born`), `stop_process` (local process tree: `pid`, exact `started`). Deletes/stops also confirm in hexu; Manager/hexu/daemon protected. | All three |
@@ -46,7 +46,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager_set_setting` | Live hexu settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
 | `manager.builtin.action` / `manager_builtin_action` | Runtime controls, profiles, aliases, focus sets, local speech models, cleanup and [other built-in actions](#built-in-actions). | All changes |
 | `manager.plugins.actions` / `manager_plugin_actions` | [Discover and run actions](#installed-plugins), inspect `health`, `open` a screen or `settings`, apply a `theme`, `compile` (`compile_all` for all enabled clients), `enable`, `disable`, `reload` or `remove` by `pluginId`. | All except `list`, `describe`, `health`, `updates` and read-only client actions |
-| `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
+| `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](https://github.com/maci0/hexu/blob/main/docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
 Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace + provider = fresh runs. Updates keep omitted fields (workspace changes cwd for fresh runs; heartbeats keep agent); `maxRuns`/`expiresAt: null` clears limit.
@@ -55,7 +55,7 @@ Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace 
 
 Use `manager_plugin_actions` with `list` and optional `pluginId` or `query`. Pass `nextOffset` as `offset` until it is null. Check `didNotAnswer` for incomplete discovery. Use `health` again after log refresh to inspect recent runtime errors. It also reports compilation failures, screen IDs for `screenId` and theme IDs for `themeId`.
 
-Pass the returned `pluginId` and `actionId` to `describe`, then supply `input` to `run`. [Client actions](../../docs/reference/plugin-interface.md#actions) require a loaded UI. The daemon also exposes registered RPCs and settings (`rpc:`) and tools attached to the Manager session (`tool:`) without a client. These require daemon management access and confirmation. Disabled plugins must be enabled first. This action refuses to interrupt Manager or disable required plugins.
+Pass the returned `pluginId` and `actionId` to `describe`, then supply `input` to `run`. [Client actions](https://github.com/maci0/hexu/blob/main/docs/reference/plugin-interface.md#actions) require a loaded UI. The daemon also exposes registered RPCs and settings (`rpc:`) and tools attached to the Manager session (`tool:`) without a client. These require daemon management access and confirmation. Disabled plugins must be enabled first. This action refuses to interrupt Manager or disable required plugins.
 
 Confirm `check_updates`, then read `updates` until `busy` clears. Confirm `update` with a returned `pluginId` or `update_all` to apply all current proposals.
 
@@ -105,7 +105,7 @@ Use `workspaceId` or `workspace` for workspace-scoped actions. Enable MicroVMs t
 
 #### Access and confirmations
 
-Every mutation accepts `dryRun: true`, which previews the operation without executing it. Pass `confirm: true` after explicit approval for install, destroy, raising default access to `read-write` or `allow`, and launching or resuming work with those permissions. Network values are `offline` and `allow`. An individual task cannot increase the configured access, even with confirmation. If a persistent machine's access differs from the requested policy, the task fails. See [smolvm setup and limits](../../docs/research/agent-microvms.md#set-up-smolvm).
+Every mutation accepts `dryRun: true`, which previews the operation without executing it. Pass `confirm: true` after explicit approval for install, destroy, raising default access to `read-write` or `allow`, and launching or resuming work with those permissions. Network values are `offline` and `allow`. An individual task cannot increase the configured access, even with confirmation. If a persistent machine's access differs from the requested policy, the task fails. See [smolvm setup and limits](https://github.com/maci0/hexu/blob/main/docs/research/agent-microvms.md#set-up-smolvm).
 
 ### Organize the interface
 

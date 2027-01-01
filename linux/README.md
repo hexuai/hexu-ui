@@ -1,6 +1,8 @@
 # hexu-ui as an AppImage and a Flatpak
 
-Repo root: `make hexu-ui-appimage`/`make hexu-ui-flatpak` write `dist/` (no daemon). Needs Rust 1.98+, Zig 0.17+, `mksquashfs` (AppImage) or `flatpak-builder`+`org.freedesktop.Sdk//26.08` (Flatpak). `zig cc` targets glibc 2.28 (2018+ distros) and bundles fallback X11 keyboard libs; [parts.sha256](parts.sha256) pins them+AppImage runtime.
+From the repository root, run `make appimage` or `make flatpak` to write the UI package to `dist/`. Install the [Hexu server gateway](../docs/architecture.md#client-and-backend-boundary) separately to connect to a local workspace.
+
+Builds need Rust 1.98+, Zig 0.17+, and either `mksquashfs` (AppImage) or `flatpak-builder` with `org.freedesktop.Sdk//26.08` (Flatpak). `zig cc` targets glibc 2.28 (2018+ distros). [parts.sha256](parts.sha256) pins the fallback X11 keyboard libraries and AppImage runtime.
 
 ## AppImage
 

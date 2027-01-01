@@ -2,8 +2,8 @@
 
 - **iOS:** UIKit hosts Rust/egui UI+daemon client (separate workspace/conversation panes); SwiftUI handles connection form+QR scanner.
 - **Android:** Views app links this crate's Rust client via JNI, sharing [protocol.rs](../src/protocol.rs) (agent models, timeline decoding, request builders): browses/searches <=200 active agents, loads latest timeline page (100 entries, whole turns), queues messages during active turns, clears composer on daemon acceptance.
-- **Pairing:** `paseo daemon pair` (protected relay required), scan QR/pick QR image/paste link, **Connect** (in-memory for launch only).
-- **Direct:** `wss://host/ws` (`ws://` trusted networks only, device-reachable) + optional daemon password (saved without query params).
+- To pair, run `hexu pair --relay` on the server host. Scan the QR code, pick its image, or paste the link, then select **Connect**. The app keeps the pairing in memory for the current launch.
+- To connect directly, enter a device-reachable `wss://host/ws` endpoint for the [Hexu server gateway](../docs/architecture.md#client-and-backend-boundary) and the daemon password if required. Use `ws://` only on a trusted network. The app remembers direct endpoints without query parameters.
 
 ## Build on Apple silicon
 

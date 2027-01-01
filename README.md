@@ -46,9 +46,9 @@ make ghostty
 | `bundled-plugins/manager/` | Bundled Manager plugin snapshot for standalone offline builds |
 | `vendor/` | Vendored `egui` / `eframe` / `wgpu-core` patches |
 
-## Backends
+## Server connection
 
-`hexu-ui` talks to backends strictly through `UiCommand` and `DaemonEvent` adapters in `src/client/`. Paseo (via `hexu-server` or upstream `paseo`) is the first supported backend; additional backends implement the same client boundary without changing UI code.
+Hexu 1.0 connects the UI to the standalone `hexu-server` Tokio gateway. See the [client and backend boundary](docs/architecture.md#client-and-backend-boundary) for the connection path and upstream Paseo interoperability.
 
 ## Documentation
 
@@ -61,5 +61,5 @@ make ghostty
 
 - [maci0/hexu](https://github.com/maci0/hexu): umbrella documentation, plugins, and examples
 - [maci0/hexu-cli](https://github.com/maci0/hexu-cli): CLI manager and installers
-- [maci0/hexu-server](https://github.com/maci0/hexu-server): native background service and Porffor AOT packaging
+- [maci0/hexu-server](https://github.com/maci0/hexu-server): Tokio gateway and self-extracting server bundle
 - [maci0/hexu-paseo](https://github.com/maci0/hexu-paseo): Paseo backend runtime

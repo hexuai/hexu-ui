@@ -7,14 +7,16 @@ use egui::{StrokeKind, pos2, vec2};
 use std::hash::{Hash, Hasher};
 
 mod art;
+mod hive;
+pub(super) mod platinum;
 mod sortie;
 
 const MODES: [(GraphMode, Icon, &str, &str); 5] = [
     (GraphMode::Classic, Icon::Globe, "Classic", "Galaxy and replay"),
     (GraphMode::Guild, Icon::Swords, "Guild Hall", "Party and portraits"),
-    (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop icons"),
+    (GraphMode::Platinum, Icon::Monitor, "Platinum", "Desktop and replay"),
     (GraphMode::Sortie, Icon::Server, "Sortie", "Cluster traffic and replay"),
-    (GraphMode::Spydr, Icon::Hive, "Hive", "Parent connections"),
+    (GraphMode::Spydr, Icon::Hive, "Hive", "Colony and replay"),
 ];
 
 #[derive(Default)]
@@ -23,6 +25,7 @@ pub(super) struct Roster {
     pub(super) version: u64,
     order: Vec<usize>,
     nodes: Vec<Node>,
+    hive: hive::Hive,
     sortie: sortie::Deck,
 }
 
@@ -173,6 +176,11 @@ impl Scene<'_> {
             return sortie::show(self, ui);
         }
         let mut roster = std::mem::take(&mut self.graph.view.roster);
+        if *self.mode == GraphMode::Spydr {
+            let open = hive::show(self, ui, &mut roster);
+            self.graph.view.roster = roster;
+            return open;
+        }
         roster.sync(self.state, self.graph);
         let view = &mut self.graph.view;
         view.rect = self.view;
