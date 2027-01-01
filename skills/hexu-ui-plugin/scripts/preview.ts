@@ -116,11 +116,13 @@ function compilerScript(): string {
   const hexu_ui = Bun.which("hexu-ui");
   for (const start of [hexu_ui && realpathSync(hexu_ui), process.cwd()]) {
     for (let dir = start || "/"; dir !== path.dirname(dir); dir = path.dirname(dir)) {
-      const script = path.join(dir, "scripts/build-porffor-plugin-so.mjs");
-      if (existsSync(script)) return script;
+      for (const folder of ["scripts", "plugin-runtime"]) {
+        const script = path.join(dir, folder, "build-porffor-plugin-so.mjs");
+        if (existsSync(script)) return script;
+      }
     }
   }
-  throw new Error("No hexu checkout found. Run this in one, or set HEXU_UI_PLUGIN_COMPILER.");
+  throw new Error("No plugin compiler found. Install hexu-server, or set HEXU_UI_PLUGIN_COMPILER.");
 }
 
 async function load(pluginDir: string): Promise<Bundle> {
