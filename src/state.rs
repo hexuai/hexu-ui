@@ -760,6 +760,7 @@ impl AppState {
         let mut dictation = crate::dictation::DictationController::with_mute_output(config.mute_output_while_dictating);
         dictation.set_input_device(config.dictation_input_device.clone());
         let max_fps = config.max_fps;
+        let adaptive_prefetch_enabled = config.adaptive_prefetch;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -871,7 +872,7 @@ impl AppState {
                 let mut engine = crate::prefetch::AdaptivePrefetchEngine::load_or_default(
                     jiff::Timestamp::now().as_second().max(0) as u64,
                 );
-                engine.set_enabled(config.adaptive_prefetch);
+                engine.set_enabled(adaptive_prefetch_enabled);
                 engine
             },
             selected_agent_id: None,
