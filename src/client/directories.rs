@@ -26,15 +26,21 @@ impl Drop for Subscription {
 }
 
 impl Subscription {
-    pub fn start(host: SavedHost, ctx: egui::Context) -> Self {
+    /// Asks `host` at its own address, then through `relay`, like opening it does.
+    pub fn start(host: SavedHost, relay: Option<String>, ctx: egui::Context) -> Self {
         let (tx, events) = crossbeam_channel::unbounded();
-        let target = host.clone();
+        let mut target = host.clone();
+        let routes: Vec<String> = std::iter::once(host.ws_url.clone()).chain(relay).collect();
         let task = DIRECTORY_RUNTIME.spawn(async move {
             let mut wait = 1;
-            loop {
+            for at in (0..routes.len()).cycle() {
+                target.ws_url.clone_from(&routes[at]);
                 let result = subscribe(&target, &tx, &ctx, &mut wait).await;
                 let reason = result.unwrap_err();
                 let locked = super::password_needed(&reason);
+                if !locked && at + 1 < routes.len() {
+                    continue;
+                }
                 super::events::emit(&tx, &ctx, DaemonEvent::Disconnected { reason });
                 if locked {
                     return;
@@ -87,6 +93,17 @@ async fn subscribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_out_of_reach_is_asked_through_its_relay() {
+        let closed = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = SavedHost { ws_url: format!("ws://{}/ws", closed()), ..Default::default() };
+        let route = format!("ws://{}/ws", relay.local_addr().unwrap());
+        let sub = Subscription::start(host, Some(route), egui::Context::default());
+        relay.accept().expect("the second route is tried");
+        assert!(sub.events.try_recv().is_err(), "the host is not offline before all routes failed");
+    }
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::Message;

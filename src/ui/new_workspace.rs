@@ -925,6 +925,7 @@ pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnaps
 fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let use_subscriptions = state.use_builtin_subscriptions();
     let refreshing_usage = state.subscriptions_refreshing;
+    let show_all_limits = state.config.show_all_usage_limits;
     // The daemon decides whether the login may use it once the chat has started.
     let request = |requested| DaybreakState { requested, blocked: None, pending: false, error: None };
     let daybreak = state.offers_daybreak_for_draft().then(|| state.new_workspace.daybreak.unwrap_or(true));
@@ -1071,7 +1072,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         pills.push(pill);
         pills.len() - 1
     });
-    let widths = fit_pills(ui, &pills);
+    let limits_of = active_sub.filter(|_| show_all_limits);
+    let (widths, account_colors) = super::composer::fit_account_pill(ui, p, &mut pills, account_at, limits_of);
     let style = |i: usize, menu_width: f32| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,
@@ -1176,7 +1178,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         if active_sub.is_some() {
             width = width.max(USAGE_PANEL_WIDTH + 16.0);
         }
-        select(ui, p, "new_ws_account", text(i), style(i, width), |ui| {
+        let account_style = SelectStyle { colors: &account_colors, ..style(i, width) };
+        select(ui, p, "new_ws_account", text(i), account_style, |ui| {
             if let Some(active) = active_sub {
                 refresh_usage |=
                     show_subscription_usage_card(ui, p, active, refreshing_usage);
@@ -1586,5 +1589,35 @@ mod tests {
             }),
             "NewWorkspace must hide Options pill when provider has no extra options"
         );
+    }
+
+    #[test]
+    fn new_workspace_account_pill_lists_all_limits_when_asked_to() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.providers = vec![ProviderSnapshotEntry { provider: "codex".into(), enabled: Some(true), ..Default::default() }];
+        state.new_workspace.provider = "codex".into();
+        state.subscriptions = serde_json::from_value(serde_json::json!({
+            "providers": {"codex": "codex"},
+            "accounts": [{
+                "id": "a", "family": "codex", "label": "Work", "status": "ready", "isDefault": true,
+                "usage": {"windows": [{"id": "five_hour", "usedPercent": 12}, {"id": "seven_day", "usedPercent": 40}]}
+            }]
+        })).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(960.0, 400.0));
+        for (on, expected) in [(false, "Work · 40% used"), (true, "Work 5h 12% | 7d 40%")] {
+            state.config.show_all_usage_limits = on;
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| super::show_pills(ui, &state.palette.clone(), &mut state));
+            out.textures_delta.clear();
+            let texts: Vec<_> = out.shapes.iter().filter_map(|item| match &item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            assert!(texts.contains(&expected), "{expected}: {texts:?}");
+            let tree = out.platform_output.accesskit_update.expect("accesskit");
+            let has_all = tree.nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.contains("Used: 5h 12% | 7d 40%")));
+            assert_eq!(has_all, on, "the spoken name says what the figures mean");
+        }
     }
 }

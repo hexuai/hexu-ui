@@ -203,7 +203,7 @@ fn merge_workspace_tabs<'a, T: Eq + std::hash::Hash + 'a>(
 }
 
 /// ManagerStore.agentDirectory is the plugin data directory with a final "manager" component.
-fn is_manager_directory(path: &str) -> bool {
+pub(crate) fn is_manager_directory(path: &str) -> bool {
     let mut components = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
     components.next() == Some("manager")
         && matches!(components.next(), Some("manager" | "paseo-manager"))
