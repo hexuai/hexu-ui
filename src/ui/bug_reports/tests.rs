@@ -272,7 +272,9 @@ fn plugin_crash_question_names_the_crashed_plugin() {
     plugin_case.title = "plugin paseo-subscriptions ended with exit code 2".into();
     let mut screen = Screen::new(vec![plugin_case]);
     screen.state.bug_reports.ask_about(ID);
-    screen.question(Vec::new());
+    for _ in 0..2 {
+        screen.question(Vec::new());
+    }
     assert!(screen.texts.contains("paseo-subscriptions crashed"), "{}", screen.texts);
     assert!(!screen.texts.contains("A plugin crashed"), "{}", screen.texts);
 }
