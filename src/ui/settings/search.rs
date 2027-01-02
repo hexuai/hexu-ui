@@ -402,7 +402,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
     // Escape clears egui focus before the search field sees the key.
     let (focused, was_focused) = ui.memory(|m| (m.has_focus(id), m.had_focus_last_frame(id)));
     let key = ui.input_mut(|i| {
-        if i.consume_key(Modifiers::COMMAND, Key::F) {
+        if !cfg!(target_arch = "wasm32") && i.consume_key(Modifiers::COMMAND, Key::F) {
             Some(Key::F)
         } else if (focused || was_focused) && !state.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape) {
             Some(Key::Escape)
@@ -418,7 +418,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
     if key == Some(Key::Escape) {
         state.query.clear();
     }
-    let shortcut = if cfg!(any(target_os = "android", target_os = "ios")) {
+    let shortcut = if cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios")) {
         None
     } else if cfg!(target_os = "macos") {
         Some("⌘F")
