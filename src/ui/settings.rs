@@ -2643,6 +2643,12 @@ fn show_chat_section(
                 changed = true;
             }
         });
+        row_rule(ui, p);
+        let title = "Show all usage limits";
+        let detail = "List each limit of the account below the message box, such as 5h 12% | 7d 40%. Off, only the highest shows.";
+        setting_row(ui, p, title, detail, |ui| {
+            changed |= toggle_switch(ui, p, &mut config.show_all_usage_limits, title);
+        });
     });
 
     section_gap(ui);

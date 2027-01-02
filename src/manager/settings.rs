@@ -30,7 +30,7 @@ const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
         ),
         ("Keyboard shortcuts", Some(Standard), "keybindings.overrides"),
         ("Chat", Some(Simple), "sendShortcut spellcheck linkOpenTarget"),
-        ("Chat", Some(Standard), "sendBehavior chatDisplay showOverview autoExpandReasoning"),
+        ("Chat", Some(Standard), "sendBehavior showAllUsageLimits chatDisplay showOverview autoExpandReasoning"),
         ("Notifications", Some(Simple), "alertMode desktopAlerts alerts.hidePreviews alerts.sound"),
         ("Notifications", Some(Standard), "alerts.permission alerts.error alerts.finished alerts.plugins"),
         ("Timeline & tasks", Some(Standard), "timelineTasks.*"),
