@@ -269,6 +269,31 @@ fn an_exit_with_an_error_says_its_code() {
 }
 
 #[test]
+fn normal_termination_exit_codes_are_filtered_from_crash_records() {
+    let (home, state, shared) = home("normal-exit");
+    let write_exit = |name: &str, code: i64| {
+        let mut record = server_record("plugin", "plugin", 10);
+        record["kind"] = serde_json::json!("exit");
+        record["signal"] = serde_json::Value::Null;
+        record["signalNumber"] = serde_json::Value::Null;
+        record["exitCode"] = serde_json::json!(code);
+        record["message"] = serde_json::json!(format!("plugin ended with exit code {code}"));
+        std::fs::write(shared.join(name), record.to_string()).expect("written");
+    };
+    write_exit("plugin-0000000000000001.json", 3_221_225_786);
+    write_exit("plugin-0000000000000002.json", -1_073_741_510);
+    write_exit("plugin-0000000000000003.json", 130);
+    write_exit("plugin-0000000000000004.json", 143);
+    write_exit("plugin-0000000000000005.json", 2);
+
+    let logs = load(&state);
+    assert_eq!(logs.len(), 1, "only real non-zero plugin crash should load");
+    assert_eq!(logs[0].0, "plugin-0000000000000005");
+    assert_eq!(logs[0].1.exit_code, Some(2));
+    std::fs::remove_dir_all(home).expect("removed");
+}
+
+#[test]
 fn a_panic_of_the_cli_is_not_one_of_the_app() {
     let (home, state, _) = home("cli");
     let record = |file: &str, more: serde_json::Value| {

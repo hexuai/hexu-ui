@@ -1758,7 +1758,11 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
     let agent = state.bug_reports.agent(settings, &state.providers);
     let log = state.bug_reports.crash(&case.id);
     // It can open while the user types or clicks somewhere.
-    let is_fresh = time - begun < 0.4;
+    let elapsed = time - begun;
+    let is_fresh = elapsed < 0.4;
+    if is_fresh {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((0.4 - elapsed).max(0.016)));
+    }
     dialog_backdrop(ctx, &p, panel);
     let mut later = !is_fresh && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     let (mut start, mut details, mut to_settings) = (false, false, false);
@@ -1767,17 +1771,23 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
-        let title = match (case.component, ended) {
-            _ if case.is_ugit_failure() => "ugit encountered a problem",
-            (Component::HexuCli, _) => "hexu CLI crashed",
-            (Component::HexuServer, _) => "hexu-server crashed",
-            (Component::HexuPaseo, _) => "hexu-paseo crashed",
-            (Component::Plugin, _) => "A plugin crashed",
-            (Component::Installer, _) => "The installer crashed",
-            (Component::HexuUi, true) => "hexu crashed",
-            (Component::HexuUi, false) => "Something in hexu crashed",
+        let plugin_name = if !case.plugin.trim().is_empty() {
+            case.plugin.trim()
+        } else {
+            log.map(|log| log.plugin().trim()).unwrap_or_default()
         };
-        ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
+        let title: std::borrow::Cow<'_, str> = match (case.component, ended) {
+            _ if case.is_ugit_failure() => "ugit encountered a problem".into(),
+            (Component::HexuCli, _) => "hexu CLI crashed".into(),
+            (Component::HexuServer, _) => "hexu-server crashed".into(),
+            (Component::HexuPaseo, _) => "hexu-paseo crashed".into(),
+            (Component::Plugin, _) if !plugin_name.is_empty() => format!("{plugin_name} crashed").into(),
+            (Component::Plugin, _) => "A plugin crashed".into(),
+            (Component::Installer, _) => "The installer crashed".into(),
+            (Component::HexuUi, true) => "hexu crashed".into(),
+            (Component::HexuUi, false) => "Something in hexu crashed".into(),
+        };
+        ui.label(RichText::new(title.as_ref()).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
         let facts = log.map_or_else(|| case_facts(state, case), |log| capitalize(&seen(log, state.frame_now_secs)));
         ui.label(muted(&p, facts));
         ui.add_space(8.0);

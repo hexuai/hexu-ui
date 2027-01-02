@@ -124,26 +124,60 @@ fn run(command: &mut Command) -> io::Result<String> {
     run_within(command, TIMEOUT)
 }
 
-/// What a command prints, which must fit in a pipe. If it fails, the error is its error output, or how
-/// it ended if it has none.
+/// Runs a command with a hard timeout while concurrently draining stdout/stderr so large output
+/// never deadlocks on a full pipe and inherited grandchild handles cannot hang after child exit.
 pub fn run_within(command: &mut Command, time: Duration) -> io::Result<String> {
+    use std::io::Read as _;
+
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
+
+    let spawn_reader = |pipe: Option<Box<dyn io::Read + Send>>| {
+        let (tx, rx) = crossbeam_channel::bounded::<Vec<u8>>(1);
+        if let Some(mut reader) = pipe {
+            let _ = std::thread::Builder::new()
+                .name("hexu-ui-pipe-drain".into())
+                .spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = reader.read_to_end(&mut buf);
+                    let _ = tx.send(buf);
+                });
+        } else {
+            let _ = tx.send(Vec::new());
+        }
+        rx
+    };
+
+    let stdout_rx = spawn_reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn io::Read + Send>));
+    let stderr_rx = spawn_reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn io::Read + Send>));
+
     let deadline = Instant::now() + time;
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // Wait briefly for pipe EOF after exit; do not hang forever if a detached grandchild kept a handle.
+    let drain_timeout = Duration::from_millis(500);
+    let stdout = stdout_rx.recv_timeout(drain_timeout).unwrap_or_default();
+    let stderr = stderr_rx.recv_timeout(drain_timeout).unwrap_or_default();
+
+    if status.success() {
+        return Ok(String::from_utf8_lossy(&stdout).into_owned());
     }
-    let output = child.wait_with_output()?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-    let error = String::from_utf8_lossy(&output.stderr);
-    Err(io::Error::other(if error.trim().is_empty() { output.status.to_string() } else { error.trim().to_owned() }))
+    let error = String::from_utf8_lossy(&stderr);
+    Err(io::Error::other(if error.trim().is_empty() {
+        status.to_string()
+    } else {
+        error.trim().to_owned()
+    }))
 }
 
 /// A share of all cores as cores.
@@ -336,5 +370,26 @@ mod tests {
         assert_eq!(run(Command::new("sh").args(["-c", "echo yes"])).expect("runs"), "yes\n");
         let error = run(Command::new("sh").args(["-c", "echo no >&2; exit 3"])).expect_err("fails");
         assert_eq!(error.to_string(), "no");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_within_drains_large_output_and_does_not_hang_on_inherited_grandchild_pipe() {
+        // Produce >128 KiB stdout so a naive wait-before-read loop would deadlock on the pipe buffer.
+        let out = run_within(
+            Command::new("sh").args(["-c", "yes 0123456789abcdef | head -n 10000"]),
+            Duration::from_secs(5),
+        )
+        .expect("large output should not deadlock");
+        assert!(out.len() > 128 * 1024, "got {} bytes", out.len());
+
+        // Spawn a background grandchild that keeps stdout open for 3s while the parent exits immediately.
+        let start = Instant::now();
+        let _ = run_within(
+            Command::new("sh").args(["-c", "(sleep 3) & echo done"]),
+            Duration::from_secs(5),
+        )
+        .expect("should return promptly without hanging for 3s");
+        assert!(start.elapsed() < Duration::from_secs(2), "hung waiting on grandchild pipe");
     }
 }

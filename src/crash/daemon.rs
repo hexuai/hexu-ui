@@ -110,16 +110,105 @@ fn log_of(entry: &Value, message: String, frames: Vec<String>) -> CrashLog {
     }
 }
 
+/// Formats a daemon crash log entry into a diagnostic summary even when `err.message` is empty.
+fn format_daemon_error(entry: &Value) -> String {
+    let err = &entry["err"];
+    let field = |name: &str| err[name].as_str().map(str::trim).unwrap_or_default();
+    let kind = {
+        let ty = field("type");
+        if ty.is_empty() { field("name") } else { ty }
+    };
+    let message = field("message");
+    let code = field("code");
+    let syscall = field("syscall");
+    let module = entry["module"].as_str().map(str::trim).unwrap_or_default();
+    let cause = err["cause"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            let ct = err["cause"]["type"]
+                .as_str()
+                .or_else(|| err["cause"]["name"].as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            let cm = err["cause"]["message"].as_str().map(str::trim).unwrap_or_default();
+            match (ct, cm) {
+                ("", "") => None,
+                ("" | "Error", m) => Some(m.to_owned()),
+                (t, "") => Some(t.to_owned()),
+                (t, m) => Some(format!("{t}: {m}")),
+            }
+        });
+
+    let mut details: Vec<String> = Vec::new();
+    if !code.is_empty() && !message.contains(code) {
+        details.push(format!("code {code}"));
+    }
+    if !syscall.is_empty() && !message.contains(syscall) {
+        details.push(format!("syscall {syscall}"));
+    }
+    if let Some(c) = cause.as_deref()
+        && !message.contains(c)
+    {
+        details.push(format!("cause: {c}"));
+    }
+    if !module.is_empty() && message.is_empty() {
+        details.push(format!("module {module}"));
+    }
+
+    let base = if !message.is_empty() {
+        match kind {
+            "" | "Error" => message.to_owned(),
+            _ => format!("{kind}: {message}"),
+        }
+    } else if let Some(raw) = err.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        raw.to_owned()
+    } else if let Some(sv) = Some(field("stringValue"))
+        .filter(|s| !s.is_empty() && *s != "Error" && *s != kind && *s != "[object Object]")
+    {
+        sv.to_owned()
+    } else {
+        let log_prefix = entry["msg"]
+            .as_str()
+            .map(str::trim)
+            .and_then(|m| {
+                m.strip_suffix("daemon crashing")
+                    .map(|p| {
+                        p.trim_end_matches(|c: char| {
+                            c.is_whitespace() || c == '-' || c == '\u{2014}' || c == '\u{2013}' || c == ':'
+                        })
+                    })
+            })
+            .filter(|s| !s.is_empty());
+        match (kind, log_prefix) {
+            ("" | "Error", Some(prefix)) => {
+                if details.is_empty() {
+                    format!("{prefix}: Error with no message")
+                } else {
+                    format!("{prefix}: Error")
+                }
+            }
+            (k, Some(prefix)) => format!("{k} during {prefix}"),
+            (k, None) if !k.is_empty() && k != "Error" => k.to_owned(),
+            _ if !details.is_empty() => "Error".to_owned(),
+            _ => return "An error without a message".to_owned(),
+        }
+    };
+
+    if details.is_empty() {
+        base
+    } else {
+        format!("{base} ({})", details.join(", "))
+    }
+}
+
 /// An error that nothing in the daemon caught.
 fn error(entry: &Value) -> Option<CrashLog> {
     let text = |name: &str| entry["err"][name].as_str().unwrap_or_default();
     entry["msg"].as_str().filter(|text| text.ends_with("daemon crashing"))?;
-    let message = match (text("type"), text("message")) {
-        ("" | "Error", "") => entry["err"].as_str().unwrap_or("An error without a message").to_owned(),
-        ("" | "Error", message) => message.to_owned(),
-        (kind, "") => kind.to_owned(),
-        (kind, message) => format!("{kind}: {message}"),
-    };
+    let message = format_daemon_error(entry);
     let frames: Vec<String> = text("stack").lines().filter_map(|line| frame(line.trim().strip_prefix("at ")?)).take(MOST_FRAMES).collect();
     let location = frames.iter().find(|frame| own_function(frame).is_some()).and_then(|frame| frame.rsplit(" at ").next());
     let location = location.unwrap_or_default().to_owned();
@@ -224,5 +313,22 @@ mod tests {
             assert_eq!(load(&state).iter().map(|(_, log)| log.count).collect::<Vec<_>>(), [2], "each once");
         }
         std::fs::remove_dir_all(state).expect("removed");
+    }
+
+    #[test]
+    fn empty_error_messages_surface_structured_metadata() {
+        let with_meta = r#"{"time":10,"module":"websocket-server","err":{"type":"Error","message":"","stack":"Error","code":"EPIPE","syscall":"write"},"msg":"Uncaught exception - daemon crashing"}"#;
+        let [(at, log)] = read(with_meta).try_into().expect("one crash");
+        assert_eq!(at, 10);
+        assert_eq!(
+            log.message,
+            "Uncaught exception: Error (code EPIPE, syscall write, module websocket-server)"
+        );
+
+        let range_err = r#"{"time":11,"err":{"type":"RangeError","message":"","stack":"RangeError"},"msg":"Uncaught exception - daemon crashing"}"#;
+        assert_eq!(read(range_err).remove(0).1.message, "RangeError during Uncaught exception");
+
+        let bare = r#"{"time":12,"err":{"type":"Error","message":""},"msg":"Uncaught exception - daemon crashing"}"#;
+        assert_eq!(read(bare).remove(0).1.message, "Uncaught exception: Error with no message");
     }
 }

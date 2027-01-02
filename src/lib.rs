@@ -25,6 +25,7 @@ pub(crate) mod connectors;
 mod cron;
 mod connection;
 mod cpu_limit;
+mod local_recovery;
 mod crash;
 mod cua;
 #[cfg(not(target_arch = "wasm32"))]

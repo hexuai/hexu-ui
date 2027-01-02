@@ -534,6 +534,7 @@ pub struct AppState {
     pub settings_url_draft: String,
     pub settings_password_draft: String,
     pub daemon_control: crate::ui::settings::daemon_control::DaemonControlState,
+    pub local_recovery: crate::local_recovery::LocalDaemonRecovery,
 
     pub toast: Option<Toast>,
     pub frame_stats: FrameStats,
@@ -968,6 +969,7 @@ impl AppState {
             add_project: AddProjectState::default(),
             creating: false,
             daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
+            local_recovery: crate::local_recovery::LocalDaemonRecovery::default(),
             office: None,
             arena: crate::arena::Arena::for_host(&active_host_id),
             active_host_id,
@@ -1162,6 +1164,54 @@ impl AppState {
     pub fn connect_to(&mut self, url: String, password: Option<String>) {
         self.pending_relay_fallback = None;
         self.connect_to_inner(url, password);
+    }
+
+    /// Triggers an immediate reconnect attempt to the current daemon URL, waking retry backoff.
+    pub fn reconnect_now(&mut self) {
+        let url = self.daemon_url.clone();
+        let password = self.daemon_password.clone();
+        self.send_cmd(UiCommand::Reconnect { url, password });
+    }
+
+    /// Starts the local managed daemon in the background in response to a user click.
+    pub fn request_local_daemon_start(&mut self, ctx: &egui::Context) {
+        self.daemon_control.clear_manually_stopped();
+        self.local_recovery.request_manual_start(ctx);
+        self.changes.everything();
+    }
+
+    /// Advances automatic local daemon recovery strictly off the UI thread.
+    pub fn poll_local_recovery(&mut self, ctx: &egui::Context) {
+        let (is_disconnected, reason) = match &self.connection {
+            ConnectionState::Disconnected(reason) => (true, reason.as_str()),
+            _ => (false, ""),
+        };
+        let url = self.daemon_url.clone();
+        let manually_stopped = self.daemon_control.is_manually_stopped();
+        let lifecycle_busy = self.daemon_control.is_busy();
+        let was_starting = self.local_recovery.is_starting();
+        let event = self.local_recovery.poll(
+            ctx,
+            &url,
+            is_disconnected,
+            reason,
+            manually_stopped,
+            lifecycle_busy,
+        );
+        if was_starting != self.local_recovery.is_starting() {
+            self.changes.everything();
+        }
+        match event {
+            Some(crate::local_recovery::RecoveryEvent::Started) => {
+                self.reconnect_now();
+                self.changes.everything();
+            }
+            Some(crate::local_recovery::RecoveryEvent::Failed(detail)) => {
+                self.show_toast(Toast::failed("Could not start local server").detail(detail));
+                self.changes.everything();
+            }
+            None => {}
+        }
     }
 
     /// Connects to a saved host, falling back to its configured relay URL if direct LAN is unreachable.

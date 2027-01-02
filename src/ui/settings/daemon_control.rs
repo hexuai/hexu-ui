@@ -126,6 +126,7 @@ pub struct DaemonControlState {
     status: Option<Result<StatusReport, Trouble>>,
     loading_status: bool,
     busy_lifecycle: Option<BusyLifecycle>,
+    manually_stopped: bool,
     lifecycle_notice: Option<(Tone, String)>,
 
     // Runtime detection & switching
@@ -178,6 +179,7 @@ impl Default for DaemonControlState {
             status: None,
             loading_status: false,
             busy_lifecycle: None,
+            manually_stopped: false,
             lifecycle_notice: None,
             probe_paths: None,
             connected_local_runtime: None,
@@ -210,6 +212,18 @@ impl DaemonControlState {
     /// Whether a confirmation dialog is currently open.
     pub fn has_modal(&self) -> bool {
         self.pending_confirm.is_some() || self.shadows.confirm_remove
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy_lifecycle.is_some()
+    }
+
+    pub fn is_manually_stopped(&self) -> bool {
+        self.manually_stopped
+    }
+
+    pub fn clear_manually_stopped(&mut self) {
+        self.manually_stopped = false;
     }
 
     /// Report the installed release only when this status identifies the connected daemon
@@ -403,6 +417,13 @@ impl DaemonControlState {
     fn spawn_lifecycle(&mut self, ctx: &egui::Context, action: BusyLifecycle) {
         if self.busy_lifecycle.is_some() || !self.can_spawn() {
             return;
+        }
+        match action {
+            BusyLifecycle::Stop => self.manually_stopped = true,
+            BusyLifecycle::Start | BusyLifecycle::Restart | BusyLifecycle::Reload => {
+                self.manually_stopped = false;
+            }
+            _ => {}
         }
         self.busy_lifecycle = Some(action);
         self.lifecycle_notice = None;

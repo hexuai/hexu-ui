@@ -1519,6 +1519,15 @@ pub fn check_cache_eligibility(
         || state.yolo_confirm_open
         || !state.drop_workspace_confirm.is_empty()
         || state.is_asking()
+        || crate::ui::bug_reports::is_question_open(state)
+        || state.daemon_control.has_modal()
+        || state.connectors_ui.has_modal()
+        || state.account_dialog.is_some()
+        || state.detach_confirm_agent.is_some()
+        || state.goal_clear_confirm.is_some()
+        || state.manager.resources.confirming()
+        || state.lan.confirm_remove_host.is_some()
+        || crate::ui::browser::is_dialog_open(state)
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()
@@ -2149,6 +2158,15 @@ fn try_retained_frame_in_place(
         || state.yolo_confirm_open
         || !state.drop_workspace_confirm.is_empty()
         || state.is_asking()
+        || crate::ui::bug_reports::is_question_open(state)
+        || state.daemon_control.has_modal()
+        || state.connectors_ui.has_modal()
+        || state.account_dialog.is_some()
+        || state.detach_confirm_agent.is_some()
+        || state.goal_clear_confirm.is_some()
+        || state.manager.resources.confirming()
+        || state.lan.confirm_remove_host.is_some()
+        || crate::ui::browser::is_dialog_open(state)
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()

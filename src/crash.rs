@@ -616,6 +616,19 @@ pub fn forget(state: &Path, id: &str) {
 }
 
 /// The records in `dir` with their IDs, which are the names of the files.
+/// Normal console/shutdown termination codes that are not crashes.
+/// Includes Windows `STATUS_CONTROL_C_EXIT` (0xC000013A unsigned and signed)
+/// and Unix shell-convention signal exits for SIGINT (130) and SIGTERM (143).
+pub fn is_normal_termination_exit_code(code: i64) -> bool {
+    matches!(code, 0 | 3_221_225_786 | -1_073_741_510 | 130 | 143)
+}
+
+fn is_normal_termination_record(log: &CrashLog) -> bool {
+    log.kind == Kind::Exit
+        && log.signal.is_none()
+        && log.exit_code.is_some_and(is_normal_termination_exit_code)
+}
+
 fn records(dir: &Path) -> impl Iterator<Item = (String, CrashLog, PathBuf)> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
@@ -629,6 +642,9 @@ fn records(dir: &Path) -> impl Iterator<Item = (String, CrashLog, PathBuf)> {
             return None;
         }
         let mut log: CrashLog = serde_json::from_slice(&bytes).ok()?;
+        if is_normal_termination_record(&log) {
+            return None;
+        }
         log.frames.truncate(MOST_FRAMES);
         log.log_tail.drain(..log.log_tail.len().saturating_sub(MOST_LOG_LINES));
         for (text, most) in log.log_tail.iter_mut().map(|line| (line, MOST_LOG_LINE)).chain([(&mut log.message, MOST_MESSAGE)]) {

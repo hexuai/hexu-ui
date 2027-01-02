@@ -265,6 +265,21 @@ fn the_question_says_what_is_missing() {
 }
 
 #[test]
+fn plugin_crash_question_names_the_crashed_plugin() {
+    let mut plugin_case = case(Step::Cause, Stage::New);
+    plugin_case.component = Component::Plugin;
+    plugin_case.plugin = "paseo-subscriptions".into();
+    plugin_case.title = "plugin paseo-subscriptions ended with exit code 2".into();
+    let mut screen = Screen::new(vec![plugin_case]);
+    screen.state.bug_reports.ask_about(ID);
+    for _ in 0..2 {
+        screen.question(Vec::new());
+    }
+    assert!(screen.texts.contains("paseo-subscriptions crashed"), "{}", screen.texts);
+    assert!(!screen.texts.contains("A plugin crashed"), "{}", screen.texts);
+}
+
+#[test]
 fn without_an_agent_there_is_a_way_to_the_settings() {
     let ways: [fn(&mut Screen, Vec<Event>); 2] = [Screen::question, Screen::page];
     for (at, content) in ways.into_iter().enumerate() {
