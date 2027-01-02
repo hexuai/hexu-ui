@@ -1160,7 +1160,16 @@ fn show_section_body(
             action.config_changed |= keybindings::show(ui, &mut config.keybindings, p, keybinding_recorder);
         }
         SettingsSection::Manager => manager::show(ui, config, p, plugins_view, action),
-        SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon, config.settings_level),
+        SettingsSection::Agents => {
+            let section_width = ui.available_width();
+            let mut daemon = daemon;
+            action.daemon_patch = daemon_settings::show(ui, p, &mut daemon, config.settings_level);
+            section_gap(ui);
+            ui.allocate_ui(Vec2::new(section_width, 0.0), |ui| {
+                ui.set_max_width(section_width);
+                super::agent_isolation::show_settings(ui, config, p, &mut daemon, action);
+            });
+        }
         SettingsSection::Voice => {
             if crate::dictation::CAPTURE_AVAILABLE {
                 show_voice_shortcuts_section(ui, config, p, action);

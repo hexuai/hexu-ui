@@ -436,10 +436,12 @@ enum LiveSetting {
     ToolsBrowser,
     GitMaxProcessConcurrency,
     GitMaxProcessesPerSecond,
+    AgentIsolationMode,
+    AgentIsolationEgressAudit,
 }
 
 impl LiveSetting {
-    const DAEMON_LIVE: [Self; 15] = [
+    const DAEMON_LIVE: [Self; 17] = [
         Self::Dictation,
         Self::VoiceMode,
         Self::AutoArchiveAfterMerge,
@@ -455,6 +457,8 @@ impl LiveSetting {
         Self::ToolsBrowser,
         Self::GitMaxProcessConcurrency,
         Self::GitMaxProcessesPerSecond,
+        Self::AgentIsolationMode,
+        Self::AgentIsolationEgressAudit,
     ];
 
     const fn key(self) -> &'static str {
@@ -475,6 +479,8 @@ impl LiveSetting {
             Self::ToolsBrowser => "tools.browser",
             Self::GitMaxProcessConcurrency => "git.maxProcessConcurrency",
             Self::GitMaxProcessesPerSecond => "git.maxProcessesPerSecond",
+            Self::AgentIsolationMode => "agentIsolation.mode",
+            Self::AgentIsolationEgressAudit => "agentIsolation.egressAudit",
         }
     }
 
@@ -482,6 +488,7 @@ impl LiveSetting {
         match self {
             Self::Ugit | Self::AutoArchiveAfterMerge | Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => "Git",
             Self::Dictation | Self::VoiceMode => "Voice",
+            Self::AgentIsolationMode | Self::AgentIsolationEgressAudit => "Agent Isolation",
             _ => "Agents",
         }
     }
@@ -504,6 +511,8 @@ impl LiveSetting {
             Self::GitMaxProcessConcurrency => "Git concurrent processes",
             Self::GitMaxProcessesPerSecond => "Git process starts per second",
             Self::Ugit => "Use ugit",
+            Self::AgentIsolationMode => "Agent isolation mode",
+            Self::AgentIsolationEgressAudit => "Agent isolation egress audit",
         }
     }
 
@@ -512,6 +521,7 @@ impl LiveSetting {
             Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => "integer",
             Self::Ugit => "boolean or auto",
             Self::ResumeOnStartup => "off, prompt, or auto",
+            Self::AgentIsolationMode => "string",
             _ => "boolean",
         }
     }
@@ -561,11 +571,24 @@ impl LiveSetting {
                 .map(|v| json!(v)),
             Self::GitMaxProcessConcurrency => cfg.git.and_then(|g| g.max_process_concurrency).map(|v| json!(v)),
             Self::GitMaxProcessesPerSecond => cfg.git.and_then(|g| g.max_processes_per_second).map(|v| json!(v)),
+            Self::AgentIsolationMode => cfg.agent_isolation.as_ref().map(|iso| json!(iso.mode)),
+            Self::AgentIsolationEgressAudit => cfg
+                .agent_isolation
+                .as_ref()
+                .and_then(|iso| iso.egress_audit)
+                .map(|v| json!(v)),
         }
     }
 
     fn parse_patch(self, state: &AppState, value: &Value) -> Result<(Value, Value), &'static str> {
         match self {
+            Self::AgentIsolationMode => {
+                let mode = value
+                    .as_str()
+                    .filter(|m| matches!(*m, "off" | "sandbox" | "strict"))
+                    .ok_or("Expected one of: off, sandbox, strict.")?;
+                Ok((json!(mode), json!({ "agentIsolation": { "mode": mode } })))
+            }
             Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => {
                 let n = value
                     .as_u64()
@@ -620,10 +643,14 @@ impl LiveSetting {
                             .as_ref()
                             .is_some_and(|cfg| cfg.browser_tools.is_some()),
                     ),
+                    Self::AgentIsolationEgressAudit => {
+                        json!({ "agentIsolation": { "egressAudit": enabled } })
+                    }
                     Self::Ugit
                     | Self::ResumeOnStartup
                     | Self::GitMaxProcessConcurrency
-                    | Self::GitMaxProcessesPerSecond => unreachable!(),
+                    | Self::GitMaxProcessesPerSecond
+                    | Self::AgentIsolationMode => unreachable!(),
                 };
                 Ok((json!(enabled), patch))
             }
@@ -1494,6 +1521,11 @@ esac
                     ..Default::default()
                 },
             }),
+            agent_isolation: Some(crate::protocol::AgentIsolationSettings {
+                mode: "off".into(),
+                egress_audit: Some(false),
+                ..Default::default()
+            }),
             ..Default::default()
         });
 
@@ -1506,6 +1538,8 @@ esac
                 json!(12)
             } else if setting.value_type() == "off, prompt, or auto" {
                 json!("prompt")
+            } else if setting.value_type() == "string" {
+                json!("strict")
             } else {
                 json!(!val.as_bool().unwrap())
             };
@@ -1518,6 +1552,8 @@ esac
             // Wrong type must be rejected.
             let bad = if setting.value_type() == "integer" {
                 json!(0)
+            } else if setting.value_type() == "string" {
+                json!("invalid-mode")
             } else {
                 json!("not-a-bool")
             };

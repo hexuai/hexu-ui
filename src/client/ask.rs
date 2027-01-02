@@ -116,6 +116,10 @@ impl Ask {
                 "type": "agent.background_work.list.request",
                 "agentId": agent_id,
             }),
+            Self::AgentIsolation { agent_id } => json!({
+                "type": "agent.isolation.get.request",
+                "agentId": agent_id,
+            }),
             Self::StopBackgroundWork { agent_id, item_id, stop_token } => json!({
                 "type": "agent.background_work.stop.request",
                 "agentId": agent_id,

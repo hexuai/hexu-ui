@@ -568,6 +568,9 @@ pub struct AppState {
     /// What each agent left running, by agent.
     pub(crate) question_queue: crate::ui::question_queue::QuestionQueue,
     pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
+    /// Per-agent experimental isolation and egress audit snapshots.
+    pub agent_isolation: HashMap<String, Option<crate::protocol::AgentIsolationRuntimeStatus>>,
+    pub agent_isolation_loading: HashSet<String>,
     /// Background work that was asked to stop.
     pub stopping_work: HashSet<String>,
     pub(crate) activity_inspector: crate::ui::activity_inspector::ActivityInspector,
@@ -1004,6 +1007,8 @@ impl AppState {
             file_hits: crate::answers::FileHits::default(),
             question_queue: Default::default(),
             background_work: HashMap::new(),
+            agent_isolation: HashMap::new(),
+            agent_isolation_loading: HashSet::new(),
             stopping_work: HashSet::new(),
             activity_inspector: Default::default(),
             closing_tabs: HashMap::new(),

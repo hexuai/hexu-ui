@@ -1726,6 +1726,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             | Ask::WithdrawQueued { .. }
                             | Ask::PromoteQueued { .. }
                             | Ask::StopBackgroundWork { .. }
+                            | Ask::AgentIsolation { .. }
                             | Ask::DiscoverLiveSessions { .. }
                             | Ask::HandoffLiveSession { .. }
                             | Ask::ImportSession { .. }

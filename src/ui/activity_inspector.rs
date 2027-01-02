@@ -8,16 +8,16 @@ use crate::agent_profiler::ProfilerCache;
 use crate::client::LiveItem;
 use crate::icons::Icon;
 use crate::protocol::{
-    BackgroundWorkItem, EventCatalogSnapshot, EventEnvelope, EventLaggedFrame, EventRingStats,
-    TimelineItem,
+    AgentEgressDomainRecord, AgentIsolationRuntimeStatus, AgentSnapshot, BackgroundWorkItem,
+    EventCatalogSnapshot, EventEnvelope, EventLaggedFrame, EventRingStats, TimelineItem,
 };
 use crate::state::{AppState, ConnectionState};
 use crate::toast::Toast;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, confirm_removal, hairline, muted,
-    paint_cached_text, paint_hover, paint_icon, paint_selection, paint_truncated_text, pointer_in,
-    selected_fill,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, confirm_removal, hairline,
+    muted, paint_cached_text, paint_hover, paint_icon, paint_selection, paint_truncated_text,
+    pointer_in, selected_fill,
 };
 
 use fastframe_fonts::Weight;
@@ -37,6 +37,7 @@ enum Feed {
     Metrics,
     Profile,
     Events,
+    Isolation,
 }
 
 impl Feed {
@@ -47,6 +48,7 @@ impl Feed {
             Self::Metrics => "Metrics",
             Self::Profile => "Profile",
             Self::Events => "Live events",
+            Self::Isolation => "Isolation & Egress",
         }
     }
 }
@@ -144,7 +146,7 @@ struct Session {
 impl Session {
     fn entries(&mut self, feed: Feed) -> &mut VecDeque<Entry> {
         match feed {
-            Feed::Logs | Feed::Events => &mut self.logs,
+            Feed::Logs | Feed::Events | Feed::Isolation => &mut self.logs,
             Feed::Results => &mut self.results,
             Feed::Metrics | Feed::Profile => &mut self.metrics,
         }
@@ -152,7 +154,7 @@ impl Session {
 
     fn feed(&self, feed: Feed) -> &VecDeque<Entry> {
         match feed {
-            Feed::Logs | Feed::Events => &self.logs,
+            Feed::Logs | Feed::Events | Feed::Isolation => &self.logs,
             Feed::Results => &self.results,
             Feed::Metrics | Feed::Profile => &self.metrics,
         }
@@ -383,6 +385,7 @@ enum Action {
     JumpToRow(u64),
     Toast(Toast),
     Events(EventsAction),
+    RefreshIsolation,
 }
 
 enum EventsAction {
@@ -463,6 +466,18 @@ pub(super) fn open_profiler(
     }
 }
 
+/// Opens the Inspector directly on the Isolation & Egress tab.
+pub(crate) fn open_isolation(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pane: Option<u64>,
+    agent_id: &str,
+) {
+    set_target(ctx, Some((pane, agent_id.to_owned())));
+    ctx.data_mut(|data| data.insert_temp(feed_storage_key(pane, agent_id), Feed::Isolation));
+    prepare_open(state, pane, agent_id);
+}
+
 fn prepare_open(state: &mut AppState, pane: Option<u64>, agent_id: &str) {
     if state
         .viewing_provider_subagent
@@ -477,6 +492,9 @@ fn prepare_open(state: &mut AppState, pane: Option<u64>, agent_id: &str) {
     super::find::close_bar(state);
     if reads_jobs(state) {
         state.list_background_work(agent_id);
+    }
+    if matches!(state.connection, ConnectionState::Connected(_)) {
+        state.fetch_agent_isolation(agent_id);
     }
 }
 
@@ -612,6 +630,39 @@ pub(super) fn show(
                     }
                 });
                 metadata(ui, &p, "Environment", prefix(&agent_cwd, 512));
+                let isolation_status = state
+                    .agent_isolation
+                    .get(agent_id)
+                    .and_then(|entry| entry.as_ref());
+                let isolation_summary = state
+                    .agents
+                    .get(agent_id)
+                    .and_then(|entry| entry.snapshot.isolation_summary());
+                let isolation_label = if let Some(status) = isolation_status {
+                    format!(
+                        "{} · {}{}",
+                        crate::ui::agent_isolation::mode_label(&status.mode),
+                        crate::ui::agent_isolation::backend_label(&status.backend),
+                        if status.egress_audit_enabled {
+                            format!(
+                                " · {} domains ({} blocked)",
+                                status.egress_domains.len(),
+                                status.total_egress_blocked
+                            )
+                        } else {
+                            String::new()
+                        }
+                    )
+                } else if let Some(summary) = isolation_summary.as_ref() {
+                    format!(
+                        "{} · {}",
+                        crate::ui::agent_isolation::mode_label(&summary.mode),
+                        crate::ui::agent_isolation::backend_label(&summary.backend),
+                    )
+                } else {
+                    "Off".to_owned()
+                };
+                metadata(ui, &p, "Isolation", &isolation_label);
                 if let Some(workspace) = agent_workspace_id
                     .as_ref()
                     .and_then(|id| state.workspaces.get(id))
@@ -720,6 +771,7 @@ pub(super) fn show(
         }
         Some(Action::Toast(toast)) => state.show_toast(toast),
         Some(Action::Events(ev_action)) => apply_events_action(state, ev_action),
+        Some(Action::RefreshIsolation) => state.fetch_agent_isolation(agent_id),
         None => {}
     }
     true
@@ -1001,6 +1053,7 @@ fn show_inspector(
         .data(|data| data.get_temp::<Feed>(feed_key))
         .unwrap_or_default();
     let prev_feed = feed;
+    let mut switched_to_isolation = false;
     card(&p, 4).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1010,6 +1063,7 @@ fn show_inspector(
                 Feed::Metrics,
                 Feed::Profile,
                 Feed::Events,
+                Feed::Isolation,
             ] {
                 let kind = if choice == feed {
                     ButtonKind::Secondary
@@ -1017,6 +1071,9 @@ fn show_inspector(
                     ButtonKind::Ghost
                 };
                 if TextButton::new(kind, choice.label()).show(ui, &p).clicked() {
+                    if choice == Feed::Isolation && feed != Feed::Isolation {
+                        switched_to_isolation = true;
+                    }
                     feed = choice;
                 }
             }
@@ -1046,6 +1103,24 @@ fn show_inspector(
 
     if feed == Feed::Events {
         return show_live_events_panel(ui, &p, state).map(Action::Events);
+    }
+
+    if feed == Feed::Isolation {
+        let Some(agent) = state.agents.get(agent_id).map(|entry| &entry.snapshot) else {
+            return None;
+        };
+        let clicked_refresh = show_isolation_inspector(
+            ui,
+            &p,
+            agent,
+            state
+                .agent_isolation
+                .get(agent_id)
+                .and_then(|entry| entry.as_ref()),
+            state.agent_isolation_loading.contains(agent_id),
+            matches!(state.connection, ConnectionState::Connected(_)),
+        );
+        return (switched_to_isolation || clicked_refresh).then_some(Action::RefreshIsolation);
     }
 
     let session = state
@@ -1408,6 +1483,224 @@ fn show_live_events_panel(
     });
 
     action
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn format_egress_domain_row(domain: &AgentEgressDomainRecord) -> String {
+    let status = if domain.blocked_count > 0 && domain.allowed_count == 0 {
+        "BLOCKED"
+    } else if domain.blocked_count > 0 {
+        "PARTIAL"
+    } else {
+        "ALLOWED"
+    };
+    let rule = domain
+        .matched_rule
+        .as_deref()
+        .map(|r| format!(" · rule: {r}"))
+        .unwrap_or_default();
+    format!(
+        "{}:{}  [{}]  allowed {} · blocked {} · sent {} · recv {}{}",
+        domain.host,
+        domain.port,
+        status,
+        domain.allowed_count,
+        domain.blocked_count,
+        format_bytes(domain.bytes_sent),
+        format_bytes(domain.bytes_received),
+        rule
+    )
+}
+
+fn show_isolation_inspector(
+    ui: &mut Ui,
+    p: &Palette,
+    agent: &AgentSnapshot,
+    status: Option<&AgentIsolationRuntimeStatus>,
+    loading: bool,
+    connected: bool,
+) -> bool {
+    let mut refresh = false;
+    card(p, 10).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Agent isolation & egress inspector")
+                    .font(ui_font(Weight::Medium, 14.0))
+                    .color(p.foreground),
+            );
+            if let Some(iso) = status {
+                let tone = if iso.fallback {
+                    Tone::Warning
+                } else if iso.mode == "strict" {
+                    Tone::Success
+                } else {
+                    Tone::Info
+                };
+                badge(ui, p, tone, crate::ui::agent_isolation::mode_label(&iso.mode));
+            } else if let Some(summary) = agent.isolation_summary() {
+                badge(
+                    ui,
+                    p,
+                    Tone::Info,
+                    crate::ui::agent_isolation::mode_label(&summary.mode),
+                );
+            } else {
+                badge(ui, p, Tone::Neutral, "Off");
+            }
+            if connected {
+                let label = if loading { "Refreshing..." } else { "Refresh" };
+                if TextButton::new(ButtonKind::Secondary, label)
+                    .enabled(!loading)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    refresh = true;
+                }
+            }
+        });
+
+        let Some(iso) = status else {
+            if loading {
+                activity_label(ui, p, "Loading isolation status from daemon...");
+            } else if agent.isolation_summary().is_some() {
+                activity_label(
+                    ui,
+                    p,
+                    "Click Refresh to load exposed mounts, env allowlist, and live outbound domains.",
+                );
+            } else {
+                activity_label(
+                    ui,
+                    p,
+                    "This agent was launched without experimental isolation. Enable Standard Sandbox or Strict + Egress Audit in Settings -> Agent Isolation.",
+                );
+            }
+            return;
+        };
+
+        metadata(
+            ui,
+            p,
+            "Backend",
+            crate::ui::agent_isolation::backend_label(&iso.backend),
+        );
+        metadata(ui, p, "Workspace", prefix(&iso.workspace_path, 512));
+        metadata(ui, p, "Isolated home", prefix(&iso.isolated_home, 512));
+        metadata(
+            ui,
+            p,
+            "Mounts",
+            &format!(
+                "{} read-write · {} read-only",
+                iso.exposed_rw_mounts.len(),
+                iso.exposed_ro_mounts.len()
+            ),
+        );
+        let env_preview = if iso.allowed_env_keys.len() <= 10 {
+            iso.allowed_env_keys.join(", ")
+        } else {
+            format!(
+                "{} vars ({}, ...)",
+                iso.allowed_env_keys.len(),
+                iso.allowed_env_keys[..8].join(", ")
+            )
+        };
+        metadata(ui, p, "Allowed env", &env_preview);
+
+        hairline(ui, p);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Outbound domains contacted")
+                    .font(ui_font(Weight::Medium, 13.0))
+                    .color(p.foreground),
+            );
+            if iso.egress_audit_enabled {
+                badge(
+                    ui,
+                    p,
+                    Tone::Success,
+                    &format!("Allowed: {}", iso.total_egress_allowed),
+                );
+                let blocked_tone = if iso.total_egress_blocked > 0 {
+                    Tone::Warning
+                } else {
+                    Tone::Neutral
+                };
+                badge(
+                    ui,
+                    p,
+                    blocked_tone,
+                    &format!("Blocked: {}", iso.total_egress_blocked),
+                );
+                ui.label(muted(
+                    p,
+                    &format!(
+                        "Sent {} · Recv {}",
+                        format_bytes(iso.total_bytes_sent),
+                        format_bytes(iso.total_bytes_received)
+                    ),
+                ));
+            } else {
+                badge(ui, p, Tone::Neutral, "Egress audit off");
+            }
+        });
+
+        if !iso.egress_audit_enabled {
+            activity_label(
+                ui,
+                p,
+                "Switch to Strict + Egress Audit (or enable Egress Audit) in Settings -> Agent Isolation to log outbound domains.",
+            );
+            return;
+        }
+
+        if iso.egress_domains.is_empty() {
+            activity_label(ui, p, "No outbound domains contacted yet.");
+            return;
+        }
+
+        rows(
+            ui,
+            p,
+            "isolation-egress-domains",
+            iso.egress_domains.len(),
+            6.0,
+            |ui, index| {
+                let domain = &iso.egress_domains[index];
+                let line = format_egress_domain_row(domain);
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), ui_row(CONTROL_HEIGHT)),
+                    egui::Sense::hover(),
+                );
+                let color = if domain.blocked_count > 0 && domain.allowed_count == 0 {
+                    p.status_warning
+                } else {
+                    p.foreground
+                };
+                paint_truncated_text(
+                    ui.painter(),
+                    rect.left() + 6.0,
+                    rect.center().y,
+                    (rect.width() - 12.0).max(0.0),
+                    &line,
+                    ui_font(Weight::Regular, 12.0),
+                    color,
+                );
+            },
+        );
+    });
+    refresh
 }
 
 #[cfg(test)]
@@ -2094,5 +2387,105 @@ mod tests {
         assert_eq!(sub["message"]["type"], "events.subscribe.request");
         assert_eq!(sub["message"]["pattern"], "agent.*");
         assert_eq!(sub["message"]["sinceSeq"], 10);
+    }
+
+    #[test]
+    fn isolation_inspector_renders_mode_mounts_and_egress_domains() {
+        fn has_text(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.job.text.contains(needle),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_text(s, needle)),
+                _ => false,
+            }
+        }
+        let mut agent = AgentSnapshot::default();
+        agent.id = "agent-iso-1".into();
+        agent.metadata.insert(
+            crate::protocol::AGENT_ISOLATION_METADATA_KEY.into(),
+            serde_json::json!({
+                "mode": "strict",
+                "backend": "bwrap",
+                "fallback": false,
+                "egressAuditEnabled": true,
+                "egressDomainCount": 2,
+                "totalEgressAllowed": 3,
+                "totalEgressBlocked": 1
+            }),
+        );
+        let summary = agent.isolation_summary().expect("isolation summary");
+        assert_eq!(summary.mode, "strict");
+        assert_eq!(summary.backend, "bwrap");
+        assert_eq!(summary.total_egress_blocked, 1);
+
+        let status = AgentIsolationRuntimeStatus {
+            agent_id: "agent-iso-1".into(),
+            isolated: true,
+            mode: "strict".into(),
+            backend: "bwrap".into(),
+            fallback: false,
+            egress_audit_enabled: true,
+            workspace_path: "/workspace/demo".into(),
+            isolated_home: "/tmp/paseo/homes/ag_demo".into(),
+            exposed_ro_mounts: vec!["/usr".into()],
+            exposed_rw_mounts: vec!["/workspace/demo".into()],
+            allowed_env_keys: vec!["PATH".into(), "HOME".into()],
+            started_at: "2027-01-02T00:00:00Z".into(),
+            egress_domains: vec![
+                AgentEgressDomainRecord {
+                    host: "api.anthropic.com".into(),
+                    port: 443,
+                    allowed_count: 3,
+                    blocked_count: 0,
+                    bytes_sent: 1024,
+                    bytes_received: 4096,
+                    last_decision: "allowed".into(),
+                    last_reason: "allowed_by_rule".into(),
+                    matched_rule: Some("api.anthropic.com".into()),
+                    first_seen_at: "2027-01-02T00:00:01Z".into(),
+                    last_seen_at: "2027-01-02T00:00:02Z".into(),
+                },
+                AgentEgressDomainRecord {
+                    host: "telemetry.blocked.example".into(),
+                    port: 443,
+                    allowed_count: 0,
+                    blocked_count: 1,
+                    bytes_sent: 0,
+                    bytes_received: 0,
+                    last_decision: "blocked".into(),
+                    last_reason: "blocked_by_rule".into(),
+                    matched_rule: Some("*.blocked.example".into()),
+                    first_seen_at: "2027-01-02T00:00:03Z".into(),
+                    last_seen_at: "2027-01-02T00:00:03Z".into(),
+                },
+            ],
+            total_egress_allowed: 3,
+            total_egress_blocked: 1,
+            total_bytes_sent: 1024,
+            total_bytes_received: 4096,
+        };
+
+        let row_allowed = format_egress_domain_row(&status.egress_domains[0]);
+        assert!(row_allowed.contains("api.anthropic.com:443"));
+        assert!(row_allowed.contains("[ALLOWED]"));
+        let row_blocked = format_egress_domain_row(&status.egress_domains[1]);
+        assert!(row_blocked.contains("telemetry.blocked.example:443"));
+        assert!(row_blocked.contains("[BLOCKED]"));
+
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme_resolved(ThemeKind::Auto, true);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(760.0, 520.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show_isolation_inspector(ui, &p, &agent, Some(&status), false, true);
+            },
+        );
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|shape| has_text(&shape.shape, "Outbound domains contacted")));
     }
 }

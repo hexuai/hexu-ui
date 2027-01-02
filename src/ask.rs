@@ -109,6 +109,8 @@ pub enum Ask {
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
+    /// Per-agent isolation summary and live egress audit log.
+    AgentIsolation { agent_id: String },
     TerminalHandoff {
         terminal_id: String,
         owner: Option<crate::protocol::TerminalControlOwner>,
