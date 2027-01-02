@@ -61,7 +61,7 @@ All 28 `ShortcutAction` bindings are customizable in **Settings > Keyboard short
 | Panels, modes and tools | Focus mode / Zen Mode / Vibe Mode | `Ctrl+Shift+F` / `Ctrl+Shift+H` / `Ctrl+Shift+J` | No |
 | Panels, modes and tools | Quick terminal | `` Ctrl+` `` | Yes |
 | Panels, modes and tools | Toggle sidebar / toggle explorer / dictation / cycle theme | `Ctrl+B` / `Ctrl+E` / `Ctrl+D` / `Ctrl+Alt+T` | No |
-| Panels, modes and tools | Go for a stroll / Tasks board / Settings | `Ctrl+Shift+P` / `Ctrl+Shift+Y` / `Ctrl+,` | No |
+| Panels, modes and tools | Agent Office / Tasks board / Settings | `Ctrl+Shift+P` / `Ctrl+Shift+Y` / `Ctrl+,` | No |
 
 ## Core UI subsystems
 
