@@ -8,6 +8,7 @@ pub(crate) mod attachments;
 mod browser;
 mod cleanup;
 mod composer;
+pub(crate) mod directories;
 mod events;
 mod explorer;
 pub(crate) mod files;
@@ -312,6 +313,7 @@ pub struct AppState {
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
     pub(crate) reconnecting: bool,
+    pub(crate) directories: directories::Directories,
     pub(crate) host_presence: HashMap<String, crate::protocol::HostStatus>,
     pub rtt: Option<Duration>,
     subscriptions_asked: Option<Instant>,
@@ -801,6 +803,7 @@ impl AppState {
             steer_queue: Default::default(),
             last_connected_hostname: None,
             reconnecting: false,
+            directories: Default::default(),
             host_presence: HashMap::new(),
             daemon_url,
             daemon_password,
@@ -1226,7 +1229,8 @@ impl AppState {
             .clone()
             .filter(|relay| !relay.is_empty() && relay != &host.ws_url)
             .map(|relay| (relay, host.password.clone()));
-        self.connect_to_inner(host.ws_url.clone(), host.password.clone());
+        let password = self.directories.signed_in.get(&host.ws_url).or(host.password.as_ref());
+        self.connect_to_inner(host.ws_url.clone(), password.cloned());
     }
 
     fn find_saved_host(&self, query: &str) -> Option<crate::config::SavedHost> {
@@ -1457,6 +1461,15 @@ impl AppState {
     }
 
     fn reconnect_with_layout(&mut self, url: String, password: Option<String>) {
+        if url != self.daemon_url {
+            if matches!(self.connection, ConnectionState::Connected(_))
+                && let Some(host) = self.config.hosts.iter().find(|h| directories::current(h, &self.daemon_url))
+            {
+                self.directories.visited.insert(host.id.clone());
+            }
+            self.directories.prompt = None;
+            self.directories.password.clear();
+        }
         self.keep_layout();
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);

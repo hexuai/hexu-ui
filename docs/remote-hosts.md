@@ -10,6 +10,13 @@ Settings, Connection has both sides of a remote connection. The server button in
 | Open this computer on a phone | Turn on `Access from anywhere`, click `Show QR code` and scan it. |
 | Fix a host marked `Needs pairing link` | Click `Paste pairing link` and paste a new link from that computer. |
 
+With two or more saved hosts, use the selector above the workspace list. Choose **All hosts** to
+browse workspaces grouped by computer. Select a workspace to open it on its host. The other
+hosts continue sending workspace updates. Choose one computer to return to its full sidebar.
+
+If a computer shows **Sign in**, select it and enter its daemon password in the prompt.
+Hexu remembers that sign-in for the current window.
+
 A pairing link holds the key of the daemon. Anyone who has it can control that computer, so keep it private.
 
 The link field accepts `relay://` links, links with `#offer=` or `#connect=`, and `ws://` or `wss://` addresses of a

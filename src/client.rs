@@ -21,6 +21,15 @@ mod paseo;
 #[cfg(not(target_arch = "wasm32"))]
 mod relay;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod directories;
+
+pub(crate) fn password_needed(reason: &str) -> bool {
+    reason == "Password required"
+        || reason.starts_with("The daemon requires a password")
+        || reason.starts_with("The daemon rejected the password")
+        || reason.contains("Enter the daemon password or ask the host owner")
+}
+#[cfg(not(target_arch = "wasm32"))]
 mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod read_queue;

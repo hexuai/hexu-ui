@@ -108,6 +108,8 @@ impl AppState {
         max_events: usize,
     ) -> bool {
         let mut had_local = self.poll_local_diff_events(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        { had_local |= self.poll_directories(ctx); }
         if self.gallery.poll(ctx) {
             self.changes.pane(crate::pane::Pane::Conversation);
         }
@@ -282,6 +284,11 @@ impl AppState {
                 }
                 DaemonEvent::SteerQueue(reply) => self.steer_queue.accept(reply),
                 DaemonEvent::Connected(info) => {
+                    if let Some(password) = &self.daemon_password {
+                        self.directories.signed_in.insert(self.daemon_url.clone(), password.clone());
+                    }
+                    self.directories.prompt = None;
+                    self.directories.password.clear();
                     self.local_recovery.on_connected();
                     self.daemon_control.clear_manually_stopped();
                     self.steer_queue = Default::default();
@@ -407,6 +414,12 @@ impl AppState {
                 }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
+                    if crate::client::password_needed(&reason) {
+                        self.pending_relay_fallback = None;
+                        self.directories.signed_in.remove(&self.daemon_url);
+                        self.directories.prompt = Some(self.daemon_url.clone());
+                        self.directories.password.clear();
+                    }
                     self.pending_previous_turn = None;
                     self.steer_queue = Default::default();
                     self.mcp_settings = Default::default();
