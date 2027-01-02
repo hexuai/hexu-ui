@@ -20,7 +20,9 @@ bundled there.
 
 - **Projects:** a folder with the same path on several computers is one project. Paths are compared below the home
   folder, so `/home/ana/code/app` and `/Users/ana/code/app` are both `~/code/app`.
-- **Names:** rows from another computer carry its name. Click one to open the workspace on that computer.
+- **Hosts of a project:** point at a project that is on several computers and click the link button. Clear the check mark
+  of a computer to give it a header of its own, or use **Split all** and **Join all**. This changes only that project.
+- **Names:** rows from another computer carry its name, or the header above them does. Click one to open the workspace on that computer.
 - **Choice of computers:** under **Shown together**, clear the check mark of a computer to leave it out. This also closes
   its connection, unless you opened that computer before in this window.
 - **Actions:** archive, pin, rename and the `+` of a project work on the open computer. Open a workspace of another

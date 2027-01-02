@@ -1,4 +1,5 @@
 use super::*;
+use crate::sidebar_tree::ProjectHosts;
 use crate::ui::widgets::{SelectStyle, select};
 
 enum HostAction {
@@ -129,6 +130,86 @@ pub(super) fn notices(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 }
 
+/// Tells how many hosts share the project `name`, and opens the choice of them. Ends at `right`.
+/// Returns its width. Without `shown` it is only there for the keyboard.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn join_button(
+    ui: &Ui,
+    p: &Palette,
+    right: Pos2,
+    popup: egui::Id,
+    name: &str,
+    project: &ProjectHosts,
+    shown: bool,
+    actions: &mut ListActions,
+) -> f32 {
+    let (joined, all) = (project.hosts.iter().filter(|host| host.joined).count(), project.hosts.len());
+    let figure = if joined == all { all.to_string() } else { format!("{joined}/{all}") };
+    let open = egui::Popup::is_id_open(ui.ctx(), popup);
+    let font = ui_font(Weight::Regular, 11.0);
+    let galley = cached_no_wrap_galley(ui.painter(), &figure, font, egui::Color32::PLACEHOLDER);
+    let width = galley.size().x + 25.0;
+    let rect = Rect::from_min_max(Pos2::new(right.x - width, right.y - ui_row(10.0)), Pos2::new(right.x, right.y + ui_row(10.0)));
+    let button = ui.interact(rect, popup.with("button"), Sense::click());
+    crate::render_cache::record_widget(&button);
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("Hosts of {name}, {joined} of {all} joined"))
+    });
+    if !shown {
+        return width + 2.0;
+    }
+    let hot = button.hovered() || button.has_focus() || open;
+    if hot {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), hover_fill(p));
+    }
+    let tint = if joined > 1 { p.accent_bright } else if hot { p.foreground } else { p.foreground_muted };
+    let icon = if joined > 1 { Icon::Link } else { Icon::Unlink };
+    paint_icon(ui, icon, Pos2::new(rect.left() + 11.0, right.y), 13.0, tint);
+    let at = Pos2::new(rect.left() + 20.0, row_galley_top(ui.painter(), right.y, &galley));
+    ui.painter().galley_with_override_text_color(at, galley, tint);
+    let mut picked = None;
+    egui::Popup::menu(&button)
+        .id(popup)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(4.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(190.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            menu_caption(ui, p, "Share this project");
+            for host in &project.hosts {
+                let count = host.count.to_string();
+                let row = MenuRow {
+                    icon: Some(Icon::Monitor),
+                    label: &host.label,
+                    detail: &count,
+                    selected: host.joined,
+                    ..Default::default()
+                };
+                if ui.push_id(&host.id, |ui| menu_row(ui, p, row)).inner.clicked() {
+                    picked = Some(vec![(host.id.clone(), host.joined)]);
+                }
+            }
+            menu_separator(ui, p);
+            if menu_row(ui, p, MenuRow { icon: Some(Icon::Link), label: "Join all", ..Default::default() }).clicked() {
+                // A host that is offline joins too.
+                picked = Some(Vec::new());
+            }
+            if menu_row(ui, p, MenuRow { icon: Some(Icon::Unlink), label: "Split all", ..Default::default() }).clicked() {
+                picked = Some(project.hosts.iter().map(|host| (host.id.clone(), true)).collect());
+            }
+        });
+    if let Some(hosts) = picked {
+        actions.split_hosts = Some((project.key.clone(), hosts));
+        // Several hosts are often switched in a row.
+        egui::Popup::open_id(ui.ctx(), popup);
+    }
+    if !open {
+        super::super::widgets::tooltip(button, p, "Choose the hosts that share this project", None);
+    }
+    width + 2.0
+}
+
 /// A workspace of another host. A click opens it there.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_row(
@@ -166,7 +247,7 @@ pub(super) fn draw_row(
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), false, lit, compact);
 
-    let two_line = density.is_two_line_sidebar() && !meta.is_empty();
+    let two_line = density.is_two_line_sidebar() && !(meta.is_empty() && host_tag.is_empty());
     let title_y = slot.center().y - if two_line { ui_row(8.0) } else { 0.0 };
     paint_tree_guides(ui, slot, title_y, *guide_depth, density.sidebar_row_spacing(), lines, p);
     let indent = f32::from(*guide_depth) * INDENT_STEP;
@@ -187,22 +268,16 @@ pub(super) fn draw_row(
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
     }
     right -= 8.0;
-    right -= paint_host_tag(ui, p, right, title_y, host_tag);
+    if !two_line {
+        right -= paint_host_tag(ui, p, right, title_y, host_tag);
+    }
     let left = slot.left() + TEXT_COLUMN_X + indent;
     let unread = matches!(status, AgentStatus::NeedsInput | AgentStatus::Unread);
     let color = if hovered || unread { p.foreground } else { p.foreground.lerp_to_gamma(p.foreground_muted, 0.4) };
     let weight = if unread { Weight::Medium } else { Weight::Regular };
     fit::paint_text(ui.painter(), left, title_y, right - left, title, ui_font(weight, 13.0), color);
     if two_line {
-        fit::paint_text(
-            ui.painter(),
-            left,
-            slot.center().y + ui_row(9.0),
-            slot.right() - TRAILING_X - left,
-            meta,
-            ui_font(Weight::Regular, 11.0),
-            p.foreground_extra_muted,
-        );
+        paint_second_line(ui, p, left, slot.right() - TRAILING_X, slot.center().y + ui_row(9.0), host_tag, meta);
     }
     let host = state.config.hosts.iter().find(|host| &host.id == host_id);
     let host_label = host.map_or("", |host| host.label.as_str());
@@ -264,6 +339,73 @@ mod tests {
                 Some((node.label()?.to_owned(), Rect::from_min_max(at(bounds.x0, bounds.y0), at(bounds.x1, bounds.y1))))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_project_header_chooses_its_hosts() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let here = state.daemon_url.clone();
+        state.config.hosts = [("a", "Desk", here.as_str()), ("b", "Laptop", "ws://b.test/ws"), ("c", "Attic", "ws://c.test/ws")]
+            .map(|(id, label, url)| SavedHost { id: id.into(), label: label.into(), ws_url: url.into(), ..Default::default() })
+            .into();
+        state.config.sidebar.all_hosts = true;
+        for id in ["b", "c"] {
+            let ws = WorkspaceDescriptor {
+                id: "w".into(),
+                name: format!("Work {id}"),
+                project_display_name: Some("gust".into()),
+                project_root_path: Some("/home/u/gust".into()),
+                ..Default::default()
+            };
+            let feed = state.directories.feeds.entry(id.into()).or_default();
+            feed.status = "Online";
+            feed.workspaces.insert("w".into(), ws);
+        }
+        let find = |found: &[(String, Rect)], name: &str| found.iter().find(|(label, _)| label.split(". Alt").next() == Some(name)).map(|(_, at)| at.center());
+        let click = |ctx: &egui::Context, state: &mut AppState, pos: Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            labels(ctx, state, vec![egui::Event::PointerMoved(pos)]);
+            labels(ctx, state, vec![button(true)]);
+            labels(ctx, state, vec![button(false)]);
+            labels(ctx, state, Vec::new());
+            labels(ctx, state, Vec::new())
+        };
+        labels(&ctx, &mut state, Vec::new());
+        let found = labels(&ctx, &mut state, Vec::new());
+        let header = find(&found, "gust").expect("one header for both");
+        labels(&ctx, &mut state, vec![egui::Event::PointerMoved(header)]);
+        let found = labels(&ctx, &mut state, Vec::new());
+        let button = find(&found, "Hosts of gust, 2 of 2 joined").expect("the button under the pointer");
+        let found = click(&ctx, &mut state, button);
+        let attic = find(&found, "Attic").expect("the hosts of the project");
+
+        let found = click(&ctx, &mut state, attic);
+        assert_eq!(state.config.sidebar.split_projects["~/gust"], ["c".to_owned()].into());
+        assert!(find(&found, "gust, on Attic").is_some(), "{found:?}");
+        let all = find(&found, "Join all").expect("the menu stays open");
+        state.config.sidebar.split_projects.get_mut("~/gust").unwrap().insert("offline".into());
+        let found = click(&ctx, &mut state, all);
+        assert!(state.config.sidebar.split_projects.is_empty(), "also a host that the menu cannot list now");
+        assert!(find(&found, "gust, on Attic").is_none());
+
+        // The keyboard gets there too, without the pointer on the header.
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        labels(&ctx, &mut state, vec![key(egui::Key::Escape), egui::Event::PointerMoved(Pos2::new(900.0, 500.0))]);
+        assert!(find(&labels(&ctx, &mut state, Vec::new()), "Join all").is_none());
+        let opened = (0..200).any(|_| {
+            labels(&ctx, &mut state, vec![key(egui::Key::Tab)]);
+            labels(&ctx, &mut state, Vec::new());
+            let focus = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|response| response.rect);
+            let at = labels(&ctx, &mut state, Vec::new()).iter().find(|(label, _)| label.starts_with("Hosts of gust")).map(|(_, at)| at.center());
+            focus.zip(at).is_some_and(|(focus, at)| focus.contains(at) && focus.width() < 80.0)
+        });
+        assert!(opened, "Tab reaches the button");
+        labels(&ctx, &mut state, vec![key(egui::Key::Enter)]);
+        labels(&ctx, &mut state, Vec::new());
+        assert!(find(&labels(&ctx, &mut state, Vec::new()), "Join all").is_some());
     }
 
     #[test]
