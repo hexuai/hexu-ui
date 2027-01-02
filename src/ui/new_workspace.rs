@@ -6,9 +6,9 @@ use crate::display::{
 };
 use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{DaybreakState, SubscriptionAccount, expand_draft_alias};
-use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
+use crate::protocol::{ProviderSnapshotEntry, TerminalProfile, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{AppState, WorkspacePlacement};
+use crate::state::{AppState, LastPick, Launch, WorkspacePlacement, starting_thinking};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::profiles::{self, Pick};
@@ -25,7 +25,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, menu_row_height, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
-    message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
+    message_editor, message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
     paint_path, paint_truncated_text, search_field,
     segmented_control, select, text_field, tooltip,
 };
@@ -59,20 +59,25 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
         .frame(egui::Frame::new().fill(p.surface0))
         .show(ui, |ui| {
             let draft = &state.new_workspace;
+            let terminal = state.launches_terminal();
             let (title, detail) = if let Some(id) = draft.workspace_id.as_deref() {
                 let workspace = state.workspaces.get(id);
                 let name = workspace.map(WorkspaceDescriptor::title_across_projects);
                 let detail = format!("New agent in {}", name.unwrap_or("this workspace"));
                 ("What should this agent do?".to_owned(), detail)
             } else if let Some(name) = project_name(state) {
-                (format!("What should we build in {name}?"), String::new())
+                let title = if terminal { format!("Open a terminal in {name}") } else { format!("What should we build in {name}?") };
+                (title, String::new())
             } else {
                 let detail = if draft.placement == WorkspacePlacement::NoProject {
                     ""
+                } else if terminal {
+                    "Choose a project below."
                 } else {
                     "Choose a project below, then write the first message."
                 };
-                ("What should we build?".to_owned(), detail.to_owned())
+                let title = if terminal { "Open a terminal" } else { "What should we build?" };
+                (title.to_owned(), detail.to_owned())
             };
             let detail = if !state.creating {
                 detail
@@ -81,7 +86,8 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
             } else {
                 "Creating the workspace".to_owned()
             };
-            let starters = draft.prompt.is_empty() && state.new_workspace_images.is_empty() && !state.creating;
+            let empty = draft.prompt.is_empty() && state.new_workspace_images.is_empty() && !state.creating;
+            let starters = empty && !terminal;
             let animate = state.config.animate_home
                 && crate::motion::effect(crate::motion::Effect::AmbientMotion);
             let corner = ui.available_rect_before_wrap().shrink(12.0);
@@ -192,10 +198,11 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     let focused = ui.memory(|m| m.has_focus(id));
     let creating = state.creating;
     let lack = state.new_workspace_lacks();
-    let use_aliases = state.use_draft_aliases();
+    let terminal = state.launches_terminal();
+    let use_aliases = !terminal && state.use_draft_aliases();
     let cwd = Some(state.new_agent_folder().to_owned()).filter(|cwd| !cwd.is_empty());
     let completions = Completions { agent_id: None, cwd: cwd.as_deref() };
-    if focused && !creating {
+    if focused && !creating && !terminal {
         completions.take_keys(ui, state, id, |s| &mut s.new_workspace.prompt);
     }
     let (aliases, draft) = (&state.aliases.aliases, &state.new_workspace.prompt);
@@ -247,14 +254,14 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             let size = Vec2::new(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));
             let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
             let new_agent = state.new_workspace.workspace_id.is_some();
-            if !creating {
+            if !creating && !terminal {
                 attach_button(ui, state, p, bar, id);
             }
             let empty = state.new_workspace.prompt.trim().is_empty() && state.new_workspace_images.is_empty();
             let waiting_for_dictation = state.dictation.is_transcribing()
                 && !state.space_dictation_targets_other_composer();
             let send_blocked_empty = waiting_for_dictation && empty;
-            let vm = state.runs_in_microvm();
+            let vm = !terminal && state.runs_in_microvm();
             let vm_blocked = vm.then(|| super::microvm::draft_blocked(ui.ctx(), state)).flatten();
             let lack = lack.or_else(|| vm_blocked.as_ref().map(|blocked| blocked.reason()));
             let label = lack.unwrap_or(if send_blocked_empty {
@@ -262,6 +269,8 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             } else {
                 match (new_agent, empty) {
                     _ if vm => "Run in microVM",
+                    (_, true) if terminal => "Open terminal",
+                    (_, false) if terminal => "Run in terminal",
                     (true, true) => "Start agent without a message",
                     (true, false) => "Start agent",
                     (false, true) => "Create workspace without a message",
@@ -288,10 +297,12 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             let layout = Layout::left_to_right(Align::Center);
             let mut toolbar = ui.new_child(egui::UiBuilder::new().max_rect(pills).layout(layout));
             toolbar.spacing_mut().item_spacing.x = 2.0;
-            toolbar.add_enabled_ui(!creating, |ui| show_pills(ui, p, state));
+            if !terminal {
+                toolbar.add_enabled_ui(!creating, |ui| show_pills(ui, p, state));
+            }
         });
         let at = frame.response.rect;
-        if focused && !creating && completions.show(ui, p, state, id, at, |s| &mut s.new_workspace.prompt) {
+        if focused && !creating && !terminal && completions.show(ui, p, state, id, at, |s| &mut s.new_workspace.prompt) {
             state.focus_composer = true;
         }
     });
@@ -415,6 +426,7 @@ enum Setup {
     Isolation,
     Branch,
     Title,
+    Launch,
 }
 
 /// The line above the message box: what the new workspace is for and where it works.
@@ -458,6 +470,9 @@ fn show_setup(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         title => (title, format!("Title: {title}")),
     };
     add(Setup::Title, Icon::Pencil, title, tip);
+    if cfg!(hexu_ui_ghostty) {
+        pills.push((Setup::Launch, launch_pill(state)));
+    }
 
     let mark = project_name(state).map(|name| {
         let project = state.new_workspace_project();
@@ -471,6 +486,7 @@ fn show_setup(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     for ((part, pill), width) in parts.into_iter().zip(&pills).zip(widths) {
         let style = SelectStyle {
             icon: Some(pill.icon),
+            brand: pill.brand,
             project: mark
                 .as_ref()
                 .filter(|_| part == Setup::Project)
@@ -482,6 +498,7 @@ fn show_setup(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 Setup::Isolation => 300.0,
                 Setup::Branch => 320.0,
                 Setup::Title => 280.0,
+                Setup::Launch => 260.0,
             }),
             opens_up: true,
             ..Default::default()
@@ -505,9 +522,71 @@ fn show_setup(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 let field = text_field(ui, p, "title", title, "Title (optional)", width, style);
                 state.focus_composer |= close_on_enter(ui, &field, opened);
             }),
+            Setup::Launch => select(ui, p, "new_ws_launch", text, style, |ui| launch_menu(ui, p, state)),
         };
     }
     ask_for_branches(&ui, state);
+}
+
+/// The icon of a terminal profile, and the mark of its program if that is a known agent.
+fn profile_icon(profile: &TerminalProfile) -> (Icon, Option<BrandIcon>) {
+    let name = profile.icon_name();
+    let icon = match Icon::for_provider(&name) {
+        Icon::Bot => Icon::SquareTerminal,
+        icon => icon,
+    };
+    (icon, BrandIcon::for_provider(&name))
+}
+
+fn launch_pill(state: &AppState) -> Pill<'static> {
+    let (icon, brand, text, tooltip) = match (state.draft_launch(), state.draft_terminal_profile()) {
+        (Launch::Chat, _) => (Icon::MessageSquare, None, "Chat", "Opens a chat with an agent".to_owned()),
+        (Launch::Terminal, _) => (Icon::SquareTerminal, None, "Terminal", "Opens a terminal without an agent".to_owned()),
+        (Launch::Profile(_), Some(profile)) => {
+            let (icon, brand) = profile_icon(profile);
+            (icon, brand, profile.label(), format!("Runs {} in a terminal", profile.command))
+        }
+        (Launch::Profile(_), None) => (Icon::SquareTerminal, None, "Choose a profile", "The host has this terminal profile no more".to_owned()),
+    };
+    Pill { icon, brand, text: text.to_owned().into(), tooltip, tint: None, gauge: None }
+}
+
+fn launch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
+    let launch = state.draft_launch();
+    let mut picked = None;
+    for (icon, label, choice) in
+        [(Icon::MessageSquare, "Chat", Launch::Chat), (Icon::SquareTerminal, "Terminal", Launch::Terminal)]
+    {
+        let row = MenuRow { icon: Some(icon), label, selected: *launch == choice, ..Default::default() };
+        if menu_row(ui, p, row).clicked() {
+            picked = Some(choice);
+        }
+    }
+    let profiles = state.terminal_profiles();
+    if !profiles.is_empty() {
+        menu_separator(ui, p);
+    }
+    let list = egui::ScrollArea::vertical().id_salt("terminal_profiles").max_height(list_height(ui, 8.5, 0.0));
+    list.show_rows(ui, menu_row_height(), profiles.len(), |ui, visible| {
+        for profile in &profiles[visible] {
+            let (icon, brand) = profile_icon(profile);
+            let row = MenuRow {
+                icon: brand.is_none().then_some(icon),
+                brand,
+                label: profile.label(),
+                detail: &profile.command,
+                selected: matches!(launch, Launch::Profile(id) if *id == profile.id),
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some(Launch::Profile(profile.id.clone()));
+            }
+        }
+    });
+    if let Some(launch) = picked {
+        state.pick_launch(launch);
+        state.focus_composer = true;
+    }
 }
 
 /// Puts the cursor in the field of a menu that has just opened, and closes the menu on Enter.
@@ -783,7 +862,16 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
 }
 
 fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
-    let font = egui::FontId::proportional(state.config.content_font_size);
+    let size = state.config.content_font_size;
+    let terminal = state.launches_terminal();
+    let (font, hint) = match state.draft_terminal_profile() {
+        _ if !terminal => (egui::FontId::proportional(size), "Message the agent".into()),
+        None => (egui::FontId::monospace(size), "Run a command, or leave empty for a blank terminal".into()),
+        Some(profile) if profile.takes_message() => {
+            (egui::FontId::proportional(size), format!("Message {}, or leave empty", profile.label()))
+        }
+        Some(profile) => (egui::FontId::proportional(size), format!("{} takes no message", profile.label())),
+    };
     let max_height = message_box_height(ui, font.size);
     let margin = egui::Margin::symmetric(6, 0);
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -797,16 +885,11 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
                 if to_end {
                     set_cursor_to_end(ui.ctx(), id, text);
                 }
-                let (field, images) = message_editor_for_chat(
-                    ui,
-                    p,
-                    text,
-                    id,
-                    font,
-                    "Message the agent",
-                    2,
-                    next_image_id,
-                );
+                let (field, images) = if terminal {
+                    (message_editor(ui, p, text, id, font, &hint, 2), Vec::new())
+                } else {
+                    message_editor_for_chat(ui, p, text, id, font, &hint, 2, next_image_id)
+                };
                 if !images.is_empty() {
                     state.paste_images(images);
                 }
@@ -925,6 +1008,7 @@ pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnaps
 fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let use_subscriptions = state.use_builtin_subscriptions();
     let refreshing_usage = state.subscriptions_refreshing;
+    let show_all_limits = state.config.show_all_usage_limits;
     // The daemon decides whether the login may use it once the chat has started.
     let request = |requested| DaybreakState { requested, blocked: None, pending: false, error: None };
     let daybreak = state.offers_daybreak_for_draft().then(|| state.new_workspace.daybreak.unwrap_or(true));
@@ -949,7 +1033,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let microvm = super::composer::draft_microvm(ui, state);
     let model_slot = crate::plugin_slots::items(&state.config, &state.aot_plugins, crate::plugin_slots::Slot::ModelSelector);
     let mut model_slot_event = None;
-    let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
+    let AppState { config, providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
     let selected_model = match draft.model.as_deref() {
@@ -1071,7 +1155,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         pills.push(pill);
         pills.len() - 1
     });
-    let widths = fit_pills(ui, &pills);
+    let limits_of = active_sub.filter(|_| show_all_limits);
+    let (widths, account_colors) = super::composer::fit_account_pill(ui, p, &mut pills, account_at, limits_of);
     let style = |i: usize, menu_width: f32| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,
@@ -1176,7 +1261,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         if active_sub.is_some() {
             width = width.max(USAGE_PANEL_WIDTH + 16.0);
         }
-        select(ui, p, "new_ws_account", text(i), style(i, width), |ui| {
+        let account_style = SelectStyle { colors: &account_colors, ..style(i, width) };
+        select(ui, p, "new_ws_account", text(i), account_style, |ui| {
             if let Some(active) = active_sub {
                 refresh_usage |=
                     show_subscription_usage_card(ui, p, active, refreshing_usage);
@@ -1221,39 +1307,48 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         microvm_clicked = toggle.show(ui, p, &pills[i], widths[i]).clicked();
     }
     let mut controls_input_changed = false;
+    // A profile's own choices come back without it.
+    let in_draft = draft.profile.is_none();
+    let mut last_pick = None;
     if let Some(model) = picked_model {
-        draft.model = model;
-        draft.thinking_option_id = None;
+        draft.model = model.clone();
+        draft.model_picked |= in_draft;
+        last_pick = Some(LastPick::Model(model));
+        draft.thinking_option_id = starting_thinking(config, providers, &draft.provider, draft.model.as_deref());
+        draft.thinking_picked = false;
         controls_input_changed = true;
     }
     if let Some(thinking) = picked_thinking {
-        draft.thinking_option_id = thinking;
+        draft.thinking_option_id = thinking.clone();
+        draft.thinking_picked |= in_draft;
+        last_pick = Some(LastPick::Thinking(thinking));
         controls_input_changed = true;
     }
     if let Some(mode_id) = picked_mode {
-        draft.mode_id = Some(mode_id);
+        draft.mode_id = Some(mode_id.clone());
+        draft.mode_picked |= in_draft;
+        last_pick = Some(LastPick::Mode(mode_id));
         controls_input_changed = true;
     }
     if let Some((key, _, value)) = picked_option {
         if value.is_null() {
             draft.provider_options.remove(&key);
         } else {
-            draft.provider_options.insert(key, value);
+            draft.provider_options.insert(key.clone(), value.clone());
         }
+        draft.options_picked |= in_draft;
+        last_pick = Some(LastPick::Option(key, value));
     }
     if let Some(account) = picked_account {
         draft.subscription_account_id = account;
     }
     if let Some(provider) = picked_provider {
-        draft.clear_profile();
-        draft.mode_id = None;
-        draft.provider = provider;
-        draft.model = None;
-        draft.thinking_option_id = None;
-        draft.provider_options.clear();
-        draft.subscription_account_id = None;
-        draft.daybreak = None;
+        draft.use_provider(provider);
+        state.restore_last_picks();
         controls_input_changed = true;
+    } else if let Some(pick) = last_pick {
+        let provider = draft.provider.clone();
+        state.remember_pick(&provider, pick);
     }
     if let Some(i) = profile_at {
         let mut picked = None;
@@ -1263,7 +1358,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         });
         match picked {
             Some(Pick::Profile(id)) => { state.select_profile(&id); }
-            Some(Pick::Clear) => state.new_workspace.clear_profile(),
+            Some(Pick::Clear) => {
+                state.new_workspace.clear_profile();
+                state.restore_last_picks();
+            }
             Some(Pick::Manage) => profiles::manage(state),
             None => {}
         }
@@ -1576,5 +1674,35 @@ mod tests {
             }),
             "NewWorkspace must hide Options pill when provider has no extra options"
         );
+    }
+
+    #[test]
+    fn new_workspace_account_pill_lists_all_limits_when_asked_to() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.providers = vec![ProviderSnapshotEntry { provider: "codex".into(), enabled: Some(true), ..Default::default() }];
+        state.new_workspace.provider = "codex".into();
+        state.subscriptions = serde_json::from_value(serde_json::json!({
+            "providers": {"codex": "codex"},
+            "accounts": [{
+                "id": "a", "family": "codex", "label": "Work", "status": "ready", "isDefault": true,
+                "usage": {"windows": [{"id": "five_hour", "usedPercent": 12}, {"id": "seven_day", "usedPercent": 40}]}
+            }]
+        })).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(960.0, 400.0));
+        for (on, expected) in [(false, "Work · 40% used"), (true, "Work 5h 12% | 7d 40%")] {
+            state.config.show_all_usage_limits = on;
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| super::show_pills(ui, &state.palette.clone(), &mut state));
+            out.textures_delta.clear();
+            let texts: Vec<_> = out.shapes.iter().filter_map(|item| match &item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            assert!(texts.contains(&expected), "{expected}: {texts:?}");
+            let tree = out.platform_output.accesskit_update.expect("accesskit");
+            let has_all = tree.nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.contains("Used: 5h 12% | 7d 40%")));
+            assert_eq!(has_all, on, "the spoken name says what the figures mean");
+        }
     }
 }

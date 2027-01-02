@@ -1,5 +1,5 @@
 use crate::client::UiCommand;
-use crate::state::{ActiveView, AppState, ConnectionState};
+use crate::state::{ActiveView, AppState, ConnectionState, LastPick, starting_thinking};
 use crate::theme::Palette;
 use crate::toast::Toast;
 use crate::ui::settings::ConnectionTone;
@@ -129,6 +129,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let agent_choice = state.new_workspace.agent_choice();
     let mut new_chat = agent_choice.clone();
     let prefetch_diag = state.prefetch_diagnostics();
+    let host_statuses = state.config.hosts.iter().map(|host| super::sidebar::saved_host_status(state, host)).collect();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -199,6 +200,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             remote_devices_supported: features.daemon_accounts,
             standard_paseo: matches!(&state.connection, ConnectionState::Connected(info) if !info.is_hexu_daemon()),
             current_daemon_url: &state.daemon_url,
+            host_statuses,
             relay_status: state
                 .daemon_status
                 .as_ref()
@@ -218,7 +220,14 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &prefetch_diag,
     );
     if new_chat != agent_choice {
+        new_chat.thinking_option_id =
+            starting_thinking(&state.config, &state.providers, &new_chat.provider, new_chat.model.as_deref());
+        let pick = (new_chat.provider == agent_choice.provider).then(|| (new_chat.provider.clone(), new_chat.model.clone()));
         state.new_workspace.choose_agent(new_chat);
+        if let Some((provider, model)) = pick {
+            state.remember_pick(&provider, LastPick::Model(model));
+        }
+        state.restore_last_picks();
     }
     if let Some(command) = action.mcp_command
         && !state.try_send_cmd(command)
@@ -473,6 +482,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 impl AppState {
     fn sync_saved_preferences(&mut self, ctx: &egui::Context) {
         self.config.retain_custom_interface_preset();
+        self.restore_last_picks();
         self.sync_resource_qos(ctx);
         self.sync_compiled_plugin_uis();
         self.enforce_active_view_enabled();

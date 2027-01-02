@@ -23,6 +23,7 @@ pub enum CommandTarget {
 pub enum RenameTarget {
     Agent(String),
     Workspace(String),
+    Project(String),
     /// Gives a terminal a name that its programs cannot change.
     Terminal(String),
 }
@@ -118,6 +119,8 @@ pub enum Ask {
     Rename { target: RenameTarget, name: String },
     /// Restarts the process of an agent and reads its transcript again.
     ReloadAgent { agent_id: String },
+    /// Moves a running agent to another workspace with the folder of the one it leaves, or to a new one.
+    MoveAgent { agent_id: String, workspace_id: Option<String> },
     /// Marks every agent of a workspace as read.
     MarkWorkspaceRead { workspace_id: String },
     MarkWorkspaceUnread { workspace_id: String },

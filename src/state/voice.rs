@@ -41,11 +41,12 @@ impl AppState {
     }
 
     pub(crate) fn space_dictation_hint(&self) -> Option<&'static str> {
-        self.space_dictation.as_ref()?;
+        let target = &self.space_dictation.as_ref()?.target;
         if !self.dictation.is_recording() {
             return None;
         }
-        Some(if !self.config.review_manager_dictation_before_send {
+        let command = matches!(target, SpaceDictationTarget::NewWorkspace { .. }) && self.launches_terminal();
+        Some(if !command && !self.config.review_manager_dictation_before_send {
             "Release Space to send"
         } else {
             "Release Space to insert"
@@ -145,6 +146,8 @@ impl AppState {
                 if released
                     && same_target
                     && !self.creating
+                    // Speech never runs as a command unseen.
+                    && !self.launches_terminal()
                     && !self.config.review_manager_dictation_before_send
                     && self.new_workspace.prompt.is_empty()
                     && self.new_workspace_images.is_empty()

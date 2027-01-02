@@ -136,12 +136,26 @@ impl Ask {
                 "workspaceId": id,
                 "title": name,
             }),
+            Self::Rename { target: RenameTarget::Project(id), name } => json!({
+                "type": "project.rename.request",
+                "projectId": id,
+                "customName": name,
+            }),
             Self::Rename { target: RenameTarget::Terminal(id), name } => json!({
                 "type": "terminal.rename.request",
                 "terminalId": id,
                 "title": name,
             }),
             Self::ReloadAgent { agent_id } => return crate::protocol::build_reload_agent(request_id, agent_id),
+            Self::MoveAgent { agent_id, workspace_id: None } => json!({
+                "type": "agent.workspace.move.request",
+                "agentId": agent_id,
+            }),
+            Self::MoveAgent { agent_id, workspace_id: Some(target) } => json!({
+                "type": "agent.workspace.move.request",
+                "agentId": agent_id,
+                "targetWorkspaceId": target,
+            }),
             Self::MarkWorkspaceRead { workspace_id } => json!({
                 "type": "workspace.clear_attention.request",
                 "workspaceId": workspace_id,
@@ -372,6 +386,10 @@ mod tests {
             rename(RenameTarget::Workspace("w".into())),
             json!({"type":"workspace.title.set.request", "requestId":"r1", "workspaceId":"w", "title":"Plan"})
         );
+        assert_eq!(
+            rename(RenameTarget::Project("p".into())),
+            json!({"type":"project.rename.request", "requestId":"r1", "projectId":"p", "customName":"Plan"})
+        );
     }
 
     #[test]
@@ -415,6 +433,14 @@ mod tests {
         assert_eq!(
             sent(&Ask::ReloadAgent { agent_id: "a".into() }),
             json!({ "type": "refresh_agent_request", "requestId": "r1", "agentId": "a" })
+        );
+        assert_eq!(
+            sent(&Ask::MoveAgent { agent_id: "a".into(), workspace_id: None }),
+            json!({ "type": "agent.workspace.move.request", "requestId": "r1", "agentId": "a" })
+        );
+        assert_eq!(
+            sent(&Ask::MoveAgent { agent_id: "a".into(), workspace_id: Some("w".into()) }),
+            json!({ "type": "agent.workspace.move.request", "requestId": "r1", "agentId": "a", "targetWorkspaceId": "w" })
         );
         assert_eq!(
             sent(&Ask::MarkWorkspaceRead { workspace_id: "w".into() }),

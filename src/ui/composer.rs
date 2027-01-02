@@ -32,7 +32,7 @@ pub use pills::{Pill, fit_pills};
 pub use status::{changed_lines, latest_todos};
 pub use usage::usage_tone;
 pub(crate) use usage::{
-    USAGE_PANEL_WIDTH, account_detail, account_tooltip, current_percent, current_usage, model_usage_row_height, picker_summary, quota_gauge,
+    USAGE_PANEL_WIDTH, account_detail, account_tooltip, current_percent, current_usage, fit_account_pill, model_usage_row_height, picker_summary, quota_gauge,
     show_model_usage_submenu, show_subscription_usage_card, usage_supplements,
 };
 pub(in crate::ui) use microvm::draft as draft_microvm;

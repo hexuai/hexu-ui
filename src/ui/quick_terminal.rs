@@ -332,6 +332,7 @@ pub fn toggle(ctx: &egui::Context, state: &mut AppState) {
             colors,
             quick: Some(target),
             install: None,
+            launch: crate::protocol::TerminalLaunch::Shell,
         });
     }
 }
@@ -741,6 +742,7 @@ mod tests {
         events
             .send(DaemonEvent::TerminalCreated {
                 cwd,
+                workspace: None,
                 quick: Some(target.clone()),
                 installer: None,
                 result: Ok(TerminalInfo {
@@ -824,6 +826,7 @@ mod tests {
         events
             .send(DaemonEvent::TerminalCreated {
                 cwd,
+                workspace: None,
                 quick: Some(target),
                 installer: None,
                 result: Ok(TerminalInfo {

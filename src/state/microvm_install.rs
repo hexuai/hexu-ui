@@ -131,6 +131,7 @@ impl AppState {
             colors,
             quick: None,
             install: Some(command),
+            launch: crate::protocol::TerminalLaunch::Shell,
         });
         self.changes.pane(Pane::Page);
         self.changes.pane(Pane::Conversation);

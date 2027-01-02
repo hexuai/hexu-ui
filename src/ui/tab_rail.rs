@@ -5,7 +5,7 @@ use crate::motion::{self, ZenControl};
 use crate::pane::{self, Pane};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_row};
-use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
+use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center, footer};
 use crate::ui::widgets::{ButtonKind, IconButton, TextButton, pulse_phase, tooltip};
 use crate::ui::{
     CARD_MARGIN, across, arena, browser, cua, overview, palette_keys, spydr, tabs, terminal, vibe,
@@ -23,6 +23,12 @@ pub(super) fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 2, 3);
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Whether a menu of the tab rail is open. Its rows change while the rail does not.
+pub(super) fn is_menu_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    let menus = [id.with("new_tab_menu"), footer::tool_host_popup_id(id.with("tool_host"))];
+    menus.into_iter().any(|menu| egui::Popup::is_id_open(ctx, menu))
 }
 
 /// Computes a retention key for [`Pane::Chrome`] covering every state read by `show_tab_rail`.
@@ -85,6 +91,10 @@ pub(super) fn chrome_rail_key(
     state.cua.tab_dismissed.hash(&mut h);
     state.cua_tab_title().hash(&mut h);
     state.daemon_url.hash(&mut h);
+    footer::has_tool_host(state).then(|| footer::tool_host(state)).hash(&mut h);
+    if let ConnectionState::Connected(info) = &state.connection {
+        info.hostname.hash(&mut h);
+    }
     matches!(state.connection, ConnectionState::Connected(_)).hash(&mut h);
     state.selected_directory().hash(&mut h);
     state.open_tabs.len().hash(&mut h);
@@ -398,6 +408,10 @@ pub(super) fn show_tab_rail(
     if chrome == 0.0 {
         state.prefetch_hovered_tab(ui.ctx(), None);
         return tabs_from;
+    }
+    if footer::has_tool_host(state) {
+        let button = footer::show_tool_host(ui, state, p, beside_icons(right), id.with("tool_host"));
+        right -= button.rect.width() + 8.0;
     }
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);

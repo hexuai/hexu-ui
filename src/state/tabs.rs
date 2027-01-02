@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests;
 
-use super::{AppState, reading_key};
+use super::{ActiveView, AppState, reading_key};
 use crate::display::plural;
-use crate::protocol::{AgentSnapshot, AgentStatus};
+use crate::protocol::{AgentSnapshot, AgentStatus, WorkspaceDescriptor};
 use crate::session::forget;
 use crate::tabs_layout::{PaneContent, TabGroupColor};
 use crate::toast::Toast;
@@ -117,6 +117,16 @@ impl AppState {
 
     fn finish_drop_tab(&mut self, id: &str, reading: &str) -> Option<PaneContent> {
         self.closing_tabs.remove(id);
+        let remaining_single = self.drop_agent_panes(id);
+        forget(reading);
+        if let Some(tl) = self.timelines.get_mut(id) {
+            tl.current = false;
+        }
+        remaining_single
+    }
+
+    /// Closes the panes of an agent. Returns what the last pane shows if that ended the split.
+    fn drop_agent_panes(&mut self, id: &str) -> Option<PaneContent> {
         let mut remaining_single = None;
         if let Some(mut layout) = self.split_layout.take() {
             let mut keep_split = true;
@@ -132,10 +142,6 @@ impl AppState {
             } else {
                 self.clear_split_docks();
             }
-        }
-        forget(reading);
-        if let Some(tl) = self.timelines.get_mut(id) {
-            tl.current = false;
         }
         remaining_single
     }
@@ -174,6 +180,69 @@ impl AppState {
 
     pub(crate) fn tab_has_active_work(&self, agent_id: &str) -> bool {
         self.agent_is_actively_working(agent_id) || self.has_unfinished_children(agent_id)
+    }
+
+    /// Whether the menu of an agent offers it a workspace of its own. The daemon refuses a subagent,
+    /// which stays with its parent, and an agent that has its workspace to itself.
+    pub(crate) fn can_move_to_own_workspace(&self, id: &str) -> bool {
+        self.features().agent_workspace_move
+            && self.workspace_to_leave(id)
+                .is_some_and(|workspace| self.agents_in(workspace).iter().any(|other| other != id))
+    }
+
+    /// The workspace of an agent that the daemon lets leave it.
+    fn workspace_to_leave(&self, id: &str) -> Option<&str> {
+        if self.pinned_manager_agent() == Some(id) || self.is_panel_managed_agent(id) {
+            return None;
+        }
+        let agent = &self.agents.get(id)?.snapshot;
+        agent.workspace_id.as_deref().filter(|_| crate::subagents::parent_id(agent).is_none())
+    }
+
+    /// The other workspaces of the project that an agent can move to, by name, and whether there are
+    /// more with another folder. The process of an agent cannot leave its folder.
+    pub(crate) fn workspaces_to_move_to(&self, id: &str) -> (Vec<&WorkspaceDescriptor>, bool) {
+        let from = self.workspace_to_leave(id).and_then(|workspace| self.workspaces.get(workspace));
+        let Some(from) = from.filter(|_| self.features().agent_workspace_move_target) else {
+            return Default::default();
+        };
+        let (mut here, elsewhere): (Vec<_>, Vec<_>) = self.workspaces.values()
+            .filter(|ws| ws.id != from.id && ws.project_id == from.project_id)
+            .filter(|ws| ws.background != Some(true) && ws.archiving_at.is_none())
+            .partition(|ws| ws.directory() == from.directory());
+        here.sort_by_key(|ws| (ws.display_name().to_lowercase(), &ws.id));
+        (here, !elsewhere.is_empty())
+    }
+
+    /// Takes an agent that moved to another workspace out of the tabs and panes of the one it left.
+    /// The selected workspace goes along with the open agent, which is then shown alone.
+    pub(super) fn leave_workspace(&mut self, id: &str, left: &str) {
+        if let Some(order) = self.tab_order.get_mut(left) {
+            order.retain(|tab| tab != id);
+        }
+        self.tab_groups.remove_tab(id);
+        if self.active_agent_by_workspace.get(left).is_some_and(|open| open == id) {
+            self.active_agent_by_workspace.remove(left);
+        }
+        if self.selected_agent_id.as_deref() != Some(id) {
+            let shown = self.active_view == ActiveView::Conversation;
+            if let Some(content) = self.drop_agent_panes(id)
+                && shown && !content.is_agent()
+            {
+                self.open_single_content(content);
+            }
+            self.subscribe_timelines();
+        } else if self.selected_workspace_id.as_deref() == Some(left)
+            && let Some(workspace) = self.agents.get(id).and_then(|agent| agent.snapshot.workspace_id.clone())
+        {
+            if self.split_layout.take().is_some() {
+                self.clear_split_docks();
+                self.subscribe_timelines();
+            }
+            self.selected_workspace_id = Some(workspace.clone());
+            self.active_agent_by_workspace.insert(workspace, id.to_owned());
+            self.sync_explorer_after_agent_selection();
+        }
     }
 
     fn is_panel_managed_agent(&self, agent_id: &str) -> bool {
