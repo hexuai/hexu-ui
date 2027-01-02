@@ -972,8 +972,8 @@ function handleMessage(ws: Bun.ServerWebSocket<unknown>, raw: string): void {
       return sendJson(ws, "project.list.response", {
         requestId: reqId,
         projects: [
-          { projectId: "proj-alpha", displayName: "project-alpha", rootPath: project0 },
-          { projectId: "proj-beta", displayName: "project-beta", rootPath: project1 },
+          { projectId: "proj-alpha", projectDisplayName: "project-alpha", projectRootPath: project0 },
+          { projectId: "proj-beta", projectDisplayName: "project-beta", projectRootPath: project1 },
         ],
       });
 
