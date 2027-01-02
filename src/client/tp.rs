@@ -143,6 +143,17 @@ pub(super) fn handle_inbound_tp_message(
     ctx: &egui::Context,
     requests: &mut Requests,
 ) -> Option<Vec<String>> {
+    let reply_id = match &msg {
+        TpInboundMessage::FetchAgentsResponse { request_id, .. }
+        | TpInboundMessage::FetchWorkspacesResponse { request_id, .. }
+        | TpInboundMessage::FetchTimelineResponse { request_id, .. }
+        | TpInboundMessage::FileExplorerResponse { request_id, .. } => request_id.as_deref(),
+        TpInboundMessage::ProjectsList { request_id, .. } => Some(request_id.as_str()),
+        _ => None,
+    };
+    if let Some(id) = reply_id {
+        requests.read_queue.answered(id);
+    }
     match msg {
         TpInboundMessage::Pong { client_sent_at, .. } => {
             requests.seen_pong = true;

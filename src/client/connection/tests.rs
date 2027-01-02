@@ -121,7 +121,7 @@ async fn standard_websocket_holds_session_traffic_until_hello_is_accepted() {
                 assert!(frame["message"]["events"].as_array().unwrap().iter().any(|event| event == "clipboard.sync.update"));
                 subscribed = true;
             }
-            if frame["message"]["type"] == "plugin.list.request" {
+            if frame["message"]["type"] == "fetch_workspaces_request" {
                 cmd_tx.send(UiCommand::CancelAgent { agent_id: "test-agent".into() }).unwrap();
             }
             if frame["message"]["agentId"] == "test-agent" {
@@ -213,8 +213,9 @@ async fn a_switch_without_a_prompt_fails_when_the_connection_drops() {
             }}
         });
         daemon.send(Message::Text(info.to_string().into())).await.unwrap();
-        // The directory bootstrap proves the client has processed server_info.
-        while !daemon.next().await.unwrap().unwrap().to_string().contains("plugin.list.request") {}
+        while !matches!(event_rx.try_recv(), Ok(DaemonEvent::Connected(_))) {
+            tokio::task::yield_now().await;
+        }
         daemon
     };
     let test = async {
@@ -539,7 +540,7 @@ async fn reconnect_flushes_the_old_burst_and_reports_unsent_commands_after_conne
             let frame = daemon.next().await.unwrap().unwrap();
             if frame
                 .to_text()
-                .is_ok_and(|s| s.contains("plugin.list.request"))
+                .is_ok_and(|s| s.contains("fetch_workspaces_request"))
             {
                 break;
             }

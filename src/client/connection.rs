@@ -325,6 +325,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 let mut rx_scratch: Vec<u8> = Vec::with_capacity(16384);
                 let mut cmd_burst: Vec<UiCommand> = Vec::with_capacity(16);
                 let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(16);
+                let mut immediate_ops = Vec::with_capacity(16);
                 let mut last_inbound_at = Instant::now();
                 let handshake_deadline = last_inbound_at + Duration::from_secs(12);
                 let mut last_tick_mono = Instant::now();
@@ -1243,11 +1244,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             if send_failed {
                                 break;
                             }
-                            if !pending_ops.is_empty()
-                                && socket.send_ops_batch(&pending_ops).await.is_err()
-                            {
-                                break;
-                            }
+                            requests.queue_reads(pending_ops.drain(..), &mut immediate_ops);
                         }
                         Some(reply_json) = browser_reply_rx.recv() => {
                             if requests.handshake_accepted && socket.send_json(reply_json).await.is_err() {
@@ -1336,10 +1333,8 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                     } else if let Some(shm_path) = requests.pending_shm_path.take() {
                                         let _ = socket.upgrade_to_shm(&shm_path).await;
                                     }
-                                    if let Some(follow_ups) = follow_ups
-                                        && socket.send_json_batch(&follow_ups).await.is_err()
-                                    {
-                                        break;
+                                    if let Some(follow_ups) = follow_ups {
+                                        requests.queue_reads(follow_ups.into_iter().map(TpC2sOp::RawJson), &mut immediate_ops);
                                     }
                                 }
                                 Some(Ok(InboundMsg::Ws(Message::Text(text)))) => {
@@ -1353,10 +1348,8 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                     } else if let Some(shm_path) = requests.pending_shm_path.take() {
                                         let _ = socket.upgrade_to_shm(&shm_path).await;
                                     }
-                                    if let Some(follow_ups) = follow_ups
-                                        && socket.send_json_batch(&follow_ups).await.is_err()
-                                    {
-                                        break;
+                                    if let Some(follow_ups) = follow_ups {
+                                        requests.queue_reads(follow_ups.into_iter().map(TpC2sOp::RawJson), &mut immediate_ops);
                                     }
                                 }
                                 Some(Ok(InboundMsg::ScratchBinary)) => {
@@ -1402,11 +1395,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         });
                                         break;
                                     }
-                                    if !follow_ups.is_empty()
-                                        && socket.send_json_batch(&follow_ups).await.is_err()
-                                    {
-                                        break;
-                                    }
+                                    requests.queue_reads(follow_ups.into_iter().map(TpC2sOp::RawJson), &mut immediate_ops);
                                 }
                                 Some(Ok(InboundMsg::Ws(Message::Binary(frame)))) => {
                                     if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(&frame) {
@@ -1425,11 +1414,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         }) {
                                             Ok(()) => {
                                                 deliver(&event_tx, &egui_ctx, batch);
-                                                if !follow_ups.is_empty()
-                                                    && socket.send_json_batch(&follow_ups).await.is_err()
-                                                {
-                                                    break;
-                                                }
+                                                requests.queue_reads(follow_ups.into_iter().map(TpC2sOp::RawJson), &mut immediate_ops);
                                             }
                                             Err(err) => {
                                                 log::warn!(target: super::LOG_TARGET, "turbopaseo decode failed: {err}");
@@ -1487,6 +1472,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                         }
                         _ = latency_interval.tick() => {
                             let now_mono = Instant::now();
+                            requests.read_queue.expire(now_mono);
                             if requests.artifact_download.take_if(|download| now_mono >= download.deadline).is_some() {
                                 emit(&event_tx, &egui_ctx, DaemonEvent::ArtifactDownloaded(Err("Artifact download timed out".into())));
                             }
@@ -1587,6 +1573,13 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 break;
                             }
                         }
+                    }
+                    requests.read_queue.take_ready(Instant::now(), &mut immediate_ops);
+                    if !immediate_ops.is_empty() {
+                        if socket.send_ops_batch(&immediate_ops).await.is_err() {
+                            break;
+                        }
+                        immediate_ops.clear();
                     }
                 }
 

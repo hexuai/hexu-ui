@@ -57,6 +57,7 @@ pub(super) fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, inpu
 /// In-flight connection requests.
 #[derive(Default)]
 pub(super) struct Requests {
+    pub(super) read_queue: super::read_queue::ReadQueue,
     pub(super) artifact_download: Option<super::file_delivery::Download>,
     pub(super) binary_file_transfer: bool,
     /// `clientSentAt` of the newest ping, and when it left.
@@ -403,6 +404,20 @@ impl Requests {
     pub(super) fn terminal_in(&self, slot: u8) -> Option<u64> {
         let takes = |seen: &&TerminalObservation| seen.subscription.as_ref().is_some_and(|(own, _)| *own == slot);
         self.observed.iter().find(takes).map(|seen| seen.generation)
+    }
+
+    pub(super) fn queue_reads(
+        &mut self,
+        ops: impl IntoIterator<Item = crate::turbopaseo::TpC2sOp>,
+        immediate: &mut Vec<crate::turbopaseo::TpC2sOp>,
+    ) {
+        for op in ops {
+            if let Some(duplicate) = self.read_queue.push(op, immediate) {
+                self.plugin_rpcs.remove(&duplicate);
+                self.schedules.remove(&duplicate);
+                self.timelines.remove(&duplicate);
+            }
+        }
     }
 
     pub(super) fn forget_requests(&mut self) {
