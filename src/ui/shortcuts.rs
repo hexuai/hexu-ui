@@ -13,7 +13,8 @@ use egui::{Key, Modifiers};
 use std::time::Duration;
 
 fn on_board(state: &AppState) -> bool {
-    state.active_view == ActiveView::Tasks && state.config.timeline_tasks.use_kanban_board()
+    state.active_view == ActiveView::Tasks
+        && (state.work_cards.work_view || state.config.timeline_tasks.use_kanban_board())
 }
 
 /// The keys that open the palette. On the board `/` goes to its filter.
@@ -726,7 +727,11 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             } else if !state.sidebar_filter.is_empty() {
                 state.sidebar_filter.clear();
                 state.sidebar_tree.mark_dirty();
-            } else if on_board && timeline_tasks::deselect_task() {
+            } else if on_board && if state.work_cards.work_view {
+                state.work_cards.dismiss_details()
+            } else {
+                timeline_tasks::deselect_task()
+            } {
                 // Only the details closed.
             } else if state.active_view == ActiveView::AgentGraph && state.graph.view.step_back() {
                 // Back from the past, or from the chosen agent.

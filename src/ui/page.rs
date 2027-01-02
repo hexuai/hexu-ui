@@ -280,6 +280,9 @@ fn page_key(state: &AppState) -> u64 {
     state.sweep_version.hash(&mut h);
     state.subscriptions_revision.hash(&mut h);
     state.statistics.revision.hash(&mut h);
+    if state.active_view == ActiveView::Tasks {
+        state.work_cards.work_view.hash(&mut h);
+    }
     if state.active_view == ActiveView::Statistics {
         state.statistics_page.view_key().hash(&mut h);
     }
@@ -577,13 +580,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                         }
                     }
                     ActiveView::Cua => cua::show_tab(ui, state),
-                    ActiveView::Tasks => {
-                        if state.config.timeline_tasks.use_kanban_board() {
-                            timeline_tasks::show_kanban_tasks_board(ui, state);
-                        } else {
-                            plugins::show_tasks_list(ui, state);
-                        }
-                    }
+                    ActiveView::Tasks => super::work_cards::show_tasks(ui, state),
                     ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
                     ActiveView::Terminal => terminal::show(ui, state),
                     ActiveView::Processes => processes::show_processes_screen(ui, state),

@@ -216,6 +216,7 @@ pub fn show_tasks_list(ui: &mut Ui, state: &mut AppState) {
     page(ui, "tasks_list", PAGE_WIDTH, |ui| {
         let subtitle = "Every workspace, grouped by what it needs from you.";
         page_header(ui, &p, "Tasks", subtitle, |ui| {
+            super::work_cards::switcher(ui, &p, &mut state.work_cards);
             let width = ui.available_width().min(220.0);
             search_field(ui, &p, "board_filter", &mut filter, "Filter tasks", width);
         });
