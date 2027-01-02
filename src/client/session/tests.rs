@@ -89,8 +89,99 @@ fn the_settings_of_the_daemon_arrive_whoever_changed_them() {
         assert_eq!(loaded.metadata_generation.as_ref().unwrap().instructions, "Use short titles.");
         assert_eq!(loaded.enable_terminal_agent_hooks, Some(false));
         assert_eq!(loaded.tools.unwrap().groups.browser, Some(false));
-        assert_eq!((loaded.resume_on_startup, loaded.idle_runtime_cleanup), (Some(true), None));
+        assert_eq!(
+            (loaded.resume_on_startup, loaded.idle_runtime_cleanup),
+            (Some(crate::protocol::ResumeOnStartupMode::Auto), None)
+        );
     }
+}
+
+#[test]
+fn stock_paseo_daemon_skips_interrupted_sessions_rpc_and_subscription() {
+    let mut requests = Requests::default();
+    let server_info = json!({
+        "type": "status",
+        "payload": {
+            "status": "server_info",
+            "serverId": "stock-host",
+            "features": {}
+        }
+    });
+    let (_, replies) = receive(&mut requests, &server_info);
+    assert!(!requests.interrupted_sessions);
+    assert!(
+        !replies.iter().any(|r| r.contains("agents.listInterrupted")),
+        "stock daemon must not receive agents.listInterrupted"
+    );
+    assert!(
+        !replies.iter().any(|r| r.contains("agents.interrupted.changed")),
+        "stock daemon must not receive agents.interrupted.changed subscription"
+    );
+    // Even if an unknown-method rpc_error ever arrived for intrlist, it degrades silently.
+    let err = json!({
+        "type": "rpc_error",
+        "payload": {
+            "requestId": "intrlist-1",
+            "requestType": "agents.listInterrupted",
+            "error": "Unknown message type"
+        }
+    });
+    let (events, _) = receive(&mut requests, &err);
+    assert!(events.is_empty(), "unknown intrlist rpc_error must stay silent");
+}
+
+#[test]
+fn hexu_daemon_fetches_and_handles_interrupted_sessions_and_modes() {
+    let mut requests = Requests::default();
+    let server_info = json!({
+        "type": "status",
+        "payload": {
+            "status": "server_info",
+            "serverId": "hexu-host",
+            "features": { "interruptedSessions": true }
+        }
+    });
+    let (_, replies) = receive(&mut requests, &server_info);
+    assert!(requests.interrupted_sessions);
+    assert!(replies.iter().any(|r| r.contains("agents.listInterrupted")));
+    assert!(replies.iter().any(|r| r.contains("agents.interrupted.changed")));
+
+    let listed = json!({
+        "type": "agents.listInterrupted.response",
+        "payload": {
+            "requestId": "intrlist-1",
+            "batchId": "batch-1",
+            "interruptedAt": "2027-01-02T03:00:00Z",
+            "sessions": [{
+                "id": "a1",
+                "agentId": "a1",
+                "title": "Build worker",
+                "workspaceId": "ws-1",
+                "provider": "codex",
+                "interruptedAt": "2027-01-02T03:00:00Z",
+                "lastTurnSummary": "Running tests",
+                "hadActiveGoal": true,
+                "status": "interrupted"
+            }]
+        }
+    });
+    let (events, _) = receive(&mut requests, &listed);
+    let [DaemonEvent::InterruptedSessionsUpdated(batch)] = events.as_slice() else {
+        panic!("expected InterruptedSessionsUpdated, got {events:?}");
+    };
+    assert_eq!(batch.batch_id.as_deref(), Some("batch-1"));
+    assert_eq!(batch.sessions.len(), 1);
+    assert!(batch.sessions[0].had_active_goal);
+
+    let cfg = json!({
+        "type": "get_daemon_config_response",
+        "payload": { "config": { "resumeOnStartup": "prompt" } }
+    });
+    let (events, _) = receive(&mut requests, &cfg);
+    let [DaemonEvent::DaemonConfigLoaded(loaded)] = events.as_slice() else {
+        panic!("expected DaemonConfigLoaded, got {events:?}");
+    };
+    assert_eq!(loaded.resume_on_startup, Some(crate::protocol::ResumeOnStartupMode::Prompt));
 }
 
 #[test]

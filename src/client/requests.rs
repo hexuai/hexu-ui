@@ -122,6 +122,7 @@ pub(super) struct Requests {
     pub(super) handover_pending: bool,
     pub(super) handover_retry_after_ms: Option<u64>,
     pub(super) plugin_storage: bool,
+    pub(super) interrupted_sessions: bool,
     pub(super) checkout_status_requests: HashMap<String, String>,
     pub(super) diff: Option<DiffRead>,
     /// At most one for the terminal tabs and one for the Quick Terminal.

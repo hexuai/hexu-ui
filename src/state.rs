@@ -17,6 +17,7 @@ mod index;
 mod permissions;
 mod plugins;
 pub(crate) mod plugin_storage;
+pub mod interrupted_restore;
 pub(crate) use plugins::sortie_manager_link;
 mod profiles;
 mod resources;
@@ -607,6 +608,7 @@ pub struct AppState {
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
     pub(crate) plugin_storage: plugin_storage::Panel,
+    pub interrupted_restore: interrupted_restore::InterruptedRestoreState,
     pub subscriptions: SubscriptionsStateView,
     pub subscriptions_refreshing: bool,
     pub subscriptions_revision: u64,
@@ -1025,6 +1027,7 @@ impl AppState {
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
             plugin_storage: Default::default(),
+            interrupted_restore: Default::default(),
             subscriptions: SubscriptionsStateView::default(),
             subscriptions_refreshing: false,
             subscriptions_revision: 0,
@@ -1868,6 +1871,7 @@ impl AppState {
         self.cua = Default::default();
         self.plugin_logs.clear();
         self.plugin_storage = Default::default();
+        self.interrupted_restore.reset();
         self.daemon_config = None;
         self.profile_revision += 1;
         self.new_workspace.clear_profile();

@@ -511,6 +511,7 @@ impl LiveSetting {
         match self {
             Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => "integer",
             Self::Ugit => "boolean or auto",
+            Self::ResumeOnStartup => "off, prompt, or auto",
             _ => "boolean",
         }
     }
@@ -545,7 +546,7 @@ impl LiveSetting {
                 .flatten(),
             Self::AutoArchiveAfterMerge => cfg.auto_archive_after_merge.map(|v| json!(v)),
             Self::IdleRuntimeCleanup => cfg.idle_runtime_cleanup.map(|v| json!(v)),
-            Self::ResumeOnStartup => cfg.resume_on_startup.map(|v| json!(v)),
+            Self::ResumeOnStartup => cfg.resume_on_startup.map(|v| json!(v.as_str())),
             Self::DefaultSystemPrompt => cfg.default_system_prompt.map(|v| json!(v)),
             Self::EnableTerminalAgentHooks => cfg.enable_terminal_agent_hooks.map(|v| json!(v)),
             Self::UsageEnabled => cfg.usage.and_then(|u| u.enabled).map(|v| json!(v)),
@@ -578,6 +579,26 @@ impl LiveSetting {
                 Ok((json!(n), json!({ "git": { field: n } })))
             }
             Self::Ugit => Err("Use the ugit handler."),
+            Self::ResumeOnStartup => {
+                let mode = if let Some(enabled) = value.as_bool() {
+                    if enabled {
+                        crate::protocol::ResumeOnStartupMode::Auto
+                    } else {
+                        crate::protocol::ResumeOnStartupMode::Off
+                    }
+                } else if let Some(text) = value.as_str() {
+                    match text {
+                        "off" => crate::protocol::ResumeOnStartupMode::Off,
+                        "prompt" => crate::protocol::ResumeOnStartupMode::Prompt,
+                        "auto" => crate::protocol::ResumeOnStartupMode::Auto,
+                        _ => return Err("Expected \"off\", \"prompt\", \"auto\", or a boolean."),
+                    }
+                } else {
+                    return Err("Expected \"off\", \"prompt\", \"auto\", or a boolean.");
+                };
+                let wire = mode.to_patch_value(state.features().interrupted_sessions);
+                Ok((json!(mode.as_str()), json!({ "resumeOnStartup": wire })))
+            }
             _ => {
                 let enabled = value.as_bool().ok_or("Daemon toggle expects a boolean.")?;
                 let patch = match self {
@@ -585,7 +606,6 @@ impl LiveSetting {
                     Self::VoiceMode => json!({ "features": { "voiceMode": { "enabled": enabled } } }),
                     Self::AutoArchiveAfterMerge => json!({ "autoArchiveAfterMerge": enabled }),
                     Self::IdleRuntimeCleanup => json!({ "idleRuntimeCleanup": enabled }),
-                    Self::ResumeOnStartup => json!({ "resumeOnStartup": enabled }),
                     Self::DefaultSystemPrompt => json!({ "defaultSystemPrompt": enabled }),
                     Self::EnableTerminalAgentHooks => json!({ "enableTerminalAgentHooks": enabled }),
                     Self::UsageEnabled => json!({ "usage": { "enabled": enabled } }),
@@ -600,7 +620,10 @@ impl LiveSetting {
                             .as_ref()
                             .is_some_and(|cfg| cfg.browser_tools.is_some()),
                     ),
-                    Self::Ugit | Self::GitMaxProcessConcurrency | Self::GitMaxProcessesPerSecond => unreachable!(),
+                    Self::Ugit
+                    | Self::ResumeOnStartup
+                    | Self::GitMaxProcessConcurrency
+                    | Self::GitMaxProcessesPerSecond => unreachable!(),
                 };
                 Ok((json!(enabled), patch))
             }
@@ -1443,7 +1466,7 @@ esac
         state.confirmed_daemon_config = Some(crate::protocol::DaemonConfig {
             auto_archive_after_merge: Some(false),
             idle_runtime_cleanup: Some(true),
-            resume_on_startup: Some(false),
+            resume_on_startup: Some(crate::protocol::ResumeOnStartupMode::Off),
             default_system_prompt: Some(true),
             enable_terminal_agent_hooks: Some(false),
             usage: Some(crate::protocol::UsageSettings { enabled: Some(true) }),
@@ -1481,6 +1504,8 @@ esac
                 .unwrap_or_else(|| panic!("expected readable live setting {}", setting.key()));
             let sample = if setting.value_type() == "integer" {
                 json!(12)
+            } else if setting.value_type() == "off, prompt, or auto" {
+                json!("prompt")
             } else {
                 json!(!val.as_bool().unwrap())
             };

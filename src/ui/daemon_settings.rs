@@ -5,13 +5,14 @@ mod profiles;
 use crate::display::{plural, provider_entry_name};
 use crate::icons::Icon;
 use crate::protocol::{
-    DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch,
+    DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, ResumeOnStartupMode,
+    WorkspaceSandboxSettings, browser_tools_patch,
 };
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, busy_button, card, confirm_dialog, growing_field,
-    menu_row, muted, notice, paint_provider, select, text_field, toggle_switch,
+    menu_row, muted, notice, paint_provider, segmented_control, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
@@ -78,6 +79,16 @@ impl Rows<'_> {
         let row = self.ui.available_rect_before_wrap();
         let beside_icon = egui::UiBuilder::new().max_rect(row.with_min_x(row.left() + ICON_COLUMN));
         self.ui.scope_builder(beside_icon, |ui| setting_row(ui, self.p, title, hint, control));
+    }
+
+    fn row(&mut self, title: &str, hint: &str, control: impl FnOnce(&mut Ui) -> Option<Value>) {
+        self.separate();
+        let changed = &mut self.patch;
+        setting_row(self.ui, self.p, title, hint, |ui| {
+            if let Some(patch) = control(ui) {
+                *changed = Some(patch);
+            }
+        });
     }
 
     fn switch(&mut self, on: &mut Option<bool>, title: &str, hint: &str, patch: impl FnOnce(bool) -> Value) {
@@ -643,13 +654,43 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                 let available = config.available_agent_shells.as_deref().unwrap_or(&[]);
                 show_agent_shell_row(rows, saved, inherited, available, &mut drafts.agent_shell);
             }
-            rows.switch(
-                &mut config.resume_on_startup,
-                "Resume after a restart",
-                "Automatically resume agents that were running when the daemon stopped.",
-                |on| json!({ "resumeOnStartup": on }),
-            );
-            if config.resume_on_startup == Some(true)
+            if let Some(mode) = &mut config.resume_on_startup {
+                if features.interrupted_sessions {
+                    rows.row(
+                        "Resume after a restart",
+                        "Choose whether interrupted sessions stay closed, show a restore bar, or resume automatically.",
+                        |ui| {
+                            let choices = [
+                                (ResumeOnStartupMode::Off, "Off"),
+                                (ResumeOnStartupMode::Prompt, "Prompt"),
+                                (ResumeOnStartupMode::Auto, "Auto"),
+                            ];
+                            if let Some(next) = segmented_control(ui, p, &choices, *mode) {
+                                *mode = next;
+                                Some(json!({ "resumeOnStartup": next.as_str() }))
+                            } else {
+                                None
+                            }
+                        },
+                    );
+                } else {
+                    let mut on = Some(mode.is_auto());
+                    rows.switch(
+                        &mut on,
+                        "Resume after a restart",
+                        "Automatically resume agents that were running when the daemon stopped.",
+                        |enabled| json!({ "resumeOnStartup": enabled }),
+                    );
+                    if let Some(enabled) = on {
+                        *mode = if enabled {
+                            ResumeOnStartupMode::Auto
+                        } else {
+                            ResumeOnStartupMode::Off
+                        };
+                    }
+                }
+            }
+            if config.resume_on_startup.is_some_and(ResumeOnStartupMode::shows_resume_prompt)
                 && let Some(saved) = &mut config.resume_prompt
             {
                 rows.ui.add_space(8.0);
@@ -1157,7 +1198,7 @@ mod tests {
             }),
             auto_archive_after_merge: Some(false),
             idle_runtime_cleanup: on,
-            resume_on_startup: Some(false),
+            resume_on_startup: Some(ResumeOnStartupMode::Off),
             resume_prompt: Some(RESUME_PROMPT.into()),
             default_system_prompt: Some(false),
             append_system_prompt: Some(String::new()),
@@ -1433,7 +1474,7 @@ mod tests {
     #[test]
     fn an_empty_resume_prompt_goes_back_to_the_default() {
         let mut page = Page::new(Some(DaemonConfig {
-            resume_on_startup: Some(true),
+            resume_on_startup: Some(ResumeOnStartupMode::Auto),
             resume_prompt: Some("Go on.".into()),
             ..Default::default()
         }));
@@ -1441,6 +1482,29 @@ mod tests {
         page.pass(Vec::new());
         page.click("Save");
         assert_eq!(page.patches, [json!({ "resumePrompt": RESUME_PROMPT })]);
+    }
+
+    #[test]
+    fn resume_on_startup_segmented_modes_when_interrupted_sessions_supported() {
+        let mut page = Page::new(Some(DaemonConfig {
+            resume_on_startup: Some(ResumeOnStartupMode::Off),
+            resume_prompt: Some(RESUME_PROMPT.into()),
+            ..Default::default()
+        }));
+        page.features.interrupted_sessions = true;
+        page.pass(Vec::new());
+        assert!(page.shows("Off") && page.shows("Prompt") && page.shows("Auto"));
+        assert!(!page.shows("Resume prompt"), "Off mode hides the resume prompt field");
+        page.click("Prompt");
+        assert_eq!(page.patches, [json!({ "resumeOnStartup": "prompt" })]);
+        assert_eq!(page.config.as_ref().unwrap().resume_on_startup, Some(ResumeOnStartupMode::Prompt));
+        assert!(page.shows("Resume prompt"), "Prompt mode shows the resume prompt field");
+        page.click("Auto");
+        assert_eq!(page.patches.last(), Some(&json!({ "resumeOnStartup": "auto" })));
+        assert_eq!(page.config.as_ref().unwrap().resume_on_startup, Some(ResumeOnStartupMode::Auto));
+        page.click("Off");
+        assert_eq!(page.patches.last(), Some(&json!({ "resumeOnStartup": "off" })));
+        assert!(!page.shows("Resume prompt"), "Off mode hides the resume prompt field");
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod navigation;
 mod palette;
 mod phone;
 mod preferences;
+mod restore_bar;
 mod sidebar_drop;
 mod split_panes;
 mod tab_actions;

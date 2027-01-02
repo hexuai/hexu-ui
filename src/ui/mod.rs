@@ -84,6 +84,7 @@ pub(crate) mod terminal;
 mod terminal_handoff;
 mod theme_rows;
 pub(crate) mod quick_terminal;
+pub(crate) mod restore_bar;
 pub mod workspace_map;
 mod workspace_picker;
 mod workspace_tab;

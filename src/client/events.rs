@@ -405,6 +405,14 @@ pub enum DaemonEvent {
     McpClientReply { request_id: String, reply: super::mcp::Reply },
     PluginsListed(Vec<PluginListItem>),
     PluginStorage(crate::protocol::plugin_storage::Reply),
+    InterruptedSessionsUpdated(crate::protocol::InterruptedSessionsBatch),
+    InterruptedSessionsResolved {
+        batch: crate::protocol::InterruptedSessionsBatch,
+        restored_ids: Vec<String>,
+        dismissed_ids: Vec<String>,
+        failed: Vec<crate::protocol::ResolveInterruptedFailure>,
+    },
+    InterruptedSessionsResolveFailed(String),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
     PluginLogsLoaded {
         plugin_id: String,

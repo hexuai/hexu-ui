@@ -297,6 +297,14 @@ pub enum UiCommand {
         plugin_id: String,
         operation: crate::protocol::plugin_storage::Operation,
     },
+    ListInterruptedAgents,
+    ResolveInterruptedAgents {
+        batch_id: Option<String>,
+        restore_ids: Vec<String>,
+        dismiss_ids: Vec<String>,
+        dismiss_all: bool,
+        prompt: Option<String>,
+    },
     McpPreview { request_id: String, source: super::mcp::Source },
     McpProbe { request_id: String, preview_id: String, index: usize },
     PluginEnable {
@@ -511,6 +519,9 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
                 request_id, plugin_id, result: None, error: Some(error()),
             })
         }
+        UiCommand::ResolveInterruptedAgents { .. } => {
+            DaemonEvent::InterruptedSessionsResolveFailed(error())
+        }
         UiCommand::ManagerUiState { plugin_id, .. } => DaemonEvent::PluginRpcFailed {
             refresh_usage: false,
             plugin_id,
@@ -671,7 +682,8 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::PickFiles
         | UiCommand::PickBoardAvatar
         | UiCommand::Presence(_)
-        | UiCommand::SetActiveWorkspace(_) => return None,
+        | UiCommand::SetActiveWorkspace(_)
+        | UiCommand::ListInterruptedAgents => return None,
     })
 }
 
@@ -707,6 +719,10 @@ pub(crate) fn encode_plugin_storage(
         "pluginId": plugin_id,
         "operation": operation,
     }))
+}
+
+pub(crate) fn encode_interrupted_events_subscription(request_id: &str) -> String {
+    crate::protocol::build_set_event_subscriptions_with_options(request_id, true, false, true)
 }
 
 pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
@@ -899,6 +915,23 @@ pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::PluginStorage { request_id, plugin_id, operation } => {
             Some(encode_plugin_storage(&request_id, &plugin_id, &operation))
         }
+        UiCommand::ListInterruptedAgents => {
+            Some(crate::protocol::build_list_interrupted_agents(&next_req_id("intrlist")))
+        }
+        UiCommand::ResolveInterruptedAgents {
+            batch_id,
+            restore_ids,
+            dismiss_ids,
+            dismiss_all,
+            prompt,
+        } => Some(crate::protocol::build_resolve_interrupted_agents(
+            &next_req_id("intrres"),
+            batch_id.as_deref(),
+            &restore_ids,
+            &dismiss_ids,
+            dismiss_all,
+            prompt.as_deref(),
+        )),
         UiCommand::PluginEnable { plugin_id } => {
             Some(build_plugin_enable(send_id, &plugin_id))
         }
