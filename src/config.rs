@@ -1537,6 +1537,9 @@ pub struct AppConfig {
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
+    /// Lists every usage limit on the account pill of the composer, not only the highest.
+    #[serde(default)]
+    pub show_all_usage_limits: bool,
     /// Where web links open when clicked.
     #[serde(default)]
     pub link_open_target: LinkOpenTarget,
@@ -1844,6 +1847,7 @@ impl Default for AppConfig {
             project_location: String::new(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
+            show_all_usage_limits: false,
             link_open_target: LinkOpenTarget::default(),
             desktop_alerts: true,
             alerts: AlertsConfig::default(),
@@ -3462,6 +3466,7 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert!(!config.show_all_usage_limits);
         assert_eq!(config.explorer_files_view, FilesViewMode::Tree);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
         assert_eq!(

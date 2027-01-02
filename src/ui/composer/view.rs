@@ -413,6 +413,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             subscriptions: &state.subscriptions,
                             route: agent_route.as_ref(),
                             refreshing_usage: state.subscriptions_refreshing,
+                            show_all_limits: state.config.show_all_usage_limits,
                             session_metrics: state.agents.get(&agent_id).map_or(&[], |agent| {
                                 agent.snapshot.session_metrics.as_slice()
                             }),
