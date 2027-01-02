@@ -368,6 +368,9 @@
     "ui/settings::PluginAction": {
       "InstallManager": "Installs Manager, which cannot run before that."
     },
+    "ui/settings::SettingsSection": {
+      "Connectors": "Configures external connector credentials, OAuth tokens, and MCP servers for the user."
+    },
     "ui/settings::SettingsAction": {
       "plugin_storage": "Refresh and View can expose private plugin files. Copy path and Copy preview use the user's clipboard. Open folder uses their file manager. Close changes their preview. Delete, Clear data, Reset settings and their confirmation controls require their consent.",
       "reconnect": "Needs a PIN, password or other credential of the user.",

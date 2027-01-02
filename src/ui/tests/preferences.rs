@@ -76,7 +76,7 @@ fn setup_wizard_click_through_and_discard() {
     assert!(state.setup.is_none());
     assert_eq!(state.config, original);
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Expert", "Continue", "Continue", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+    for name in ["Expert", "Continue", "Continue", "Skip for now", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());
@@ -88,7 +88,7 @@ fn setup_wizard_click_through_and_discard() {
     state.active_view = ActiveView::Settings;
     state.config.builtin_plugin_uis.import_sessions = false;
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Continue", "Continue", "Continue", "Skip for now", "Continue", "Continue", "Choose sessions", "Review"] {
+    for name in ["Continue", "Continue", "Continue", "Skip for now", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
         click(name, &mut state);
     }
     assert!(crate::session_import::tests::asks(&mut sent).is_empty());

@@ -73,13 +73,16 @@ fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, O
 
 impl AppState {
     fn receive_daemon_config(&mut self, config: crate::protocol::DaemonConfig) {
+        self.config.connectors.reconcile_from_daemon(&config.mcp_servers);
         self.confirmed_daemon_config = Some(config.clone());
         if self.pending_daemon_config_saves == 0 {
             self.daemon_config = Some(config);
         } else if let Some(visible) = &mut self.daemon_config {
             // Keep the list current while unrelated settings have optimistic edits.
             visible.agent_profiles = config.agent_profiles;
+            visible.mcp_servers = config.mcp_servers;
         }
+        self.sync_staged_connectors();
         self.profile_revision += 1;
         if self.voice_models.loaded && !self.voice_models.loading {
             self.voice_models.loading = true;

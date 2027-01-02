@@ -176,6 +176,12 @@ pub(crate) struct Wizard {
     launch_after: Option<QuickLaunch>,
     /// True once the user explicitly picks a preset card during this wizard session.
     preset_changed: bool,
+    /// Built-in connector IDs toggled during the Connectors onboarding step.
+    selected_connectors: Vec<String>,
+    /// True once the user toggles a connector or skips/confirms the Connectors step.
+    connectors_touched: bool,
+    /// Whether to jump straight to Settings -> Connectors after setup when selected connectors need sign-in.
+    open_connectors_after: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +193,8 @@ enum Step {
     Explore,
     Daemon,
     Tools,
+    /// Skippable connector presets selection.
+    Connectors,
     Layout,
     Messages,
     Dictation,
@@ -195,11 +203,12 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Start,
         Self::Features,
         Self::Daemon,
         Self::Tools,
+        Self::Connectors,
         Self::Layout,
         Self::Messages,
         Self::Dictation,
@@ -214,6 +223,7 @@ impl Step {
             Self::Explore => "setup-explore",
             Self::Daemon => "setup-daemon",
             Self::Tools => "setup-tools",
+            Self::Connectors => "setup-connectors",
             Self::Layout => "setup-layout",
             Self::Messages => "setup-chat",
             Self::Dictation => "setup-voice",
@@ -252,6 +262,10 @@ impl Step {
             Self::Tools => (
                 "Which accounts would you like to add?",
                 "Choose a sign-in for each tool. Skipped tools stay as they are.",
+            ),
+            Self::Connectors => (
+                "Connect your tools",
+                "Pick services your agents can work with. You can skip this for now or finish sign-in later in Settings → Connectors.",
             ),
             Self::Layout => (
                 "Make room for your work",
@@ -328,6 +342,9 @@ impl Wizard {
             feature: Feature::Themes,
             launch_after: None,
             preset_changed: false,
+            selected_connectors: Vec::new(),
+            connectors_touched: false,
+            open_connectors_after: false,
         }
     }
 
@@ -424,12 +441,32 @@ impl Wizard {
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
+        let needs_connector_setup = if self.connectors_touched && !self.selected_connectors.is_empty() {
+            state
+                .config
+                .connectors
+                .apply_onboarding_selection(&self.selected_connectors);
+            state.sync_staged_connectors();
+            self.selected_connectors.iter().any(|id| {
+                state
+                    .config
+                    .connectors
+                    .get(id)
+                    .is_some_and(|entry| entry.requires_credential() && !entry.is_credential_configured())
+            })
+        } else {
+            false
+        };
         if self.import && state.config.builtin_plugin_uis.enabled {
             state.config.builtin_plugin_uis.import_sessions = true;
             state.config.import_temporary = d.import_temporary;
             state.open_view(ActiveView::ImportSessions);
         } else if let Some(launch) = self.launch_after.filter(|l| l.is_available(state)) {
             launch.open(ui.ctx(), state);
+        } else if self.open_connectors_after && needs_connector_setup {
+            state.config.settings_level = state.config.settings_level.max(SettingsLevel::Standard);
+            super::settings::open_connectors_section();
+            state.open_view(ActiveView::Settings);
         } else if !matches!(state.connection, ConnectionState::Connected(_)) {
             super::settings::open_connection_section();
             state.open_view(ActiveView::Settings);
@@ -577,6 +614,7 @@ impl Wizard {
                 Step::Explore => close |= self.explore(ui, p, state),
                 Step::Daemon => self.daemon.show(ui, p, state),
                 Step::Tools => self.tools.show(ui, p, state),
+                Step::Connectors => self.connectors_step(ui, p, state),
                 Step::Layout => {
                     theme(ui, p, &mut self.draft, state);
                     layout(ui, p, &mut self.draft, &mut self.other_extras, &mut self.scene);
@@ -870,6 +908,17 @@ impl Wizard {
                     if self.step == Step::Tools { self.tools.skip(); }
                     advance = true;
                 }
+            } else if self.step == Step::Connectors {
+                if TextButton::new(ButtonKind::Ghost, "Skip for now").enabled(!busy).show(ui, p).clicked() {
+                    self.selected_connectors.clear();
+                    self.open_connectors_after = false;
+                    self.connectors_touched = false;
+                    advance = true;
+                }
+                close |= TextButton::new(ButtonKind::Ghost, "Leave without saving")
+                    .enabled(!busy)
+                    .show(ui, p)
+                    .clicked();
             } else {
                 let label = if first { "Skip setup" } else { "Leave without saving" };
                 close |= TextButton::new(ButtonKind::Ghost, label).enabled(!busy).show(ui, p).clicked();
@@ -977,6 +1026,7 @@ impl Wizard {
         } else {
             "Waiting for voice settings".into()
         };
+        let connectors_summary = self.connectors_summary(state);
         let mut is_first = true;
         card(ui, p, |ui| {
             for (step, name, value) in [
@@ -1002,6 +1052,7 @@ impl Wizard {
                 ),
                 (Step::Daemon, "Connection", self.daemon.summary()),
                 (Step::Tools, "Subscriptions", self.tools.summary()),
+                (Step::Connectors, "Connectors", connectors_summary),
                 (
                     Step::Layout,
                     "Appearance",
@@ -1094,6 +1145,8 @@ impl Wizard {
             "Finish opens the session picker. You decide which sessions to import.".to_owned()
         } else if let Some(launch) = self.launch_after.filter(|l| l.is_available(state)) {
             format!("Finish saves your preferences and opens {}.", launch.label())
+        } else if self.open_connectors_after && self.has_pending_connectors(state) {
+            "Finish saves your preferences and opens Settings → Connectors to complete sign-in.".to_owned()
         } else if matches!(state.connection, ConnectionState::Connected(_)) {
             "Next, open a workspace and start a conversation.".to_owned()
         } else {
@@ -1101,6 +1154,219 @@ impl Wizard {
         };
         ui.label(muted(p, footer));
     }
+
+    fn toggle_connector(&mut self, id: &str, state: &AppState) {
+        self.connectors_touched = true;
+        if let Some(pos) = self.selected_connectors.iter().position(|x| x == id) {
+            self.selected_connectors.remove(pos);
+        } else {
+            self.selected_connectors.push(id.to_owned());
+        }
+        self.open_connectors_after = self.has_pending_connectors(state);
+    }
+
+    fn has_pending_connectors(&self, state: &AppState) -> bool {
+        self.selected_connectors.iter().any(|id| {
+            let configured = state
+                .config
+                .connectors
+                .get(id)
+                .is_some_and(crate::connectors::ConnectorEntry::is_credential_configured);
+            !configured
+        })
+    }
+
+    fn connectors_summary(&self, state: &AppState) -> String {
+        if self.selected_connectors.is_empty() {
+            return "None selected (configure anytime in Settings → Connectors)".to_owned();
+        }
+        let names: Vec<&str> = self
+            .selected_connectors
+            .iter()
+            .filter_map(|id| crate::connectors::find_builtin(id).map(|desc| desc.name))
+            .collect();
+        if self.has_pending_connectors(state) {
+            format!("{} · finish sign-in in Settings → Connectors", names.join(", "))
+        } else {
+            names.join(", ")
+        }
+    }
+
+    fn connectors_step(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
+        let presets = crate::connectors::onboarding_presets();
+        let avail = ui.available_width();
+        let cols: usize = if avail >= 440.0 { 2 } else { 1 };
+        let gap = 8.0;
+        let col_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(180.0);
+
+        let mut toggled: Option<&'static str> = None;
+        for row in presets.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for desc in row {
+                    let already_connected = state
+                        .config
+                        .connectors
+                        .get(desc.id)
+                        .is_some_and(crate::connectors::ConnectorEntry::is_credential_configured);
+                    let selected = self.selected_connectors.iter().any(|id| id == desc.id);
+                    if connector_preset_card(ui, p, desc, selected, already_connected, col_w).clicked() {
+                        toggled = Some(desc.id);
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+
+        if let Some(id) = toggled {
+            self.toggle_connector(id, state);
+        }
+
+        ui.add_space(8.0);
+        if self.selected_connectors.is_empty() {
+            ui.label(muted(
+                p,
+                "No connectors selected. Click Skip for now or Continue, and connect tools anytime in Settings → Connectors.",
+            ));
+        } else {
+            let est_tokens: u32 = self
+                .selected_connectors
+                .iter()
+                .filter_map(|id| crate::connectors::find_builtin(id))
+                .map(|desc| desc.estimated_context_tokens)
+                .sum();
+            ui.label(muted(
+                p,
+                format!(
+                    "{} selected · {} est. context tokens · Lazy on-demand and read-only by default.",
+                    self.selected_connectors.len(),
+                    crate::connectors::format_token_estimate(est_tokens)
+                ),
+            ));
+            if self.has_pending_connectors(state) {
+                ui.add_space(8.0);
+                card(ui, p, |ui| {
+                    setting_row(
+                        ui,
+                        p,
+                        "Open Settings → Connectors after setup",
+                        "Jump directly to finish OAuth or token setup for your selected connectors.",
+                        |ui| {
+                            toggle_switch(
+                                ui,
+                                p,
+                                &mut self.open_connectors_after,
+                                "Open Settings → Connectors after setup",
+                            );
+                        },
+                    );
+                });
+            }
+        }
+    }
+}
+
+fn connector_preset_card(
+    ui: &mut Ui,
+    p: &Palette,
+    desc: &crate::connectors::ConnectorDescriptor,
+    selected: bool,
+    already_connected: bool,
+    width: f32,
+) -> egui::Response {
+    let radius = if p.win2k { CornerRadius::ZERO } else { CornerRadius::same(8) };
+    let inner_w = (width - 24.0).max(120.0);
+    let summary_galley = wrapped_galley(
+        ui,
+        desc.summary,
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_muted,
+        inner_w,
+    );
+    let card_h = (26.0 + 6.0 + summary_galley.size().y + 8.0 + 18.0 + 22.0).ceil().max(96.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, card_h), Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    let (fill, border) = if selected {
+        (p.accent_tint(0.14), p.border_accent)
+    } else if hot {
+        (p.surface2, p.border_accent)
+    } else {
+        (p.surface1, p.border)
+    };
+    ui.painter().rect(rect, radius, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    paint_focus_ring(ui, p, rect, &resp);
+
+    let pad = 12.0;
+    let top_y = rect.top() + pad;
+    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + pad, top_y), Vec2::splat(24.0));
+    let icon_fill = if selected { p.accent_tint(0.2) } else { p.surface2 };
+    let icon_radius = if p.win2k { CornerRadius::ZERO } else { CornerRadius::same(6) };
+    ui.painter().rect(icon_rect, icon_radius, icon_fill, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    paint_icon(
+        ui,
+        desc.icon,
+        icon_rect.center(),
+        14.0,
+        if selected { p.accent_text() } else { p.foreground },
+    );
+
+    let check_rect = Rect::from_min_size(Pos2::new(rect.right() - pad - 18.0, top_y + 3.0), Vec2::splat(18.0));
+    let check_fill = if selected { p.accent } else { p.surface0 };
+    let check_border = if selected { p.accent } else { p.border };
+    ui.painter().rect(
+        check_rect,
+        if p.win2k { CornerRadius::ZERO } else { CornerRadius::same(4) },
+        check_fill,
+        Stroke::new(1.0, check_border),
+        StrokeKind::Inside,
+    );
+    if selected {
+        paint_icon(ui, Icon::Check, check_rect.center(), 12.0, p.on_accent(p.accent));
+    }
+
+    let name_left = icon_rect.right() + 8.0;
+    let name_w = (check_rect.left() - name_left - 6.0).max(40.0);
+    paint_truncated_text(
+        ui.painter(),
+        name_left,
+        icon_rect.center().y,
+        name_w,
+        desc.name,
+        ui_font(Weight::SemiBold, 13.0),
+        p.foreground,
+    );
+
+    let desc_pos = Pos2::new(rect.left() + pad, icon_rect.bottom() + 6.0);
+    ui.painter().galley(desc_pos, summary_galley, p.foreground_muted);
+
+    let meta_y = rect.bottom() - pad - 8.0;
+    let meta_text = if already_connected {
+        format!(
+            "Already configured · {} · {}",
+            desc.auth_kind.label(),
+            crate::connectors::format_token_estimate(desc.estimated_context_tokens)
+        )
+    } else {
+        format!(
+            "{} · Lazy start · {}",
+            desc.auth_kind.label(),
+            crate::connectors::format_token_estimate(desc.estimated_context_tokens)
+        )
+    };
+    paint_truncated_text(
+        ui.painter(),
+        rect.left() + pad,
+        meta_y,
+        inner_w,
+        &meta_text,
+        ui_font(Weight::Regular, 11.0),
+        p.foreground_extra_muted,
+    );
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), selected, desc.name.to_owned())
+    });
+    resp
 }
 
 /// Whether Enter was pressed for the page itself, and not for a control, a menu or a question.
@@ -2549,5 +2815,66 @@ mod tests {
         assert!(all_preview.iter().any(|t| t == "Hive"));
         assert!(all_preview.iter().any(|t| t == "CPU"));
         assert!(all_preview.iter().any(|t| t == "FPS"));
+    }
+
+    #[test]
+    fn onboarding_connectors_step_supports_selection_skip_and_post_setup_jump() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        state.config.settings_level = SettingsLevel::Simple;
+        let mut wizard = Wizard::new(&state.config);
+        wizard.step = Step::Connectors;
+
+        // Renders cleanly across narrow and wide widths with all 8 popular presets.
+        for width in [420.0, 960.0] {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1400.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                assert!(!wizard.show(ui, &mut state));
+            });
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    assert!(
+                        text.visual_bounding_rect().right() <= width + 1.0,
+                        "connectors step clipped at width={width}: {:?}",
+                        text.galley.text()
+                    );
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+            let joined = texts.join("\n");
+            for preset in ["Gmail", "Dropbox", "Google Calendar", "Google Drive", "GitHub", "Slack", "Notion", "Linear"] {
+                assert!(joined.contains(preset), "width={width} missing {preset}");
+            }
+            assert!(joined.contains("Skip for now"));
+        }
+
+        // Toggle GitHub and Notion via AccessKit click.
+        click(&ctx, &mut wizard, &mut state, "GitHub");
+        click(&ctx, &mut wizard, &mut state, "Notion");
+        assert_eq!(wizard.selected_connectors, vec!["github", "notion"]);
+        assert!(wizard.open_connectors_after);
+
+        // Skipping clears staged wizard picks and advances cleanly to Layout.
+        click(&ctx, &mut wizard, &mut state, "Skip for now");
+        assert_eq!(wizard.step, Step::Layout);
+        assert!(wizard.selected_connectors.is_empty());
+        assert!(!wizard.open_connectors_after);
+
+        // Re-select GitHub and finish: stages connector in safe posture and jumps to Settings -> Connectors.
+        wizard.step = Step::Connectors;
+        click(&ctx, &mut wizard, &mut state, "GitHub");
+        assert_eq!(wizard.selected_connectors, vec!["github"]);
+        ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state))
+            .textures_delta
+            .clear();
+
+        let staged = state.config.connectors.get("github").expect("github staged");
+        assert!(staged.enabled);
+        assert_eq!(staged.access_mode, crate::connectors::AccessMode::ReadOnly);
+        assert_eq!(staged.startup_mode, crate::connectors::StartupMode::LazyOnDemand);
+        assert_eq!(staged.status(None), crate::connectors::ConnectorStatus::NeedsSetup);
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert!(state.config.settings_level >= SettingsLevel::Standard);
     }
 }

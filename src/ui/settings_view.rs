@@ -112,6 +112,20 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         _ if state.is_remote_host() => "the other computer".to_owned(),
         _ => "this computer".to_owned(),
     };
+    let active_workspace_pair = state
+        .selected_workspace_id
+        .as_ref()
+        .and_then(|id| state.workspaces.get(id))
+        .map(|ws| (ws.id.clone(), ws.display_name().to_owned()));
+    let is_hexu_daemon = matches!(
+        &state.connection,
+        ConnectionState::Connected(info) if info.is_hexu_daemon()
+    );
+    let daemon_mcp_servers = state
+        .daemon_config
+        .as_ref()
+        .filter(|_| tone == ConnectionTone::Connected)
+        .map(|cfg| cfg.mcp_servers.clone());
     let agent_choice = state.new_workspace.agent_choice();
     let mut new_chat = agent_choice.clone();
     let prefetch_diag = state.prefetch_diagnostics();
@@ -146,6 +160,15 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             supported: speech_supported,
             models: &mut state.voice_models,
             drafts: &mut state.voice_drafts,
+        },
+        &mut state.connectors_ui,
+        settings::connectors::ConnectorsContext {
+            connected: tone == ConnectionTone::Connected,
+            is_hexu_daemon,
+            daemon_servers: daemon_mcp_servers.as_ref(),
+            active_workspace: active_workspace_pair
+                .as_ref()
+                .map(|(id, name)| (id.as_str(), name.as_str())),
         },
         &mut state.mcp_settings,
         settings::PluginsView {

@@ -21,6 +21,7 @@ mod clipboard;
 mod clipboard_sync;
 mod compaction;
 mod config;
+pub(crate) mod connectors;
 mod cron;
 mod connection;
 mod cpu_limit;

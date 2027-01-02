@@ -1632,6 +1632,9 @@ pub struct AppConfig {
     /// User-customized keyboard shortcuts and multi-key chords.
     #[serde(default)]
     pub keybindings: crate::keybindings::KeybindingsConfig,
+    /// First-class Connectors catalog state and secret references (never raw tokens).
+    #[serde(default)]
+    pub connectors: crate::connectors::ConnectorsConfig,
 }
 
 /// Persisted Owner avatar configuration for the Workspace Board.
@@ -1883,6 +1886,7 @@ impl Default for AppConfig {
             clipboard_sync: ClipboardSyncConfig::default(),
             owner_avatar: OwnerAvatarConfig::Default,
             keybindings: crate::keybindings::KeybindingsConfig::default(),
+            connectors: crate::connectors::ConnectorsConfig::default(),
         }
     }
 }
