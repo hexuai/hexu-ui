@@ -1145,6 +1145,16 @@ impl AppState {
 
     /// Selects an agent without waiting for the daemon. Each agent keeps its own draft.
     pub fn select_agent(&mut self, agent_id: String) {
+        let was_unread = self
+            .agents
+            .get(&agent_id)
+            .is_some_and(|a| a.snapshot.requires_attention.unwrap_or(false));
+        let action = if was_unread {
+            crate::prefetch::ActionId::SelectAgentUnread
+        } else {
+            crate::prefetch::ActionId::SelectAgentRecent
+        };
+        self.observe_prefetch_action(action, Some(&agent_id));
         self.closed_tabs.remove(&agent_id);
         self.cancelling_closed_tabs.remove(&agent_id);
         self.tab_groups.expand_for_tab(&agent_id);

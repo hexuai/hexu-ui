@@ -1103,6 +1103,7 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
                 "—".to_owned()
             },
         ),
+        ("Prefetch", state.prefetch_diagnostics().hud_summary()),
     ];
 
     let row = ui_px(ROW);

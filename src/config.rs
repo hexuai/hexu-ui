@@ -1579,6 +1579,9 @@ pub struct AppConfig {
     pub disabled_plugin_uis: BTreeSet<String>,
     #[serde(default = "default_true")]
     pub show_fps_hud: bool,
+    /// Enables local probabilistic prefetch prediction and online workflow learning.
+    #[serde(default = "default_true")]
+    pub adaptive_prefetch: bool,
     /// Shows the overview card beside the conversation where there is room.
     #[serde(default = "default_true")]
     pub show_overview: bool,
@@ -1850,6 +1853,7 @@ impl Default for AppConfig {
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
             disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
+            adaptive_prefetch: true,
             show_overview: true,
             zen_mode: false,
             agent_graph_mode: GraphMode::default(),

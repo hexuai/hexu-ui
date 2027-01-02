@@ -114,6 +114,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     };
     let agent_choice = state.new_workspace.agent_choice();
     let mut new_chat = agent_choice.clone();
+    let prefetch_diag = state.prefetch_diagnostics();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -191,6 +192,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &microvm_install,
         &mut state.keybinding_recorder,
         &mut new_chat,
+        &prefetch_diag,
     );
     if new_chat != agent_choice {
         state.new_workspace.choose_agent(new_chat);
@@ -331,7 +333,12 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let next_name = state.config.manager_name.clone();
         state.set_manager_name(&next_name, true);
     }
+    if action.reset_prefetch_model {
+        state.reset_prefetch_model();
+        state.show_toast(Toast::done("Reset learned prefetch model"));
+    }
     if action.config_changed {
+        state.adaptive_prefetch.set_enabled(state.config.adaptive_prefetch);
         if action.sidebar_reset {
             for category in crate::config::ToolCategory::ALL {
                 crate::session::remember_flag(category.fold_key(), false);

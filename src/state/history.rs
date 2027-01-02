@@ -259,6 +259,21 @@ impl AppState {
     }
 
     pub(super) fn fetch_hover_timeline(&mut self, agent_id: &str) {
+        let ctx = self.prefetch_context();
+        let now_ms = self.prefetch_now_ms();
+        let hash = crate::prefetch::ephemeral_target_hash(agent_id);
+        let action = if self
+            .agents
+            .get(agent_id)
+            .is_some_and(|a| a.snapshot.requires_attention.unwrap_or(false))
+        {
+            crate::prefetch::ActionId::SelectAgentUnread
+        } else {
+            crate::prefetch::ActionId::SelectAgentRecent
+        };
+        let _ = self
+            .adaptive_prefetch
+            .record_external_prefetch(action, hash, ctx, now_ms);
         self.fetch_timeline_tail(agent_id, TIMELINE_PAGE, true);
     }
 
@@ -285,12 +300,20 @@ impl AppState {
 
     /// Loads the next older page if available.
     pub fn fetch_older(&mut self, agent_id: &str) {
-        if let Some(tl) = self.timelines.get_mut(agent_id)
-            && !tl.fetching
-            && !tl.fetching_older
-            && let Some(before) = tl.older.clone()
-        {
-            tl.fetching_older = true;
+        let before = self.timelines.get_mut(agent_id).and_then(|tl| {
+            if !tl.fetching && !tl.fetching_older {
+                let cursor = tl.older.clone()?;
+                tl.fetching_older = true;
+                Some(cursor)
+            } else {
+                None
+            }
+        });
+        if let Some(before) = before {
+            self.observe_prefetch_action(
+                crate::prefetch::ActionId::LoadOlderTimeline,
+                Some(agent_id),
+            );
             self.send_cmd(UiCommand::FetchTimeline {
                 agent_id: agent_id.to_owned(),
                 before: Some(before),

@@ -1,13 +1,21 @@
 use super::{card, group_heading, notice, ping_row, row_rule, section_gap, section_heading, setting_row, toggle_switch};
 use crate::config::AppConfig;
 use crate::icons::Icon;
+use crate::prefetch::PrefetchDiagnostics;
 use crate::theme::Palette;
-use crate::ui::widgets::Tone;
+use crate::ui::widgets::{ButtonKind, TextButton, Tone};
 use egui::Ui;
 
-/// How often the window is drawn, and the display that measures it. Returns whether a setting changed.
-pub(super) fn show(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
+/// How often the window is drawn, diagnostics, and adaptive prefetch controls.
+/// Returns `(config_changed, reset_prefetch_model)`.
+pub(super) fn show(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    prefetch: &PrefetchDiagnostics,
+) -> (bool, bool) {
     let mut changed = false;
+    let mut reset_prefetch = false;
     group_heading(ui, p, Icon::Monitor, "Frame rate", "How often the window is drawn while something moves.");
     card(ui, p, |ui| {
         let title = "VSync";
@@ -35,5 +43,38 @@ pub(super) fn show(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
             setting_row(ui, p, title, detail, |ui| changed |= toggle_switch(ui, p, &mut config.show_fps_hud, title));
         });
     });
-    changed
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Adaptive prefetch",
+        "Predicts likely next actions on this device to warm views before you click. No usage data leaves this machine.",
+    );
+    card(ui, p, |ui| {
+        let title = "Adaptive prefetch";
+        let detail = "Learns local navigation patterns, adjusts to transport speed, and yields immediately to foreground requests.";
+        ping_row(ui, "settings.adaptive_prefetch", |ui| {
+            setting_row(ui, p, title, detail, |ui| {
+                changed |= toggle_switch(ui, p, &mut config.adaptive_prefetch, title)
+            });
+        });
+        row_rule(ui, p);
+        let status_detail = format!(
+            "Status: {} | Throttle: {} | Threshold tau: {:.1} ms | Transport: {}",
+            prefetch.hud_summary(),
+            prefetch.throttle.label(),
+            prefetch.tau,
+            prefetch.transport.label(),
+        );
+        setting_row(ui, p, "Learned model", &status_detail, |ui| {
+            if TextButton::new(ButtonKind::Secondary, "Reset learned model")
+                .icon(Icon::RotateCcw)
+                .show(ui, p)
+                .clicked()
+            {
+                reset_prefetch = true;
+            }
+        });
+    });
+    (changed, reset_prefetch)
 }
