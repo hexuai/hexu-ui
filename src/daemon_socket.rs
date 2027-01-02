@@ -1456,21 +1456,6 @@ impl DaemonSocket {
         self.send(Message::Text(text.into())).await
     }
 
-    pub async fn send_json_batch(&mut self, messages: &[String]) -> Result<(), Error> {
-        if messages.is_empty() {
-            return Ok(());
-        }
-        if let Some(tp) = self.tp.as_mut()
-            && let Some(bytes) = tp.encode_json_batch(messages)
-        {
-            return self.send(Message::Binary(bytes.into())).await;
-        }
-        for msg in messages {
-            self.send(Message::Text(msg.clone().into())).await?;
-        }
-        Ok(())
-    }
-
     /// Send typed outbound C2S operations directly as one TP1/TP3 binary frame without
     /// intermediate JSON serialization, falling back to legacy JSON text frames when non-TP.
     pub async fn send_ops_batch(&mut self, ops: &[TpC2sOp]) -> Result<(), Error> {

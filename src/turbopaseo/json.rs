@@ -4,8 +4,10 @@ use super::TurbopaseoClientSession;
 use crate::turbopaseo::bytes::{write_raw_str, write_varuint};
 use crate::turbopaseo::tpv::write_tpv;
 use crate::turbopaseo::wire::{
-    TP_COMP_NONE, TP_FLAG_BATCH, TP_FLAG_V3, TP_MAGIC, agent_action, c2s, simple_req,
+    agent_action, c2s, simple_req,
 };
+#[cfg(test)]
+use crate::turbopaseo::wire::{TP_COMP_NONE, TP_FLAG_BATCH, TP_FLAG_V3, TP_MAGIC};
 use serde_json::Value;
 
 impl TurbopaseoClientSession {
@@ -16,6 +18,7 @@ impl TurbopaseoClientSession {
         Some(self.finalize_tx(false))
     }
 
+    #[cfg(test)]
     pub fn encode_json_batch(&mut self, json_msgs: &[String]) -> Option<Vec<u8>> {
         if json_msgs.is_empty() {
             return None;

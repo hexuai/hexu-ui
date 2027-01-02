@@ -167,6 +167,9 @@ pub(super) fn handle_inbound_session_value(
     requests: &mut Requests,
 ) -> Option<Vec<String>> {
     let answered = payload.get("requestId").and_then(Value::as_str);
+    if let Some(id) = answered {
+        requests.read_queue.answered(id);
+    }
     observe_daemon_error(msg_type, payload, answered, requests, tx, ctx);
     if let Some(mutation) = answered.and_then(|id| requests.mutations.remove(id)) {
         let rejected = payload.get("accepted") == Some(&Value::Bool(false));
