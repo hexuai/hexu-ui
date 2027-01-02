@@ -276,6 +276,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     });
                     trigger_send = trigger_send.or(keys);
                     text_field = ui.min_rect();
+                    crate::e2e::record_rect("composer_input", text_field);
                     let local_command = state.composer_text.trim_start().starts_with('!');
                     if local_command {
                         ui.colored_label(p.foreground_muted, egui::RichText::new(
@@ -293,6 +294,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     let can_send =
                         !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty();
                     let disc_at = Pos2::new(bar.right() - DISC * 0.5, cy);
+                    crate::e2e::record_rect(
+                        "composer_send",
+                        egui::Rect::from_center_size(disc_at, Vec2::splat(DISC)),
+                    );
                     if is_running && !can_send && broadcast_count <= 1 {
                         trigger_cancel = stop_disc(ui, &p, disc_at, composer_id);
                     } else {

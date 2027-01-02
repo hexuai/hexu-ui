@@ -174,6 +174,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         h.finish()
     };
     let mut body = |ui: &mut Ui| {
+        crate::e2e::record_rect("sidebar", ui.max_rect());
         let home_dx = normal_left - ui.max_rect().left();
         if !full_width {
             state.left_sidebar_width = ui.max_rect().width() + 1.0;

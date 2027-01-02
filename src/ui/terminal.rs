@@ -299,6 +299,7 @@ pub fn show_in_pane(
 
 #[cfg(hexu_ui_ghostty)]
 pub fn show(ui: &mut Ui, state: &mut AppState) {
+    crate::e2e::record_rect("terminal", ui.max_rect());
     let p = state.palette;
     let Some(id) = state.terminal_tabs.selected.clone() else {
         let tabs = &state.terminal_tabs;
@@ -1405,8 +1406,22 @@ fn encode_events_with_ime(
                     }
                 } else if !modifiers.mac_cmd {
                     let physical = physical_key.unwrap_or(*key);
-                    let code = ghostty_key(physical);
-                    let functional = is_functional_key(physical);
+                    let remapped_functional_to_text =
+                        paired_text.is_some() && is_functional_key(physical);
+                    let functional_logical =
+                        is_functional_key(*key) && !remapped_functional_to_text;
+                    let effective_key = if functional_logical || remapped_functional_to_text {
+                        *key
+                    } else {
+                        physical
+                    };
+                    let code = if remapped_functional_to_text && is_functional_key(*key) {
+                        KeyCode::Unidentified
+                    } else {
+                        ghostty_key(effective_key)
+                    };
+                    let functional = functional_logical
+                        || (is_functional_key(physical) && !remapped_functional_to_text);
                     let unshifted = unshifted_char(*key, *physical_key, *modifiers);
                     if !*pressed {
                         if let Some(pos) = held_keys.iter().position(|held| held == key) {
@@ -1428,7 +1443,9 @@ fn encode_events_with_ime(
                         }
                         let mut mods = key_event_mods(*modifiers, held_keys);
                         // Modifier key presses may arrive before egui updates `modifiers`.
-                        mods |= modifier_bit_for_key(physical);
+                        if !remapped_functional_to_text {
+                            mods |= modifier_bit_for_key(effective_key);
+                        }
                         let action = if *repeat {
                             KeyAction::Repeat
                         } else {
@@ -1467,14 +1484,25 @@ fn encode_events_with_ime(
                             || (mods & (key_mods::CTRL | key_mods::ALT | key_mods::SUPER) != 0
                                 && (code != KeyCode::Unidentified || unshifted.is_some()))
                         {
-                            output.push(grid.key(KeyInput {
+                            let encoded = grid.key(KeyInput {
                                 key: code,
                                 action,
                                 mods,
                                 consumed_mods,
                                 unshifted,
                                 text,
-                            }));
+                            });
+                            if !encoded.is_empty() {
+                                output.push(encoded);
+                            } else if let Some(typed) = paired_text
+                                && code == KeyCode::Unidentified
+                                && mods & (key_mods::CTRL | key_mods::ALT | key_mods::SUPER) == 0
+                            {
+                                // Wayland virtual keyboards and custom keymaps can emit an
+                                // unidentified Key paired with Event::Text; fall back to the
+                                // committed text rather than dropping it.
+                                output.push(typed.to_owned());
+                            }
                         }
                     }
                 }
@@ -3299,5 +3327,68 @@ mod tests {
             "Reconnecting pill must clear once stream resumes, got {texts:?}"
         );
         assert!(state.terminal_dock.pending_input.is_empty());
+    }
+
+    #[cfg(hexu_ui_ghostty)]
+    #[test]
+    fn unidentified_key_paired_with_text_does_not_drop_input() {
+        let mut grid = crate::terminal::Terminal::new(24, 80).unwrap();
+        let mut held = Vec::new();
+        let mut out = Vec::new();
+        let events = vec![
+            egui::Event::Key {
+                key: egui::Key::F26,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("x".into()),
+        ];
+        super::encode_events(&mut grid, &mut held, true, &events, &mut out, |_| {}, || None);
+        assert_eq!(out.concat(), "x");
+    }
+
+    #[cfg(hexu_ui_ghostty)]
+    #[test]
+    fn remapped_functional_physical_key_with_printable_text_emits_text() {
+        let mut grid = crate::terminal::Terminal::new(24, 80).unwrap();
+        let mut held = Vec::new();
+        let mut out = Vec::new();
+        let events = vec![
+            egui::Event::Key {
+                key: egui::Key::E,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("e".into()),
+            egui::Event::Key {
+                key: egui::Key::M,
+                physical_key: Some(egui::Key::Backspace),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("M".into()),
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: Some(egui::Key::Tab),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("_".into()),
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        super::encode_events(&mut grid, &mut held, true, &events, &mut out, |_| {}, || None);
+        assert_eq!(out.concat(), "eM_\r");
     }
 }

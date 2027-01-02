@@ -4033,6 +4033,8 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         );
     }
     let mut picked = None;
+    let mut selected_cell: Option<Rect> = None;
+    let mut selected_label: &str = "";
     let pill = motion::Pill::new(ui, slot.id.with("pill"));
     let mut x = rect.left() + inset;
     for (((value, label), galley), width) in choices.iter().zip(galleys).zip(widths) {
@@ -4043,6 +4045,10 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         x += width;
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
         let selected = *value == current;
+        if selected {
+            selected_cell = Some(cell);
+            selected_label = label;
+        }
         if focus_current && selected {
             resp.request_focus();
             ui.scroll_to_rect(rect.expand(12.0), Some(Align::Center));
@@ -4115,6 +4121,7 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         p.surface0
     };
     pill.paint_styled(ui, p, 4, fill);
+    crate::e2e::record_segmented(rect, selected_cell, selected_label);
     picked
 }
 
