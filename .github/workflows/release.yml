@@ -394,7 +394,8 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *
           else
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --latest --generate-notes -- *
+              --verify-tag --latest \
+              --notes "Release assets for $GITHUB_REF_NAME. Verify downloads with SHA256SUMS. Curated release notes follow shortly." -- *
           fi
 
   publish-macos:
