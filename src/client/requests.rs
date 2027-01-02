@@ -54,6 +54,16 @@ pub(super) fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, inpu
         && input.get("refreshUsage").and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// A terminal that the daemon is making.
+pub(super) struct TerminalCreate {
+    pub(super) cwd: String,
+    pub(super) workspace: Option<String>,
+    pub(super) quick: Option<crate::protocol::QuickTerminalTarget>,
+    pub(super) installer: Option<String>,
+    /// Typed into the terminal once it is there.
+    pub(super) input: Option<String>,
+}
+
 /// In-flight connection requests.
 #[derive(Default)]
 pub(super) struct Requests {
@@ -130,7 +140,9 @@ pub(super) struct Requests {
     /// True once the daemon answered at least one ping on this connection.
     pub(super) seen_pong: bool,
     pub(super) terminals: Option<TerminalsWatch>,
-    pub(super) terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>, Option<String>)>,
+    pub(super) terminal_create: HashMap<String, TerminalCreate>,
+    /// What the terminal of each new terminal workspace runs.
+    pub(super) workspace_terminals: HashMap<String, crate::protocol::TerminalLaunch>,
     pub(super) turbopaseo_version: u8,
     pub(super) pending_shm_path: Option<String>,
     pub(super) pending_shm_fd_pass: bool,

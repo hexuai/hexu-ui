@@ -2,7 +2,7 @@
 mod tests;
 
 use super::{
-    ActiveView, AppState, ConnectionState, ExplorerTab, TimelineRowKind, is_shell_tool_call,
+    ActiveView, AppState, ConnectionState, ExplorerTab, LastPick, TimelineRowKind, is_shell_tool_call,
     open_key,
 };
 use crate::client::UiCommand;
@@ -161,6 +161,8 @@ impl PendingControlChange {
 pub(super) struct PendingControlRequest {
     agent_id: String,
     change: PendingControlChange,
+    /// The user made this choice here, which makes it the last one for the provider.
+    picked: bool,
     sent_at: Instant,
 }
 
@@ -466,7 +468,8 @@ impl AppState {
         self.changes.pane(crate::pane::Pane::Tabs);
     }
 
-    pub fn request_set_model(&mut self, agent_id: &str, model_id: Option<String>) {
+    /// Here and below, `picked` says that the user chose the value, so that new chats can start with it.
+    pub fn request_set_model(&mut self, agent_id: &str, model_id: Option<String>, picked: bool) {
         let request_id = self.next_control_request_id("model");
         // Preserve the daemon-confirmed baseline from any earlier in-flight request so chained
         // double-failures never revert to an unconfirmed intermediate model.
@@ -495,6 +498,7 @@ impl AppState {
                         previous,
                         requested: model_id.clone(),
                     },
+                    picked,
                     sent_at: Instant::now(),
                 },
             );
@@ -508,7 +512,7 @@ impl AppState {
         });
     }
 
-    pub fn request_set_mode(&mut self, agent_id: &str, mode_id: String) {
+    pub fn request_set_mode(&mut self, agent_id: &str, mode_id: String, picked: bool) {
         let request_id = self.next_control_request_id("mode");
         let inherited_previous = self
             .pending_control_requests
@@ -535,6 +539,7 @@ impl AppState {
                         previous,
                         requested: mode_id.clone(),
                     },
+                    picked,
                     sent_at: Instant::now(),
                 },
             );
@@ -548,7 +553,7 @@ impl AppState {
         });
     }
 
-    pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>) {
+    pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>, picked: bool) {
         let request_id = self.next_control_request_id("think");
         let inherited_previous = self
             .pending_control_requests
@@ -586,6 +591,7 @@ impl AppState {
                         previous_effective,
                         requested: thinking_option_id.clone(),
                     },
+                    picked,
                     sent_at: Instant::now(),
                 },
             );
@@ -605,6 +611,7 @@ impl AppState {
         key: String,
         label: String,
         value: serde_json::Value,
+        picked: bool,
     ) {
         let request_id = self.next_control_request_id("opt");
         let inherited_previous = self
@@ -648,6 +655,7 @@ impl AppState {
                         previous,
                         requested: value.clone(),
                     },
+                    picked,
                     sent_at: Instant::now(),
                 },
             );
@@ -711,6 +719,7 @@ impl AppState {
             change: PendingControlChange::Profile {
                 staged: self.staged_switches.get(agent_id).cloned().map(Box::new),
             },
+            picked: false,
             sent_at: Instant::now(),
         });
         self.send_cmd(UiCommand::ApplyProfile {
@@ -796,6 +805,7 @@ impl AppState {
                 &cached.controls,
                 &mut self.new_workspace.provider_options,
             );
+            self.restore_draft_options();
         }
     }
 
@@ -817,6 +827,7 @@ impl AppState {
         };
         if let Some(sw) = self.staged_switches.get_mut(agent_id) {
             reconcile_provider_options(previous_controls, &controls, &mut sw.provider_options);
+            self.restore_staged_options(agent_id);
         }
     }
 
@@ -903,6 +914,19 @@ impl AppState {
                 // A provider may accept part of a bundle before rejecting another field.
                 self.refresh_agent_controls(&pending.agent_id);
             }
+        }
+        let pick = match &pending.change {
+            PendingControlChange::Profile { .. } => None,
+            PendingControlChange::Model { requested, .. } => Some(LastPick::Model(requested.clone())),
+            PendingControlChange::Mode { requested, .. } => Some(LastPick::Mode(requested.clone())),
+            PendingControlChange::Thinking { requested, .. } => Some(LastPick::Thinking(requested.clone())),
+            PendingControlChange::Option { key, requested, .. } => Some(LastPick::Option(key.clone(), requested.clone())),
+        };
+        if error.is_none()
+            && let Some(pick) = pick.filter(|_| pending.picked)
+            && let Some(provider) = self.agents.get(&pending.agent_id).map(|entry| entry.snapshot.provider.clone())
+        {
+            self.remember_pick(&provider, pick);
         }
         if let Some(error) = error {
             let label = pending.change.label().to_owned();

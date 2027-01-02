@@ -431,3 +431,30 @@ pub(super) fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState)
         None => {}
     }
 }
+
+pub(super) fn host_password(ctx: &egui::Context, state: &mut AppState) {
+    let Some(url) = state.directories.prompt.as_deref() else { return };
+    let host = state.config.hosts.iter().find(|h| crate::state::directories::current(h, url));
+    let label = host.map_or("host", |h| h.label.as_str());
+    let title = format!("Connect to {label}");
+    let p = state.palette;
+    let mut enter = false;
+    let rejected = state.daemon_password.is_some();
+    let enabled = !state.directories.password.is_empty();
+    let answer = confirm_dialog(ctx, &p, "host_password", 390.0, &title, |ui| {
+        if rejected {
+            ui.label(muted(&p, "Password rejected. Try again."));
+        }
+        let input = widgets::text_field(ui, &p, "daemon_signin", &mut state.directories.password,
+            "Daemon password", ui.available_width(), widgets::FieldStyle { password: true, ..Default::default() });
+        enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    }, TextButton::new(ButtonKind::Primary, "Connect").enabled(enabled));
+    if let Some(connect) = answer.or_else(|| enter.then_some(true)) {
+        let password = std::mem::take(&mut state.directories.password);
+        state.directories.prompt = None;
+        if connect && !password.is_empty() {
+            state.connect_to(state.daemon_url.clone(), Some(password));
+        }
+        state.changes.everything();
+    }
+}

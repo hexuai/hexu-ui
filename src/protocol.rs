@@ -59,6 +59,11 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub agent_detach: bool,
     #[serde(default)]
+    pub agent_workspace_move: bool,
+    /// Without this the daemon creates a workspace even if the request names one.
+    #[serde(default)]
+    pub agent_workspace_move_target: bool,
+    #[serde(default)]
     pub agent_background_work: bool,
     #[serde(default)]
     pub agent_background_work_stop: bool,
@@ -340,11 +345,24 @@ pub struct ResolveInterruptedResult {
     pub sessions: Vec<InterruptedSessionSummary>,
 }
 
+/// A program that the host offers to start in a terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TerminalProfile {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub icon: Option<String>,
+}
+
 /// Daemon settings shown here. Absent fields are omitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DaemonConfig {
     pub agent_profiles: Vec<AgentProfile>,
+    /// `None` while the host has its default ones.
+    pub terminal_profiles: Option<Vec<TerminalProfile>>,
     pub git: Option<GitSettings>,
     pub usage: Option<UsageSettings>,
     pub enable_terminal_agent_hooks: Option<bool>,
@@ -2359,7 +2377,7 @@ fn is_quota_reset_notice(message: &str) -> bool {
 }
 
 /// What the mark of an agent shows, in the order lists sort by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AgentStatus {
     /// Waits for an answer to a permission request.
     NeedsInput,
@@ -5342,7 +5360,19 @@ impl TerminalColors {
     }
 }
 
-/// Without a workspace the daemon picks one by the folder.
+/// What a new terminal runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TerminalLaunch {
+    #[default]
+    Shell,
+    /// The shell, with this typed into it.
+    Input(String),
+    /// A program in place of the shell. The terminal ends with it.
+    Program { name: String, command: String, args: Vec<String> },
+}
+
+/// Without a workspace the daemon picks one by the folder. `program` is a name for the terminal, and
+/// the command and arguments to run in place of the shell.
 pub fn build_create_terminal(
     request_id: &str,
     cwd: &str,
@@ -5350,7 +5380,7 @@ pub fn build_create_terminal(
     (rows, cols): (u16, u16),
     colors: TerminalColors,
     quick: Option<&QuickTerminalTarget>,
-    install: Option<(&str, &[String])>,
+    program: Option<(&str, &str, &[String])>,
 ) -> String {
     let mut message = json!({
         "type": "create_terminal_request",
@@ -5368,9 +5398,9 @@ pub fn build_create_terminal(
         }
         message["name"] = json!(QUICK_TERMINAL_NAME);
     }
-    if let Some((program, args)) = install {
-        message["name"] = json!("Install smolvm");
-        message["command"] = json!(program);
+    if let Some((name, command, args)) = program {
+        message["name"] = json!(name);
+        message["command"] = json!(command);
         message["args"] = json!(args);
     }
     wrap_session(message)

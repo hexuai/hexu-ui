@@ -20,6 +20,16 @@ pub fn fit_pills(ui: &Ui, pills: &[Pill<'_>]) -> Vec<f32> {
     widths
 }
 
+/// Gives pill `at` the longer `text` if the row that [`fit_pills`] fitted still has room for it.
+pub(super) fn lengthen_pill(ui: &Ui, widths: &mut [f32], at: usize, text: &str) -> bool {
+    let short = std::mem::replace(&mut widths[at], pill_text_width(ui, text));
+    let fits = short > 0.0 && pill_row_width(widths, ui.spacing().item_spacing.x) <= ui.available_width();
+    if !fits {
+        widths[at] = short;
+    }
+    fits
+}
+
 fn pill_text_width(ui: &Ui, text: &str) -> f32 {
     let font = ui_font(Weight::Regular, 13.0);
     let galley = crate::ui::widgets::cached_no_wrap_galley(ui.painter(), text, font, Color32::WHITE);

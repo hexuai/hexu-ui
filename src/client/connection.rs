@@ -8,7 +8,7 @@ use super::events::emit;
 use super::inbound::handle_inbound_text;
 use super::relay::spawn_add_relay_to_remote;
 use super::requests::{
-    PluginRpcRequest, Requests, ScheduleRequest, TerminalObservation, TerminalsWatch,
+    PluginRpcRequest, Requests, ScheduleRequest, TerminalCreate, TerminalObservation, TerminalsWatch,
     UnansweredMessage, is_subscriptions_usage_refresh,
 };
 use super::snapshot::{CachedDirectory, CachedWorkspaceRow, load_sqlite_snapshot, save_sqlite_snapshot_async};
@@ -27,7 +27,7 @@ use crate::connection::MISSING_RELAY_KEY;
 use crate::daemon_socket::DaemonSocket;
 use crate::display::error_text;
 use crate::protocol::{
-    AgentSnapshot, ProjectPlacement, WorkspaceDescriptor, build_apply_agent_options_for_provider,
+    AgentSnapshot, ProjectPlacement, TerminalLaunch, WorkspaceDescriptor, build_apply_agent_options_for_provider,
     build_branch_suggestions, build_checkout_status, build_clipboard_sync_publish,
     build_directory_suggestions, build_fetch_agent, build_file_explorer_read_image,
     build_github_search_repositories, build_hello_with_device, build_lan_discovery_list,
@@ -1205,14 +1205,30 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         });
                                     }
                                 }
-                                UiCommand::CreateTerminal { cwd, workspace, rows, cols, colors, quick, install } => {
+                                UiCommand::CreateTerminal { cwd, workspace, rows, cols, colors, quick, install, launch } => {
                                     let request_id = next_req_id("terminal_new");
-                                    let command = install.as_ref().map(|run| (run.program, run.args.as_slice()));
+                                    let program = match (&install, &launch) {
+                                        (Some(run), _) => Some(("Install smolvm", run.program, run.args.as_slice())),
+                                        (None, TerminalLaunch::Program { name, command, args }) => {
+                                            Some((name.as_str(), command.as_str(), args.as_slice()))
+                                        }
+                                        (None, TerminalLaunch::Shell | TerminalLaunch::Input(_)) => None,
+                                    };
                                     let message = crate::protocol::build_create_terminal(
-                                        &request_id, &cwd, workspace.as_deref(), (rows, cols), colors, quick.as_ref(), command,
+                                        &request_id, &cwd, workspace.as_deref(), (rows, cols), colors, quick.as_ref(), program,
                                     );
-                                    requests.terminal_create.insert(request_id, (cwd, quick, install.map(|run| run.token)));
+                                    let input = match launch {
+                                        TerminalLaunch::Input(text) => Some(text),
+                                        TerminalLaunch::Shell | TerminalLaunch::Program { .. } => None,
+                                    };
+                                    let installer = install.map(|run| run.token);
+                                    requests.terminal_create.insert(request_id, TerminalCreate { cwd, workspace, quick, installer, input });
                                     pending_ops.push(TpC2sOp::RawJson(message));
+                                }
+                                UiCommand::CreateTerminalWorkspace { params, launch } => {
+                                    let request_id = next_req_id("wscreate");
+                                    pending_ops.push(TpC2sOp::RawJson(crate::protocol::build_workspace_create(&request_id, &params)));
+                                    requests.workspace_terminals.insert(request_id, launch);
                                 }
                                 other => {
                                     let sent = match &other {
@@ -1487,6 +1503,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         .or_else(|| crate::relay::close_reason(frame.as_ref()))
                                         .unwrap_or_else(|| closed_reason(requests.handshake_accepted))
                                         .to_owned();
+                                    if super::password_needed(&reason) { backoff = Duration::from_secs(86400); }
                                     log::warn!(target: super::LOG_TARGET, "daemon ws closed: {reason}");
                                     disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
@@ -1662,6 +1679,9 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                     handover_deadline = None;
                 }
                 if !disconnected_emitted && !reconnect_requested && !handover_reconnect && !in_handover {
+                    if requests.handshake_failure.as_deref().is_some_and(super::password_needed) {
+                        backoff = Duration::from_secs(86400);
+                    }
                     emit(
                         &event_tx,
                         &egui_ctx,
@@ -1695,6 +1715,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                         Ask::ArchiveWorkspace { .. }
                             | Ask::UndoArchive { .. }
                             | Ask::RemoveProject { .. }
+                            | Ask::MoveAgent { .. }
                     ) {
                         requests.needs_full_refresh_on_reconnect = true;
                     }
@@ -1713,6 +1734,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             | Ask::InstallManager(_)
                             | Ask::Rename { .. }
                             | Ask::ReloadAgent { .. }
+                            | Ask::MoveAgent { .. }
                             | Ask::MarkWorkspaceRead { .. }
                             | Ask::MarkWorkspaceUnread { .. }
                             | Ask::ChangeFile { .. }
@@ -1876,9 +1898,10 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                         emit(&event_tx, &egui_ctx, answer);
                     }
                 }
-                for (_, (cwd, quick, installer)) in requests.terminal_create.drain() {
+                requests.workspace_terminals.clear();
+                for (_, TerminalCreate { cwd, workspace, quick, installer, .. }) in requests.terminal_create.drain() {
                     emit(event_tx, &egui_ctx, DaemonEvent::TerminalCreated {
-                        cwd, quick, installer, result: Err(CONNECTION_DROPPED.into()),
+                        cwd, workspace, quick, installer, result: Err(CONNECTION_DROPPED.into()),
                     });
                 }
                 for _ in requests.lan_pairing_starts.drain() {

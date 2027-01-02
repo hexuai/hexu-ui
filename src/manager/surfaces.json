@@ -1,6 +1,7 @@
 {
   "LOCAL_CONTROLS": {
     "Terminal shortcuts tray": "Touch controls for the user typing in a terminal. Manager uses its terminal input action.",
+    "New workspace launch": "Chooses between a chat, the shell and a terminal profile. Manager uses manager_workspace_action create, then manager_terminal_action create and run.",
     "Agent Office controls": "Search, status filters, camera, audio and floor selection are local viewing preferences. Manager opens agent chats directly.",
     "Composer local shell command": "Direct composer submission runs with the user's local permissions. Manager uses manager_terminal_action for its own terminal work.",
     "Interface preset": "Groups local settings visibility, tool UI modes, telemetry, and experimental toggles into a user-selected bundle.",
@@ -107,7 +108,7 @@
       "manager_views_action.timeline_fork": "CreateFork",
       "manager_views_action.timeline_open": "FetchTimeline ReadHistory SubscribeTimelines FetchUploadedImage",
       "manager_views_action.vibe": "PlayFor",
-      "manager_workspace_action.create": "CreateWorkspace",
+      "manager_workspace_action.create": "CreateWorkspace CreateTerminalWorkspace",
       "manager_workspace_action.create_agent": "CreateAgent",
       "manager_workspace_action.pin": "SetWorkspacePin",
       "manager_workspace_action.select": "SetActiveWorkspace"
@@ -163,7 +164,6 @@
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
       "manager_plugin_actions.open": "AotPlugin",
-      "manager_views_action.stroll": "Office",
       "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
@@ -349,6 +349,7 @@
       "ChangeFile": "Changes files directly. Manager asks an agent instead.",
       "HandoffLiveSession": "Can end a program that hexu did not start.",
       "TerminalHandoff": "Decides whether the user or an agent types in a terminal.",
+      "MoveAgent": "Rearranges the tabs of the user and takes them to another workspace.",
       "AgentIsolation": "Reads the local per-agent isolation and egress audit view in the desktop Activity Inspector."
     },
     "client/commands::UiCommand": {
@@ -416,7 +417,8 @@
       "CopyResumeCommand": "Copies to the clipboard. Manager reads the value itself.",
       "CopyDirectory": "Copies to the clipboard. Manager reads the value itself.",
       "CopyId": "Copies to the clipboard. Manager reads the value itself.",
-      "ExportTranscript": "Saves a file on this computer."
+      "ExportTranscript": "Saves a file on this computer.",
+      "MoveAgent": "Rearranges the tabs of the user and takes them to another workspace."
     },
     "ui/file_menu::FileAction": {
       "Name": "Changes files directly. Manager asks an agent instead.",
@@ -430,10 +432,14 @@
     },
     "ui/sidebar::ListActions": {
       "toggle_group": "Changes only what this list or menu shows.",
+      "toggle_pin_project": "Personal sidebar layout for this host.",
+      "reorder_project": "Personal sidebar layout for this host.",
       "copy_dir": "Copies to the clipboard. Manager reads the value itself.",
       "copy_id": "Copies to the clipboard. Manager reads the value itself.",
       "copy_branch": "Copies to the clipboard. Manager reads the value itself.",
       "open_dir": "Starts another program on this computer.",
+      "open_host_workspace": "The user chooses which computer the window is at.",
+      "split_hosts": "The user chooses which computers share a project in the sidebar.",
       "hovered": "Changes only what this list or menu shows."
     },
     "ui/sidebar::ToolMenuAction": {
@@ -506,6 +512,7 @@
     "ui/settings/pairing::Action": "Pairing needs a secret of the user.",
     "ui/settings/pairing::View": "Pairing needs a secret of the user.",
     "ui/setup/daemon::Action": "First setup, before Manager runs.",
+    "ui/sidebar/hosts::HostAction": "The user chooses which computers to display and enters any required password.",
     "ui/sidebar::NavMenu": "Kinds of menu. ToolMenuAction is checked.",
     "ui/skills::UpdateAction": "manager_system_action skills refreshes the catalog. Reviewing and approving updates or duplicate symlinks stays with the user.",
     "ui/skills/usage::View": "manager_system_action skills.",

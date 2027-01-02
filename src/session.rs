@@ -337,6 +337,8 @@ pub struct Session {
     tab_order: BTreeMap<String, Vec<String>>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::host_layout::ProjectOrder::is_empty")]
+    project_order: crate::host_layout::ProjectOrder,
     closed_tabs: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     tab_groups: TabGroupsState,
@@ -609,6 +611,7 @@ impl Session {
             spydr_tabs: layout.spydr_tabs,
             hive_workspaces: layout.hive_workspaces,
             pinned_workspace_order: layout.pinned_workspace_order,
+            project_order: layout.project_order,
             tab_order: layout.tab_order,
             closed_tabs: layout.closed_tabs,
             tab_groups: layout.tab_groups,
@@ -707,6 +710,7 @@ impl Session {
                 hive_workspaces: self.hive_workspaces,
                 arena_tabs: self.pinned_arena_workspaces,
                 pinned_workspace_order: self.pinned_workspace_order,
+                project_order: self.project_order,
                 tab_order: self.tab_order,
                 closed_tabs: self.closed_tabs,
                 tab_groups: self.tab_groups,
@@ -1365,6 +1369,30 @@ mod tests {
     }
 
     #[test]
+    fn project_order_round_trips_for_each_daemon() {
+        let dir = TempDir::new("project-order");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        let remote = "ws://another-host:6767/ws";
+        before.project_order.pinned.insert("prj:app".into());
+        before.project_order.manual = vec!["prj:lib".into(), "prj:app".into()];
+        let mut layout = HostLayout::default();
+        layout.project_order.pinned.insert("prj:lib".into());
+        assert!(!layout.is_blank());
+        before.host_layouts.insert(host_key(remote), layout);
+        SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.project_order, before.project_order);
+        after.keep_layout();
+        after.clear_host_state();
+        assert!(after.project_order.is_empty());
+        after.daemon_url = remote.into();
+        after.restore_layout();
+        assert_eq!(after.project_order, before.host_layouts[&host_key(remote)].project_order);
+    }
+
+    #[test]
     fn pinned_workspace_order_round_trips_for_each_daemon() {
         let dir = TempDir::new("pinned-workspace-order");
         let ctx = egui::Context::default();
@@ -1396,6 +1424,8 @@ mod tests {
             "unknownFutureField": 1
         })).unwrap();
         assert!(legacy.pinned_workspace_order.is_empty());
+        assert!(legacy.project_order.is_empty());
+        assert!(legacy.host_layouts[&host_key(remote)].project_order.is_empty());
         assert!(legacy.host_layouts[&host_key(remote)].pinned_workspace_order.is_empty());
         #[cfg(unix)]
         {

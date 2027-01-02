@@ -17,7 +17,7 @@ use crate::ui::page::{paint_card_edge, paint_card_fill, show_active_view, show_s
 use crate::ui::phone;
 use crate::ui::shortcuts::{handle_shortcuts, navigate_frame};
 use crate::ui::sidebar::BAR_HEIGHT;
-use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
+use crate::ui::tab_rail::{chrome_rail_key, is_menu_open, show_tab_rail};
 use crate::ui::{
     CARD_MARGIN, CARD_RADIUS, accounts, across, add_project, arena, browser, bug_reports,
     command_center, curtain, explorer, frame_stats, glass, link_card, manager_dictation, ping,
@@ -423,11 +423,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // 3. Clipboard shortcuts (image + text paste), active tab drag, and global keyboard shortcuts
     tab_drag::begin_frame(&ctx, state);
     state.sync_terminal_tabs();
-    quick_terminal::handle_shortcut(&ctx, state);
-    handle_clipboard_events(&ctx, state);
-    handle_shortcuts(&ctx, state);
-
-    navigate_frame(&ctx, state);
+    if state.directories.prompt.is_none() {
+        quick_terminal::handle_shortcut(&ctx, state);
+        handle_clipboard_events(&ctx, state);
+        handle_shortcuts(&ctx, state);
+        navigate_frame(&ctx, state);
+    }
 
     let shown = (
         state.active_view,
@@ -561,7 +562,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                     && !motion::is_settling(egui::Id::unique("hexu_card"), panels)
                     && !(state.yolo_mode && sidebar_hidden)
                     && !(state.vibe.shows_dock_orb() && sidebar_hidden)
-                    && !egui::Popup::is_id_open(ui.ctx(), bar_id.with("new_tab_menu"));
+                    && !is_menu_open(ui.ctx(), bar_id);
                 if retain_rail {
                     let bar = Rect::from_min_size(
                         ui.cursor().min,
@@ -686,6 +687,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
     show_remove_host_confirm_modal(&ctx, state);
+    super::dialogs::host_password(&ctx, state);
     show_lan_pairing_incoming(&ctx, state);
     if let Some(wheel) = held_preview_wheel {
         restore_preview_wheel(&ctx, wheel);

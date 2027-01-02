@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub const DEFAULT_DAEMON_URL: &str = "ws://127.0.0.1:6767/ws";
@@ -451,6 +451,12 @@ pub struct SidebarConfig {
     pub hidden_categories: BTreeSet<ToolCategory>,
     pub hidden_tools: BTreeSet<String>,
     pub pinned_tools: BTreeSet<String>,
+    /// Lists the workspaces of all saved hosts together.
+    pub all_hosts: bool,
+    /// The IDs of saved hosts that this list leaves out.
+    pub hidden_hosts: BTreeSet<String>,
+    /// The hosts that keep a project of their own, by the folder that the project is joined by.
+    pub split_projects: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for SidebarConfig {
@@ -464,6 +470,9 @@ impl Default for SidebarConfig {
             hidden_categories: BTreeSet::new(),
             hidden_tools: BTreeSet::new(),
             pinned_tools: BTreeSet::new(),
+            all_hosts: false,
+            hidden_hosts: BTreeSet::new(),
+            split_projects: BTreeMap::new(),
         }
     }
 }
@@ -1535,8 +1544,31 @@ pub struct AppConfig {
     /// Parent folder of last cloned/created project.
     #[serde(default)]
     pub project_location: String,
+    /// These start new chats with what was last picked for the provider instead of its default.
+    #[serde(default)]
+    pub keep_last_model: bool,
+    #[serde(default)]
+    pub keep_last_thinking: bool,
+    #[serde(default)]
+    pub keep_last_mode: bool,
+    #[serde(default)]
+    pub keep_last_options: bool,
+    /// The last picks by provider. One without an entry uses the default.
+    #[serde(default)]
+    pub last_model: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub last_thinking: std::collections::BTreeMap<String, String>,
+    /// The permission mode.
+    #[serde(default)]
+    pub last_mode: std::collections::BTreeMap<String, String>,
+    /// Values by the key of the option, such as `fast_mode`.
+    #[serde(default)]
+    pub last_options: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
+    /// Lists every usage limit on the account pill of the composer, not only the highest.
+    #[serde(default)]
+    pub show_all_usage_limits: bool,
     /// Where web links open when clicked.
     #[serde(default)]
     pub link_open_target: LinkOpenTarget,
@@ -1674,6 +1706,9 @@ impl OwnerAvatarConfig {
         }
     }
 }
+
+/// The name of the `"local"` host until the user picks one.
+pub const LOCAL_HOST_NAME: &str = "Local daemon";
 
 /// A known Paseo host (imported from official Paseo client `@paseo:daemon-registry`,
 /// `~/.paseo/hosts.json`, or added manually).
@@ -1842,8 +1877,17 @@ impl Default for AppConfig {
             import_temporary: false,
             new_workspace_isolation: WorkspaceIsolation::default(),
             project_location: String::new(),
+            keep_last_model: false,
+            keep_last_thinking: false,
+            keep_last_mode: false,
+            keep_last_options: false,
+            last_model: Default::default(),
+            last_thinking: Default::default(),
+            last_mode: Default::default(),
+            last_options: Default::default(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
+            show_all_usage_limits: false,
             link_open_target: LinkOpenTarget::default(),
             desktop_alerts: true,
             alerts: AlertsConfig::default(),
@@ -1881,7 +1925,7 @@ impl Default for AppConfig {
             daemon_url: DEFAULT_DAEMON_URL.to_owned(),
             hosts: vec![SavedHost {
                 id: "local".into(),
-                label: "Local daemon".into(),
+                label: LOCAL_HOST_NAME.into(),
                 ws_url: DEFAULT_DAEMON_URL.to_owned(),
                 relay_url: None,
                 server_id: None,
@@ -2248,7 +2292,7 @@ impl AppConfig {
         if cfg.hosts.is_empty() {
             cfg.hosts.push(SavedHost {
                 id: "local".into(),
-                label: "Local daemon".into(),
+                label: LOCAL_HOST_NAME.into(),
                 ws_url: cfg.daemon_url.clone(),
                 relay_url: None,
                 server_id: None,
@@ -2452,6 +2496,11 @@ impl AppConfig {
         }
         let before = self.hosts.len();
         self.hosts.retain(|h| h.id != host_id);
+        self.sidebar.hidden_hosts.remove(host_id);
+        self.sidebar.split_projects.retain(|_, hosts| {
+            hosts.remove(host_id);
+            !hosts.is_empty()
+        });
         self.hosts.len() != before
     }
 
@@ -2576,7 +2625,7 @@ impl AppConfig {
         if self.hosts.is_empty() {
             self.hosts.push(SavedHost {
                 id: "local".into(),
-                label: "Local daemon".into(),
+                label: LOCAL_HOST_NAME.into(),
                 ws_url: self.daemon_url.clone(),
                 relay_url: None,
                 server_id: None,
@@ -3462,6 +3511,7 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert!(!config.show_all_usage_limits);
         assert_eq!(config.explorer_files_view, FilesViewMode::Tree);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
         assert_eq!(

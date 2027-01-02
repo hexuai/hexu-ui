@@ -562,14 +562,14 @@ impl AppState {
                 self.ensure_agent_controls_loaded(id);
                 return Ok(result);
             }
-            "set_model" => self.request_set_model(id, nullable(p, "modelId")?),
-            "set_thinking" => self.request_set_thinking(id, nullable(p, "thinkingOptionId")?),
+            "set_model" => self.request_set_model(id, nullable(p, "modelId")?, false),
+            "set_thinking" => self.request_set_thinking(id, nullable(p, "thinkingOptionId")?, false),
             "set_mode" => {
                 let mode = field(p, "modeId")?;
                 if !modes.iter().any(|m| m.id == mode) {
                     return Err("Unknown permission mode.");
                 }
-                self.request_set_mode(id, mode.into());
+                self.request_set_mode(id, mode.into(), false);
             }
             "set_option" => {
                 let key = field(p, "key")?;
@@ -587,7 +587,7 @@ impl AppState {
                     }
                     control.label().to_owned()
                 };
-                self.request_set_option(id, key.into(), label, value.clone());
+                self.request_set_option(id, key.into(), label, value.clone(), false);
             }
             "apply_profile" => {
                 let profile = field(p, "profileId")?;

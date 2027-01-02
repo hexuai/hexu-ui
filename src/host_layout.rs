@@ -31,6 +31,26 @@ impl<'a> WorkspaceScope<'a> {
 /// Rank and pin timestamp by workspace ID. A new pin starts without a rank.
 pub(crate) type PinnedWorkspaceOrder = BTreeMap<String, (usize, Option<String>)>;
 
+/// Sidebar project keys are local to one host. Pins leave workspace pins untouched.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ProjectOrder {
+    pub pinned: BTreeSet<String>,
+    pub manual: Vec<String>,
+}
+
+impl ProjectOrder {
+    pub fn is_empty(&self) -> bool {
+        self.pinned.is_empty() && self.manual.is_empty()
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        let key = format!("prj:{id}");
+        self.pinned.remove(&key);
+        self.manual.retain(|k| k != &key);
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HostLayout {
@@ -43,6 +63,8 @@ pub struct HostLayout {
     pub hive_workspaces: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
+    #[serde(skip_serializing_if = "ProjectOrder::is_empty")]
+    pub(crate) project_order: ProjectOrder,
     pub tab_order: BTreeMap<String, Vec<String>>,
     /// Sorted, so that an unchanged session is not written again.
     pub closed_tabs: Vec<String>,
@@ -62,6 +84,7 @@ impl HostLayout {
             && self.arena_tabs.is_empty()
             && self.hive_workspaces.is_empty()
             && self.pinned_workspace_order.is_empty()
+            && self.project_order.is_empty()
             && self.closed_tabs.is_empty()
             && self.tab_groups.groups.is_empty()
             && self.tab_groups.pinned_tabs().is_empty()
@@ -105,6 +128,7 @@ impl AppState {
                 .filter_map(|scope| scope.workspace_id.as_deref().map(str::to_owned))
                 .collect(),
             pinned_workspace_order: self.pinned_workspace_order.clone(),
+            project_order: self.project_order.clone(),
             tab_order: self.tab_order.clone(),
             closed_tabs,
             tab_groups: self.tab_groups.clone(),
@@ -139,6 +163,7 @@ impl AppState {
         self.spydr_tabs = layout.spydr_tabs;
         self.arena.restore_pinned_workspaces(layout.arena_tabs);
         self.pinned_workspace_order = layout.pinned_workspace_order;
+        self.project_order = layout.project_order;
         self.tab_order = layout.tab_order;
         self.closed_tabs = layout.closed_tabs.into_iter().collect();
         self.tab_groups = layout.tab_groups;

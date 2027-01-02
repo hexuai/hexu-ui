@@ -1162,7 +1162,8 @@ pub fn compute_frame_key(
         | (u64::from(state.config.timeline_tasks.use_sidebar_tasks_card()) << 13)
         | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14)
         | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15)
-        | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16);
+        | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16)
+        | (u64::from(state.config.show_all_usage_limits) << 17);
     h = hash_u64(h, sections);
     let sidebar = {
         use std::hash::{Hash, Hasher};
@@ -1291,6 +1292,14 @@ pub fn compute_frame_key(
         h,
         (!state.new_workspace.prompt.is_empty()).then_some(state.new_workspace.prompt.as_str()),
     );
+    let (launch_tag, launch_profile) = match state.draft_launch() {
+        crate::state::Launch::Chat => (0, None),
+        crate::state::Launch::Terminal => (1, None),
+        crate::state::Launch::Profile(id) => (2, Some(id.as_str())),
+    };
+    h = hash_u64(h, launch_tag);
+    h = hash_opt_str(h, launch_profile);
+    h = hash_opt_str(h, state.draft_terminal_profile().map(crate::protocol::TerminalProfile::label));
 
     // Tab order, groups, split layout, and multi-tab broadcast state
     h = hash_u64(h, state.tab_order.len() as u64);

@@ -261,6 +261,17 @@ impl Recency {
             Self::Quiet => "Quiet",
         }
     }
+
+    pub(crate) fn of(status: AgentStatus, touched: Option<i64>, now: i64) -> Self {
+        if status != AgentStatus::Idle {
+            return Self::Now;
+        }
+        match touched.map(|secs| now - secs) {
+            Some(..DAY) => Self::Day,
+            Some(..WEEK) => Self::Week,
+            _ => Self::Quiet,
+        }
+    }
 }
 
 impl AppState {
@@ -282,14 +293,7 @@ impl AppState {
     }
 
     pub fn workspace_recency(&self, id: &str) -> Recency {
-        if self.workspace_status(id) != AgentStatus::Idle {
-            return Recency::Now;
-        }
-        match self.workspace_touched_secs(id).map(|secs| self.frame_now_secs - secs) {
-            Some(..DAY) => Recency::Day,
-            Some(..WEEK) => Recency::Week,
-            _ => Recency::Quiet,
-        }
+        Recency::of(self.workspace_status(id), self.workspace_touched_secs(id), self.frame_now_secs)
     }
 
     /// The set that the sidebar is limited to.

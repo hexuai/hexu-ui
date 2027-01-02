@@ -1,17 +1,26 @@
 use super::{SelectStyle, card, group_heading, ping_row, row_rule, select, setting_row};
 use crate::arena::ModelChoice;
+use crate::config::AppConfig;
 use crate::display::{model_name, provider_name};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::theme::Palette;
 use crate::ui::new_workspace::provider_menu;
-use crate::ui::widgets::{model_menu, model_menu_width};
+use crate::ui::widgets::{model_menu, model_menu_width, toggle_switch};
 use egui::{Role, Ui, WidgetInfo};
 
 const WIDTH: f32 = 190.0;
 
 /// The agent and model that new chats start with. The New workspace page changes the same choice.
-pub(super) fn show(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice) {
+/// Returns whether `config` changed.
+pub(super) fn show(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    choice: &mut ModelChoice,
+    config: &mut AppConfig,
+) -> bool {
+    let mut changed = false;
     group_heading(ui, p, Icon::MessageSquare, "New chats", "What a new chat starts with. Choosing something else there changes it here.");
     card(ui, p, |ui| {
         let mut picked = None;
@@ -53,5 +62,15 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry]
             choice.model = model;
             choice.thinking_option_id = None;
         }
+        for (title, detail, keep) in [
+            ("Keep last model", "New chats start with the model you last picked for that agent.", &mut config.keep_last_model),
+            ("Keep last thinking level", "New chats start with the level you last picked for that agent.", &mut config.keep_last_thinking),
+            ("Keep last permission mode", "The mode you last picked for that agent, even one that acts without asking.", &mut config.keep_last_mode),
+            ("Keep last agent options", "What you last picked for that agent, such as fast mode.", &mut config.keep_last_options),
+        ] {
+            row_rule(ui, p);
+            setting_row(ui, p, title, detail, |ui| changed |= toggle_switch(ui, p, keep, title));
+        }
     });
+    changed
 }

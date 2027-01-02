@@ -25,6 +25,8 @@ flowchart LR
     Client <-->|"Client protocol"| Gateway["hexu-server Tokio gateway"]
     Gateway <-->|"Private local endpoint"| Backend["Active Backend"]
     Backend --> Paseo["PaseoBackend: sibling hexu-paseo"]
+    Client <-->|Paired device| Relay["Paseo relay"]
+    Relay <-->|Protected session| Paseo
     Backend -.-> Future["Future backends"]
 ```
 
@@ -42,6 +44,7 @@ Future backends can use the same UI and gateway endpoint by implementing the ser
 ### Views and tabs
 
 - **`ActiveView` (25 views in `src/state.rs`):** `Conversation`, `NewWorkspace`, `Tasks`, `Schedules`, `Processes`, `Skills`, `Subscriptions`, `Aliases`, `Cleanup`, `Yolo`, `AotPlugin`, `Settings`, `AgentGraph`, `Arena`, `Spydr` (Hive), `Terminal`, `Browser`, `Cua`, `Statistics`, `Map`, `Sweep`, `ImportSessions`, `BugReports`, `VisualAsk`, and `FilePreview`.
+- **Terminal workspaces (`src/state/terminal_launch.rs`):** The last control above the message on **New workspace** picks what opens: **Chat**, **Terminal**, or a terminal profile. **Terminal** types the message into the shell as a command, or opens a blank shell. A profile runs its program in place of the shell, with the message where its arguments have `{{{prompt}}}`. The workspace has no agent, and opens on its terminal when selected again. Profiles come from `terminalProfiles` in the daemon settings, or are Claude Code, Codex, OpenCode and Pi without any. Builds without `libghostty-vt`, including the web app, offer only chats.
 - **`ExplorerTab` (10 right-pane tabs in `src/state/explorer.rs`):** `Files`, `Changes`, `Tasks`, `Disk`, `Processes`, `Subagents`, `Board`, `Sortie`, `Cua`, and `Memory`.
 - **`SettingsSection` (24 sections in `src/ui/settings.rs`):** Organized across `Simple` (Appearance, Typography, Chat, Notifications, Updates), `Standard` (Animations & effects, Sidebar, Keyboard shortcuts, Timeline & tasks, Voice, Agents, Manager, Skills, Plugins, Connectors, MCP, Budgets, Connection, Local daemon, Bug reports), `Expert` (Git, Performance, Doctor), and `Experimental`.
 
@@ -64,6 +67,14 @@ All 28 `ShortcutAction` bindings are customizable in **Settings > Keyboard short
 | Panels, modes and tools | Agent Office / Tasks board / Settings | `Ctrl+Shift+P` / `Ctrl+Shift+Y` / `Ctrl+,` | No |
 
 ## Core UI subsystems
+
+### Sidebar project order
+
+Choose **Group and sort > Project** in the Workspaces sidebar. Drag a project header or a single-workspace project row to move the whole project. You can also focus the row and press `Alt+Up` or `Alt+Down`, or right-click it and choose **Move project up** or **Move project down**.
+
+- **Pin project** puts the project above unpinned projects. Individually pinned workspaces keep their separate section and order.
+- With **Nest projects** enabled, moves stay among siblings. Pinning a nested project brings it to the top level until you unpin it.
+- Hexu saves the layout locally for each host. **Group and sort > Reset project order** restores alphabetical order within each group and keeps your pins.
 
 ### Reusable UI Element & Scientific Visualization Library (`hexu.ui.elements@1`)
 

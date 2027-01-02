@@ -42,6 +42,7 @@ impl AgentProfile {
                 .filter(|id| modes.is_none_or(|choices| choices.iter().any(|mode| mode.id == *id))),
             thinking_option_id: filled(&self.thinking_option_id),
             provider_options: self.options().cloned().unwrap_or_default(),
+            own_options: true,
         }
     }
 }
@@ -76,10 +77,13 @@ impl NewWorkspaceDraft {
             self.provider_options.clear();
             self.subscription_account_id = None;
             self.daybreak = None;
+            self.forget_picks();
         }
         self.provider = choice.provider;
         self.model = choice.model;
         self.thinking_option_id = choice.thinking_option_id;
+        self.model_picked = false;
+        self.thinking_picked = false;
     }
 
     fn use_profile(&mut self, profile: &AgentProfile, provider: &ProviderSnapshotEntry) {
@@ -91,6 +95,7 @@ impl NewWorkspaceDraft {
             mode_id: std::mem::replace(&mut self.mode_id, settings.mode_id),
             thinking_option_id: std::mem::replace(&mut self.thinking_option_id, settings.thinking_option_id),
             provider_options: std::mem::replace(&mut self.provider_options, settings.provider_options),
+            own_options: true,
         };
         let account = self.subscription_account_id.clone();
         let daybreak = self.daybreak;

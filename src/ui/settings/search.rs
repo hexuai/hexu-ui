@@ -117,6 +117,10 @@ const GROUPS: &[Destination] = &[
         Standard,
         group(Chat, "While an agent is running", "composer send steer queue interrupt turn follow up behavior"),
     ),
+    at(
+        Standard,
+        group(Chat, "Show all usage limits", "composer account pill quota percent used 5h 7d 5-hour weekly window"),
+    ),
     group(Chat, "Links", "open links in browser external built in web default url"),
     at(
         Standard,
@@ -242,7 +246,7 @@ const GROUPS: &[Destination] = &[
     ),
     group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
-    group(Connection, "Connection", "daemon status reconnect fingerprint key offline"),
+    group(Connection, "Connection", "daemon status reconnect fingerprint key offline rename display name local"),
     group(Connection, "Saved remotes", "hosts switch relay remove needs pairing link repair"),
     group(Connection, "Connect another computer", "add a remote host save name address password daemon"),
     group(Connection, "Paired devices", "revoke access credential"),
@@ -680,6 +684,7 @@ mod tests {
             ("add remote", "Connect another computer", Standard),
             ("turn on relay", "Access from anywhere", Standard),
             ("needs pairing", "Saved remotes", Standard),
+            ("rename daemon", "Connection", Standard),
             ("pairing qr", "Access from anywhere", Standard),
             ("revoke device", "Paired devices", Standard),
             ("network scan", "On this network", Standard),
