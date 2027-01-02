@@ -2487,6 +2487,8 @@ pub enum TimelineItem {
         /// Tokens in the context before it. Not every provider says.
         #[serde(rename = "preTokens", default)]
         pre_tokens: Option<u64>,
+        #[serde(rename = "postTokens", alias = "post_tokens", default)]
+        post_tokens: Option<u64>,
     },
     ProviderSwitch {
         #[serde(rename = "fromProvider", default)]

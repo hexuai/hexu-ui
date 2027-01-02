@@ -115,14 +115,12 @@ pub(super) fn show_rows(
     let mut turn_start_secs: Option<i64> = None;
     let mut last = None;
     let sent = last_user.filter(|_| motion::has_sent(ctx.agent_id));
-    let latest_footer = if ctx.opts.rich_turn_footer {
+    let latest_footer = {
         let start = last_user.unwrap_or(0);
         rows[start..]
             .iter()
             .rposition(|row| matches!(row.kind, TimelineRowKind::Assistant { .. }) || !row.turn_metrics.is_empty())
             .map(|index| start + index)
-    } else {
-        None
     };
     let clip = ui.clip_rect();
     let origin_x = ui.cursor().left();
@@ -162,7 +160,7 @@ pub(super) fn show_rows(
             turn_start_secs = rows[i].ts_secs;
         }
         let spacing = Spacing::of(&rows[i].kind);
-        let is_marker = matches!(rows[i].kind, TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. });
+        let is_marker = matches!(rows[i].kind, TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. } | TimelineRowKind::LocalCommand(_));
         if i < hidden_until && !is_marker {
             i += 1;
             continue;
@@ -353,7 +351,9 @@ pub(super) fn show_rows(
             row_key ^= 1 << 62;
         }
         let part = Part {
-            live: live || ctx.find_key != 0 || matches!(rows[i].kind, TimelineRowKind::Compaction { .. }),
+            live: live || ctx.find_key != 0 || matches!(
+                rows[i].kind, TimelineRowKind::Compaction { .. } | TimelineRowKind::LocalCommand(_)
+            ),
             key: row_key,
             // The first row of a turn also shows a summary of those below it.
             fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
@@ -553,7 +553,7 @@ impl Estimates {
             TimelineRowKind::Error { message } | TimelineRowKind::Notification { message, .. } => {
                 (self.text(message, self.chars * 0.9) + 24.0).max(40.0)
             }
-            TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. } => 28.0,
+            TimelineRowKind::Marker { .. } | TimelineRowKind::Compaction { .. } | TimelineRowKind::LocalCommand(_) => 28.0,
         }
     }
 }
@@ -661,7 +661,7 @@ fn show_next_row(
             }
         }
     }
-    let measured = ctx.opts.rich_turn_footer && !rows[i].turn_metrics.is_empty();
+    let measured = !rows[i].turn_metrics.is_empty();
     let ends_turn = measured || !rows.get(i + 1).is_some_and(|next| {
         matches!(
             next.kind,
@@ -853,10 +853,38 @@ fn show_row(
             };
             notice(ui, p, icon, tone, message);
         }
+        TimelineRowKind::LocalCommand(run) => {
+            let (status, output) = run.result.get().map_or(("Running", ""), |(status, output)| {
+                (status.as_str(), output.as_str())
+            });
+            if run.result.get().is_none() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+            }
+            egui::Frame::new()
+                .fill(p.surface1)
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::CollapsingHeader::new(egui::RichText::new(format!("!{} · {status}", run.command)).monospace())
+                        .id_salt(("local-command", row.id))
+                        .show(ui, |ui| {
+                            if output.is_empty() {
+                                ui.colored_label(p.foreground_muted, if status == "Running" {
+                                    "Waiting for output…"
+                                } else {
+                                    "No output"
+                                });
+                            } else {
+                                ui.add(egui::Label::new(egui::RichText::new(output).monospace()).wrap().selectable(true));
+                            }
+                        });
+                });
+        }
         TimelineRowKind::Marker { icon, text } => show_marker(ui, p, *icon, text),
-        TimelineRowKind::Compaction { status, trigger, pre_tokens } => {
+        TimelineRowKind::Compaction { status, trigger, pre_tokens, post_tokens } => {
             if crate::ui::turn_navigation::show_compaction(
-                ui, p, row.id, status, trigger.as_deref(), *pre_tokens, &row.time,
+                ui, p, row.id, status, trigger.as_deref(), (*pre_tokens, *post_tokens), &row.time,
             ) {
                 ctx.toggled.set(true);
             }

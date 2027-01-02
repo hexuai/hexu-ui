@@ -70,7 +70,9 @@ pub enum TimelineRowKind {
         status: String,
         trigger: Option<String>,
         pre_tokens: Option<u64>,
+        post_tokens: Option<u64>,
     },
+    LocalCommand(super::composer::shell::LocalCommand),
     /// A note between two rules, such as an account switch.
     Marker {
         icon: Icon,
@@ -180,8 +182,11 @@ fn find_continuing_assistant_index(
 ) -> Option<usize> {
     let mut idx = rows.len().checked_sub(1)?;
     let mut interrupted = false;
-    while rows[idx].is_sent() || is_assistant_stream_interruption(&rows[idx].kind) {
-        interrupted |= !rows[idx].is_sent();
+    while rows[idx].is_sent()
+        || matches!(rows[idx].kind, TimelineRowKind::LocalCommand(_))
+        || is_assistant_stream_interruption(&rows[idx].kind)
+    {
+        interrupted |= is_assistant_stream_interruption(&rows[idx].kind);
         idx = idx.checked_sub(1)?;
     }
     let candidate = &rows[idx];
@@ -648,6 +653,9 @@ impl AgentTimeline {
             }
             prepared.rebuild_indices();
         }
+        if Self::restore_local_commands(&mut prepared.rows, &mut self.rows) {
+            prepared.rebuild_indices();
+        }
         self.bump_revision();
         self.rows = prepared.rows;
         self.unconfirmed_sent = prepared.unconfirmed_sent;
@@ -678,6 +686,16 @@ impl AgentTimeline {
         }
         self.restore_view(agent_id);
         true
+    }
+
+    fn restore_local_commands(rows: &mut Vec<TimelineRow>, previous: &mut Vec<TimelineRow>) -> bool {
+        let mut inserted = false;
+        for command in previous.extract_if(.., |row| matches!(row.kind, TimelineRowKind::LocalCommand(_))) {
+            let at = rows.iter().rposition(|row| row.ts_secs <= command.ts_secs).map_or(0, |i| i + 1);
+            rows.insert(at, command);
+            inserted = true;
+        }
+        inserted
     }
 
     /// Returns whether `page` matches the tail currently loaded in this timeline.
@@ -815,6 +833,7 @@ impl AgentTimeline {
                 merge_user_images(images, prev);
             }
         }
+        Self::restore_local_commands(&mut self.rows, &mut old);
         drop(old);
         drop(old_by_id);
         self.rebuild_indices();
@@ -894,7 +913,7 @@ impl AgentTimeline {
         let finished = timestamp.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_second);
         let mut fallback = None;
         for (index, row) in self.rows.iter().enumerate().rev() {
-            if row.is_sent() {
+            if row.is_sent() || matches!(row.kind, TimelineRowKind::LocalCommand(_)) {
                 continue;
             }
             if finished.zip(row.ts_secs).is_some_and(|(end, at)| at > end) {
@@ -1002,6 +1021,7 @@ impl AgentTimeline {
             TimelineRowKind::Todo { .. } => (previous, "todo", ""),
             TimelineRowKind::Error { message } => (previous, "error", message.as_str()),
             TimelineRowKind::Notification { message, .. } => (previous, "note", message.as_str()),
+            TimelineRowKind::LocalCommand(run) => (previous, "local-command", &run.command),
             TimelineRowKind::Marker { .. } => (previous, "marker", ""),
             TimelineRowKind::Compaction { .. } => (previous, "compaction", ""),
         };
@@ -1374,21 +1394,23 @@ impl AgentTimeline {
             TimelineItem::Notification { level, message } => {
                 TimelineRowKind::Notification { level, message }
             }
-            TimelineItem::Compaction { status, trigger, pre_tokens } => {
+            TimelineItem::Compaction { status, trigger, pre_tokens, post_tokens } => {
                 if let Some(last) = self.rows.last_mut()
                     && let TimelineRowKind::Compaction {
                         status: shown_status,
                         trigger: shown_trigger,
                         pre_tokens: shown_tokens,
+                        post_tokens: shown_post_tokens,
                     } = &mut last.kind
                     && shown_status == "loading"
                 {
                     *shown_status = status;
                     *shown_trigger = trigger.or(shown_trigger.take());
                     *shown_tokens = pre_tokens.or(*shown_tokens);
+                    *shown_post_tokens = post_tokens.or(*shown_post_tokens);
                     return;
                 }
-                TimelineRowKind::Compaction { status, trigger, pre_tokens }
+                TimelineRowKind::Compaction { status, trigger, pre_tokens, post_tokens }
             }
             TimelineItem::ProviderSwitch {
                 from_provider,
@@ -1499,12 +1521,14 @@ fn page_fingerprint(page: &TimelinePage) -> u64 {
                 h = fnv_bytes(h, level.as_bytes());
                 h = fnv_bytes(h, message.as_bytes());
             }
-            TimelineItem::Compaction { status, trigger, pre_tokens } => {
+            TimelineItem::Compaction { status, trigger, pre_tokens, post_tokens } => {
                 h = fnv_bytes(h, &[8]);
                 h = fnv_bytes(h, status.as_bytes());
                 h = fnv_bytes(h, trigger.as_deref().unwrap_or_default().as_bytes());
                 h = fnv_bytes(h, &[u8::from(pre_tokens.is_some())]);
                 h = fnv_bytes(h, &pre_tokens.unwrap_or_default().to_le_bytes());
+                h = fnv_bytes(h, &[u8::from(post_tokens.is_some())]);
+                h = fnv_bytes(h, &post_tokens.unwrap_or_default().to_le_bytes());
             }
             TimelineItem::ProviderSwitch { from_provider, to_provider } => {
                 h = fnv_bytes(h, &[9]);

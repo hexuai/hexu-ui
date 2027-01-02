@@ -274,7 +274,7 @@ pub(super) fn read_timeline_item(
             level: intern.read_str(r)?,
             message: r.raw_str()?,
         }),
-        7 => Ok(TimelineItem::Compaction { status: intern.read_str(r)?, trigger: None, pre_tokens: None }),
+        7 => Ok(TimelineItem::Compaction { status: intern.read_str(r)?, trigger: None, pre_tokens: None, post_tokens: None }),
         8 => Ok(TimelineItem::ProviderSwitch {
             from_provider: intern.read_str(r)?,
             to_provider: intern.read_str(r)?,

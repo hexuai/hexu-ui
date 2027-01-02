@@ -361,7 +361,7 @@ impl Compacting {
     /// Learns from an entry the agent just wrote. `asked` is whether the user's last message was
     /// the command to compact, for providers that do not say what started it.
     pub fn note(&mut self, agent: &AgentSnapshot, item: &TimelineItem, timestamp: &str, asked: bool) {
-        let TimelineItem::Compaction { status, trigger, pre_tokens } = item else {
+        let TimelineItem::Compaction { status, trigger, pre_tokens, .. } = item else {
             return;
         };
         if status == "loading" {
