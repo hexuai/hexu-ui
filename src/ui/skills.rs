@@ -379,9 +379,7 @@ fn updates_toolbar(
 }
 
 fn sort_by_context(groups: &mut [Vec<&Skill>]) {
-    groups.sort_by_cached_key(|group| {
-        std::cmp::Reverse(group.iter().map(|skill| skill.context_bytes()).max().unwrap_or_default())
-    });
+    groups.sort_by_cached_key(|group| std::cmp::Reverse(group[0].context_bytes()));
 }
 
 fn show_context_summary(ui: &mut Ui, p: &Palette, inventory: &crate::skills::Inventory) {
@@ -1269,7 +1267,7 @@ mod tests {
             "{texts:?}"
         );
         assert!(
-            texts.iter().any(|text| text.contains("instruction tokens")),
+            texts.contains(&context_label(&failed).as_str()),
             "{texts:?}"
         );
         let left_card = out
