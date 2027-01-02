@@ -1874,7 +1874,8 @@ impl AppState {
             | ActiveView::Sweep
             | ActiveView::ImportSessions
             | ActiveView::BugReports
-            | ActiveView::VisualAsk => ViewBucket::Tools,
+            | ActiveView::VisualAsk
+            | ActiveView::FilePreview => ViewBucket::Tools,
         };
         let lifecycle = self
             .selected_agent_id
