@@ -89,10 +89,6 @@ pub enum SidebarRowKind {
         collapsed: bool,
         /// Number of top-level agents in this workspace.
         agent_count: usize,
-        /// The folder of the project if the row stands for the project too, as its only workspace.
-        project_root: Option<String>,
-        /// Whether a visual gap should appear above this row.
-        has_top_gap: bool,
         /// The name of its host: on the second line, or beside the title where rows have one.
         host_tag: String,
     },
@@ -109,7 +105,6 @@ pub enum SidebarRowKind {
         identity: (Color32, char),
         inside_project_group: bool,
         guide_depth: u8,
-        has_top_gap: bool,
         host_tag: String,
     },
     /// One row for several related workspaces, folded until it is clicked.
@@ -167,7 +162,7 @@ enum Naming {
     HostHeader,
     /// The row itself, beside the workspace's name.
     Own,
-    /// The row itself, which stands for the project.
+    /// The row itself, in place of the workspace's name.
     Project,
 }
 
@@ -350,8 +345,6 @@ impl SidebarTree {
                     SidebarRowKind::GroupHeader { has_top_gap, .. } => {
                         (if *has_top_gap { group_gap } else { 0.0 }, header_h)
                     }
-                    SidebarRowKind::Workspace { has_top_gap: true, .. }
-                    | SidebarRowKind::HostWorkspace { has_top_gap: true, .. } => (group_gap, row_h),
                     SidebarRowKind::Workspace { .. }
                     | SidebarRowKind::HostWorkspace { .. }
                     | SidebarRowKind::Agent { .. }
@@ -1145,11 +1138,9 @@ impl SidebarTree {
         }
 
         let mut hidden_above_depth: Option<u8> = None;
-        // Whether the rows above belong to a header, from which a row of its own is set apart.
-        let mut below_header = !first_section;
         let mut open_groups: Vec<usize> = Vec::new();
         let mut pinned_roots = false;
-        for (at, &(proj_idx, depth)) in ordered_nodes.iter().enumerate() {
+        for &(proj_idx, depth) in &ordered_nodes {
             if let Some(fold_depth) = hidden_above_depth {
                 if depth > fold_depth {
                     continue;
@@ -1157,7 +1148,6 @@ impl SidebarTree {
                 hidden_above_depth = None;
             }
             let proj = &projects[proj_idx];
-            let has_children = ordered_nodes.get(at + 1).is_some_and(|&(_, next)| next > depth);
             let pinned = state.project_order.pinned.contains(&proj.collapse_key);
             let level = usize::from(depth);
             // Close child lists before their parent's next sibling. Pinned roots have their own list.
@@ -1172,30 +1162,6 @@ impl SidebarTree {
                 open_groups.push(self.reorder.new_group());
             }
             self.reorder.push(open_groups[level], self.rows.len(), Some(proj.collapse_key.clone()), pinned);
-            // The header of a project on several hosts has the choice of them.
-            if proj.item_ids.len() + proj.others.len() == 1 && !has_children && proj.hosts.is_empty() {
-                let start = self.rows.len();
-                let identity = (identity_color(&proj.label), identity_initial(&proj.label));
-                let gap = below_header && depth == 0;
-                if let [at] = proj.others[..] {
-                    self.push_host_row(state, others[at], Naming::Project, depth, Some(identity), gap);
-                } else {
-                    self.push_workspace_rows(state, &proj.item_ids, Naming::Project, depth, Some(false), Some(identity));
-                    if let Some(SidebarRowKind::Workspace { project_root, has_top_gap, .. }) =
-                        self.rows.get_mut(start).map(|row| &mut row.kind)
-                    {
-                        *project_root = (!proj.root.is_empty()).then(|| proj.root.clone());
-                        *has_top_gap = gap;
-                    }
-                    self.keep_range(state, &proj.collapse_key, start, Naming::Project);
-                }
-                if depth == 0 {
-                    below_header = false;
-                }
-                first_section = false;
-                continue;
-            }
-            below_header = true;
             let collapsed = is_folded(state, &proj.collapse_key);
             let display_count = if collapsed {
                 subtree_counts[proj_idx]
@@ -1234,13 +1200,13 @@ impl SidebarTree {
                 others.dedup_by_key(|row| row.at);
                 let (before, after) = others.split_at(others.partition_point(|row| row.at < current));
                 for row in before {
-                    self.push_host_row(state, *row, naming, depth, identity, false);
+                    self.push_host_row(state, *row, naming, depth, identity);
                 }
                 if let Some(main) = proj.item_ids.iter().find(|(id, _)| self.mains.contains(*id)) {
                     self.push_workspace_rows(state, &[*main], naming, depth, Some(false), identity);
                 }
                 for row in after {
-                    self.push_host_row(state, *row, naming, depth, identity, false);
+                    self.push_host_row(state, *row, naming, depth, identity);
                 }
                 continue;
             }
@@ -1335,11 +1301,11 @@ impl SidebarTree {
         let current = state.current_host().map_or(0, |(at, _)| at);
         let (before, after) = others.split_at(others.partition_point(|row| row.at < current));
         for row in before {
-            self.push_host_row(state, *row, naming, guide_depth, identity, false);
+            self.push_host_row(state, *row, naming, guide_depth, identity);
         }
         self.push_group(state, key, ids, naming, guide_depth, known_pinned, identity);
         for row in after {
-            self.push_host_row(state, *row, naming, guide_depth, identity, false);
+            self.push_host_row(state, *row, naming, guide_depth, identity);
         }
     }
 
@@ -1350,7 +1316,6 @@ impl SidebarTree {
         naming: Naming,
         guide_depth: u8,
         identity: Option<(Color32, char)>,
-        has_top_gap: bool,
     ) {
         let host_tag = state.host_tag(host).filter(|_| naming != Naming::HostHeader).unwrap_or_default().to_owned();
         let project = ws.effective_project_name();
@@ -1365,7 +1330,6 @@ impl SidebarTree {
                 identity: identity.unwrap_or_else(|| (identity_color(project), identity_initial(project))),
                 inside_project_group: naming.is_below_header(),
                 guide_depth,
-                has_top_gap,
                 host_tag,
             },
         });
@@ -1536,8 +1500,6 @@ impl SidebarTree {
                     collapse_key,
                     collapsed,
                     agent_count,
-                    project_root: None,
-                    has_top_gap: false,
                     host_tag: tag.unwrap_or_default().to_owned(),
                 },
             });
@@ -2154,8 +2116,7 @@ fn adds_path_detail(state: &AppState, ws: &WorkspaceDescriptor, title: &str, suf
     !names_project && !title.split(" · ").any(|part| part.eq_ignore_ascii_case(suffix))
 }
 
-/// The title of a workspace's row. One that stands for its project starts with the project's name.
-/// Outside its project's group a main workspace also names the project: beside its own name in
+/// The title of a workspace's row. Outside its project's group a main workspace also names the project: beside its own name in
 /// one-line rows, instead of it where the second line has the name.
 fn workspace_row_title<'a>(
     state: &'a AppState,
@@ -2164,13 +2125,7 @@ fn workspace_row_title<'a>(
 ) -> Cow<'a, str> {
     let name = ws.sidebar_name(state.config.workspace_names);
     if naming == Naming::Project {
-        let project = project_label(state, ws);
-        let tells_more = !is_main_name(name) && !name.eq_ignore_ascii_case(project);
-        return if tells_more && !state.config.density.is_two_line_sidebar() {
-            format!("{project} · {name}").into()
-        } else {
-            project.into()
-        };
+        return project_label(state, ws).into();
     }
     if naming.is_below_header() || !is_main_name(name) {
         return name.into();
@@ -2828,36 +2783,35 @@ mod tests {
     #[test]
     fn hosts_share_a_project_by_its_path() {
         let mut state = two_hosts();
-        let all = ["gust · x570", "# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "Solo"];
+        let all = ["# gust 1", " Main · x570", "# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "# Solo 1", " Main"];
         assert_eq!(outline(&state), all);
 
         // The new-workspace button of a project works on the open host.
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
         assert_eq!(tree.total_workspaces(), 6);
-        assert!(matches!(&tree.rows()[1].kind, SidebarRowKind::GroupHeader { project_root: Some(root), collapse_key, .. }
+        assert!(matches!(&tree.rows()[2].kind, SidebarRowKind::GroupHeader { project_root: Some(root), collapse_key, .. }
             if root == "/home/u/gust" && collapse_key == "~/gust"));
 
-
         state.sidebar_filter = "x570 arena".into();
-        assert_eq!(outline(&state), ["gust · Arena · x570"]);
+        assert_eq!(outline(&state), ["# gust 1", " Arena · x570"]);
         state.sidebar_filter.clear();
 
         state.collapsed_groups.insert("~/gust".into());
-        assert_eq!(outline(&state), ["gust · x570", "# gust 4", " Arena · x570", " Cache", "Solo"], "the main workspace of each host stays");
+        assert_eq!(outline(&state), ["# gust 1", " Main · x570", "# gust 4", " Arena · x570", " Cache", "# Solo 1", " Main"], "the main workspace of each host stays");
         state.collapsed_groups.clear();
 
         state.config.sidebar.all_hosts = false;
-        assert_eq!(outline(&state), ["# gust 2", " Cache", " Docs", "Solo"]);
+        assert_eq!(outline(&state), ["# gust 2", " Cache", " Docs", "# Solo 1", " Main"]);
     }
 
     #[test]
     fn a_project_moves_past_one_that_only_another_host_has() {
         let mut state = two_hosts();
         let order = |state: &AppState| outline(state).into_iter().filter(|row| !row.starts_with(' ')).collect::<Vec<_>>();
-        assert_eq!(order(&state), ["gust · x570", "# gust 4", "Solo"]);
+        assert_eq!(order(&state), ["# gust 1", "# gust 4", "# Solo 1"]);
         assert!(SidebarTree::move_project(&mut state, "~/Solo", "/srv/gust", false));
-        assert_eq!(order(&state), ["Solo", "gust · x570", "# gust 4"]);
+        assert_eq!(order(&state), ["# Solo 1", "# gust 1", "# gust 4"]);
     }
 
     #[test]
@@ -2879,14 +2833,14 @@ mod tests {
             tree.ensure_fresh(state, true);
             let joined = |hosts: &ProjectHosts| hosts.hosts.iter().map(|host| (host.label.clone(), host.count, host.joined)).collect::<Vec<_>>();
             tree.rows().iter().filter_map(|row| match &row.kind {
-                SidebarRowKind::GroupHeader { hosts, project_root, .. } => Some((hosts.only.clone(), joined(hosts), project_root.is_some())),
+                SidebarRowKind::GroupHeader { hosts, project_root, .. } if !hosts.hosts.is_empty() => Some((hosts.only.clone(), joined(hosts), project_root.is_some())),
                 _ => None,
             }).collect::<Vec<_>>()
         };
         let all = |x570, here, nas| vec![("x570".to_owned(), 2, x570), ("here".to_owned(), 2, here), ("nas".to_owned(), 1, nas)];
         let whole = outline(&state);
         assert_eq!(whole, [
-            "gust · x570", "# gust 5", " Arena · x570", " Pings · x570", " Cache", " Docs", " Bench · nas", "Solo",
+            "# gust 1", " Main · x570", "# gust 5", " Arena · x570", " Pings · x570", " Cache", " Docs", " Bench · nas", "# Solo 1", " Main",
         ]);
         assert_eq!(headers(&state), [(String::new(), all(true, true, true), true)]);
 
@@ -2897,7 +2851,7 @@ mod tests {
         // One workspace is enough for a header, which has the way back. Its rows need no host.
         split(&mut state, &["nas"]);
         assert_eq!(outline(&state), [
-            "gust · x570", "# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "# gust 1", " Bench", "Solo",
+            "# gust 1", " Main · x570", "# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "# gust 1", " Bench", "# Solo 1", " Main",
         ]);
         assert_eq!(headers(&state), [
             (String::new(), all(true, true, false), true), ("nas".into(), all(true, true, false), false),
@@ -2907,7 +2861,7 @@ mod tests {
         state.collapsed_groups.insert("split:x570:~/gust".into());
         split(&mut state, &["nas", "x570", "here"]);
         let apart = outline(&state);
-        assert_eq!(apart, ["gust · x570", "# gust 2", " Arena", "# gust 2", " Cache", " Docs", "# gust 1", " Bench", "Solo"]);
+        assert_eq!(apart, ["# gust 1", " Main · x570", "# gust 2", " Arena", "# gust 2", " Cache", " Docs", "# gust 1", " Bench", "# Solo 1", " Main"]);
         assert_eq!(headers(&state).iter().map(|(only, ..)| only.as_str()).collect::<Vec<_>>(), ["x570", "here", "nas"]);
         state.connect_to("ws://nas.test/ws".into(), None);
         assert_eq!(outline(&state), apart);
@@ -2928,7 +2882,7 @@ mod tests {
         nested.directories.feeds.get_mut("x570").unwrap().workspaces.insert("inner".into(), inner);
         let sub = |state: &AppState| {
             let rows = outline(state);
-            let at = rows.iter().position(|row| row.trim() == "sub · x570").expect("the inner project");
+            let at = rows.iter().position(|row| row.trim() == "# sub 1").expect("the inner project");
             rows[..at].iter().rfind(|row| row.starts_with('#')).cloned()
         };
         assert_eq!(sub(&nested).as_deref(), Some("# gust 4"));
@@ -2938,7 +2892,7 @@ mod tests {
             tree.ensure_fresh(&nested, true);
             let above = tree.rows().iter().take_while(|row| !matches!(&row.kind, SidebarRowKind::HostWorkspace { workspace_id, .. } if workspace_id == "inner"));
             let header = above.filter_map(|row| match &row.kind {
-                SidebarRowKind::GroupHeader { collapse_key, .. } => Some(collapse_key.as_str()),
+                SidebarRowKind::GroupHeader { collapse_key, .. } if collapse_key != "~/gust/sub" => Some(collapse_key.as_str()),
                 _ => None,
             }).last();
             assert_eq!(header, Some(if apart.contains(&"x570") { "split:x570:~/gust" } else { "~/gust" }), "{apart:?}");
@@ -2955,11 +2909,11 @@ mod tests {
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
         state.config.sidebar.hidden_hosts.insert("x570".into());
-        assert_eq!(outline(&state), ["# gust 2", " Cache", " Docs", "Solo"]);
+        assert_eq!(outline(&state), ["# gust 2", " Cache", " Docs", "# Solo 1", " Main"]);
         tree.ensure_fresh(&state, true);
-        assert_eq!(tree.rows().len(), 4, "a toggle rebuilds the kept rows");
+        assert_eq!(tree.rows().len(), 5, "a toggle rebuilds the kept rows");
         state.config.sidebar.hidden_hosts = ["here".to_owned()].into();
-        assert_eq!(outline(&state), ["gust · x570", "# gust 2", " Arena · x570", " Pings · x570"]);
+        assert_eq!(outline(&state), ["# gust 1", " Main · x570", "# gust 2", " Arena · x570", " Pings · x570"]);
         tree.ensure_fresh(&state, true);
         assert_eq!(tree.total_workspaces(), 3);
     }
@@ -3039,8 +2993,7 @@ mod tests {
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
         let roots: HashSet<_> = tree.rows().iter().filter_map(|row| match &row.kind {
-            SidebarRowKind::GroupHeader { project_root: Some(root), .. }
-            | SidebarRowKind::Workspace { project_root: Some(root), .. } => Some(root.as_str()),
+            SidebarRowKind::GroupHeader { project_root: Some(root), .. } => Some(root.as_str()),
             _ => None,
         }).collect();
         assert!(roots.contains("/root/gust") && roots.contains("/home/u/gust"), "{roots:?}");
@@ -3072,35 +3025,30 @@ mod tests {
     }
 
     #[test]
-    fn a_project_with_one_workspace_is_one_row() {
-        let mut state = make_named_state(&[("Api", "Main"), ("Bot", "Triage"), ("Cad", "Main"), ("Cad", "Docs"), ("Dsp", "dsp")]);
-        assert_eq!(outline(&state), ["Api", "Bot · Triage", "# Cad 2", " Docs", " Main", "Dsp"]);
+    fn a_project_with_one_workspace_keeps_its_header() {
+        let mut state = make_named_state(&[("Api", "Main"), ("Bot", "Triage"), ("Cad", "Main"), ("Cad", "Docs")]);
+        for bundles in [true, false] {
+            state.config.bundle_workspaces = bundles;
+            assert_eq!(outline(&state), ["# Api 1", " Main", "# Bot 1", " Triage", "# Cad 2", " Docs", " Main"]);
+        }
 
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
-        let gaps: Vec<bool> = tree.rows().iter().map(|row| match &row.kind {
-            SidebarRowKind::Workspace { has_top_gap, .. } | SidebarRowKind::GroupHeader { has_top_gap, .. } => *has_top_gap,
-            _ => false,
-        }).collect();
-        assert_eq!(gaps, [false, false, true, false, false, true]);
-        assert!(matches!(&tree.rows()[0].kind, SidebarRowKind::Workspace { project_root: Some(root), .. } if root == "/home/u/Api"));
+        assert!(matches!(&tree.rows()[0].kind, SidebarRowKind::GroupHeader { project_root: Some(root), .. } if root == "/home/u/Api"));
 
         // An update in place names it the same way.
         let loc = tree.locate_workspace_for_update(&state, "Bot/Triage").unwrap();
         state.workspaces.get_mut("Bot/Triage").unwrap().name = "Review".into();
         let status = state.workspace_status("Bot/Triage");
         assert!(tree.finish_workspace_update(&state, "Bot/Triage", status, status, loc));
-        assert!(matches!(&tree.rows()[1].kind, SidebarRowKind::Workspace { title, .. } if title == "Bot · Review"));
-
-        state.config.density = DensityPreset::Comfortable;
-        assert_eq!(outline(&state)[1], "Bot", "the second line has the name");
+        assert!(matches!(&tree.rows()[3].kind, SidebarRowKind::Workspace { title, .. } if title == "Review"));
     }
 
     #[test]
     fn a_single_workspace_with_projects_inside_keeps_its_header() {
         let mut state = make_named_state(&[("app", "Main"), ("api", "Main")]);
         state.workspaces.get_mut("api/Main").unwrap().project_root_path = Some("/home/u/app/api".into());
-        assert_eq!(outline(&state), ["# app 1", " Main", " api"]);
+        assert_eq!(outline(&state), ["# app 1", " Main", " # api 1", "  Main"]);
     }
 
     #[test]
@@ -3146,7 +3094,7 @@ mod tests {
     fn each_word_of_the_filter_can_match_something_else() {
         let mut state = make_named_state(&[("Holiday", "Films: Shore"), ("Holiday", "Music"), ("Guild", "Films")]);
         state.sidebar_filter = "holiday films".into();
-        assert_eq!(outline(&state), ["Holiday · Films: Shore"]);
+        assert_eq!(outline(&state), ["# Holiday 1", " Films: Shore"]);
         state.sidebar_filter = "guild music".into();
         assert!(outline(&state).is_empty());
     }
@@ -3270,17 +3218,17 @@ mod tests {
         assert_eq!(state.focus_set.as_deref(), Some("Bot"));
         assert_eq!(outline(&state), ["# Bot 2", " Main", " Triage"]);
         state.toggle_focus_member("Bot", "Cad/Main".into());
-        assert_eq!(outline(&state).last().unwrap(), "Cad");
+        assert!(outline(&state).contains(&"# Cad 1".to_owned()));
         state.sidebar_filter = "api".into();
-        assert_eq!(outline(&state), ["Api"]);
+        assert_eq!(outline(&state), ["# Api 1", " Main"]);
         state.sidebar_filter.clear();
         state.rename_focus_set("Bot", "Tools");
         assert_eq!(state.active_focus_set().unwrap().name, "Tools");
         state.next_focus_set();
-        assert_eq!(outline(&state).len(), 5);
+        assert_eq!(outline(&state).len(), 7);
         state.next_focus_set();
         state.delete_focus_set("Tools");
-        assert_eq!((state.focus_set.as_deref(), outline(&state).len()), (None, 5));
+        assert_eq!((state.focus_set.as_deref(), outline(&state).len()), (None, 7));
     }
 
     #[test]
@@ -3298,17 +3246,17 @@ mod tests {
         state.sidebar_filter = "a".into();
         assert!(SidebarTree::move_project(&mut state, "prj:id_Cat", "prj:id_App", false));
         state.sidebar_filter.clear();
-        assert_eq!(&outline(&state)[2..], ["Cat", "App", "Bot", "# Dog 0"]);
+        assert_eq!(&outline(&state)[2..], ["# Cat 1", " Main", "# App 1", " Main", "# Bot 1", " Main", "# Dog 0"]);
         state.project_order.pinned.extend(["prj:id_Dog".into(), "prj:id_Bot".into()]);
-        assert_eq!(&outline(&state)[2..], ["Bot", "# Dog 0", "Cat", "App"]);
+        assert_eq!(&outline(&state)[2..], ["# Bot 1", " Main", "# Dog 0", "# Cat 1", " Main", "# App 1", " Main"]);
         assert!(SidebarTree::move_project(&mut state, "prj:id_Dog", "prj:id_Bot", false));
         assert!(!SidebarTree::move_project(&mut state, "prj:id_Cat", "prj:id_Dog", false));
-        assert_eq!(&outline(&state)[2..], ["# Dog 0", "Bot", "Cat", "App"]);
+        assert_eq!(&outline(&state)[2..], ["# Dog 0", "# Bot 1", " Main", "# Cat 1", " Main", "# App 1", " Main"]);
         assert_eq!(state.pinned_workspace_ids(), ["Cat/Dev"]);
         state.project_order.manual.clear();
-        assert_eq!(&outline(&state)[2..], ["Bot", "# Dog 0", "App", "Cat"]);
+        assert_eq!(&outline(&state)[2..], ["# Bot 1", " Main", "# Dog 0", "# App 1", " Main", "# Cat 1", " Main"]);
         state.project_order.forget("id_Dog");
-        assert_eq!(&outline(&state)[2..], ["Bot", "App", "Cat", "# Dog 0"]);
+        assert_eq!(&outline(&state)[2..], ["# Bot 1", " Main", "# App 1", " Main", "# Cat 1", " Main", "# Dog 0"]);
     }
 
     #[test]
@@ -3319,7 +3267,7 @@ mod tests {
         assert!(SidebarTree::move_project(&mut state, "prj:id_A", "prj:id_C", true));
         state.project_order.pinned.clear();
         state.toggle_workspace_pin("B/Main".into());
-        assert_eq!(outline(&state), ["B", "C", "A", "D"]);
+        assert_eq!(outline(&state), ["# B 1", " Main", "# C 1", " Main", "# A 1", " Main", "# D 1", " Main"]);
     }
 
     #[test]
@@ -3332,17 +3280,17 @@ mod tests {
                 Some(format!("/home/u/App/{name}"));
         }
         assert!(SidebarTree::move_project(&mut state, "prj:id_Web", "prj:id_Lib", false));
-        assert_eq!(outline(&state), ["# App 1", " Main", " Web", " Lib", "Bot"]);
+        assert_eq!(outline(&state), ["# App 1", " Main", " # Web 1", "  Main", " # Lib 1", "  Main", "# Bot 1", " Main"]);
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
-        assert_eq!(tree.reorder.groups[0].rows, [0, 4]);
-        assert_eq!(tree.reorder.groups[1].rows, [2, 3]);
-        assert_eq!(tree.reorder.groups[1].end, 4);
+        assert_eq!(tree.reorder.groups[0].rows, [0, 6]);
+        assert_eq!(tree.reorder.groups[1].rows, [2, 4]);
+        assert_eq!(tree.reorder.groups[1].end, 6);
         state.collapsed_groups.insert("prj:id_App".into());
         state.project_order.pinned.insert("prj:id_Lib".into());
-        assert_eq!(outline(&state), ["Lib", "# App 2", " Main", "Bot"]);
+        assert_eq!(outline(&state), ["# Lib 1", " Main", "# App 2", " Main", "# Bot 1", " Main"]);
         state.project_order.pinned.clear();
-        assert_eq!(outline(&state), ["# App 3", " Main", "Bot"]);
+        assert_eq!(outline(&state), ["# App 3", " Main", "# Bot 1", " Main"]);
     }
 
     #[test]
@@ -3381,8 +3329,7 @@ mod tests {
             })
             .collect();
         let pinned = [("Pinned", 0), ("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)];
-        // The other workspace is alone in its project now, which takes one row.
-        assert_eq!(rows, [&pinned[..], &[("ws_wt", 0), ("a3", 1)]].concat());
+        assert_eq!(rows, [&pinned[..], &[("App", 0), ("ws_wt", 1), ("a3", 2)]].concat());
     }
 
     #[test]
@@ -3539,10 +3486,10 @@ mod tests {
         let mut nested_state = make_named_state(&[("app", "Main"), ("api", "Main")]);
         nested_state.workspaces.get_mut("api/Main").unwrap().project_root_path = Some("/home/u/app/api".into());
         nested_state.toggle_workspace_pin("app/Main".into());
-        assert_eq!(outline(&nested_state), ["# Pinned 1", " Main · app", "api"]);
+        assert_eq!(outline(&nested_state), ["# Pinned 1", " Main · app", "# api 1", " Main"]);
         // Unpinning restores parent with nested child.
         nested_state.toggle_workspace_pin("app/Main".into());
-        assert_eq!(outline(&nested_state), ["# app 1", " Main", " api"]);
+        assert_eq!(outline(&nested_state), ["# app 1", " Main", " # api 1", "  Main"]);
 
         // Bundled workspaces: pinning one member removes it from the lower project bundle.
         let mut bundled = make_named_state(&[

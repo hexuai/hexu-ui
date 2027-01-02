@@ -19,6 +19,8 @@ const LEAST: u32 = 6;
 const FEW: usize = 2;
 /// So many indices more are drawn to save a draw.
 const GAP: u32 = 192;
+/// The glyph atlas.
+const ATLAS: TextureId = TextureId::Managed(0);
 
 thread_local! {
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
@@ -649,7 +651,8 @@ pub fn fit(area: Rect, [clip, wide]: [Rect; 2], height: f32, scale: f32) -> (Rec
 }
 
 /// Copies the triangles of `runs` to the GPU, `down` from where they are, to be cut off at `clip`.
-/// `None` when a texture is not there yet, or gone.
+/// `None` when a texture is not there yet, or gone, or when the glyph atlas grew in this frame: the GPU
+/// gets the larger one after it, and glyphs would be looked up in the wrong place until then.
 pub fn upload(
     ctx: &egui::Context,
     runs: &[Vec<ClippedPrimitive>],
@@ -704,6 +707,13 @@ where
         let down = Vec2::new(0.0, down);
         let page = pixels(clip.translate(down), scale);
         let renderer = gpu.render.renderer.read();
+        if runs().flatten().any(|(_, mesh)| mesh.texture_id == ATLAS) {
+            let atlas = renderer.texture(&ATLAS)?.texture.as_ref()?;
+            let size = ctx.fonts(|fonts| fonts.font_image_resolution());
+            if [atlas.width() as usize, atlas.height() as usize] != size {
+                return None;
+            }
+        }
         let mut shifted_indices: Vec<u32> = Vec::new();
         for run in runs() {
             let start = batches.all.len();
@@ -767,7 +777,6 @@ impl Chunk {
 /// The glyph atlas, which has the white pixel that triangles without a texture use. `None` when it is
 /// not on the GPU yet, or without wgpu.
 pub fn white() -> Option<wgpu::BindGroup> {
-    const ATLAS: TextureId = TextureId::Managed(0);
     GPU.with_borrow_mut(|gpu| {
         let gpu = gpu.as_mut()?;
         if let Some((_, group)) = gpu.textures.iter().find(|(id, _)| *id == ATLAS) {
@@ -1364,10 +1373,12 @@ impl Parts for Kept {
             let looks = &group.baked.looks()[group.draws.clone()];
             for placed in group.placed(self.away, self.scale, self.page) {
                 let view = [placed.view.x, placed.view.y].map(f32::to_bits);
+                // A texture that is replaced keeps its id.
+                let texture = &placed.draw.bind_group;
                 for (part, _) in &looks[placed.at] {
                     let area = placed.shown(part.area);
                     if !is_empty(area) {
-                        parts.push(Part { key: damage::key((part.key, view, area)), area });
+                        parts.push(Part { key: damage::key((part.key, texture, view, area)), area });
                     }
                 }
             }
@@ -1758,6 +1769,116 @@ mod tests {
                 }
             }
         }
+        use_gpu(None);
+    }
+
+    fn kept_job(groups: Vec<Option<Group>>, page: Rect) -> ClippedPrimitive {
+        let steps = vec![Step::Kept(groups.into_iter().flatten().collect())];
+        let paint = Paint { steps, by: Vec2::ZERO, home: page.min, white: None, slot: AtomicUsize::new(0), frame: 0 };
+        let callback = egui_wgpu::Callback::new_paint_callback(page, paint);
+        ClippedPrimitive { clip_rect: page, primitive: Primitive::Callback(callback) }
+    }
+
+    fn send_textures(render: &RenderState, out: &mut egui::FullOutput) {
+        for (id, deltas) in out.textures_delta.set.drain() {
+            for delta in deltas {
+                render.renderer.write().update_texture(&render.device, &render.queue, id, &delta);
+            }
+        }
+        out.textures_delta.clear();
+    }
+
+    /// The items of a frame, and where its jobs draw.
+    fn noted(jobs: &[ClippedPrimitive], before: &[damage::Item]) -> (Vec<damage::Item>, Vec<Pixels>) {
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: 1.0 };
+        let mut notes = Notes { items: Vec::new(), jobs: Vec::new(), before };
+        assert!(egui_wgpu::Renderer::note(jobs, &screen, &mut notes));
+        (notes.items, notes.jobs)
+    }
+
+    #[test]
+    fn text_kept_while_the_glyph_atlas_grows_is_drawn_from_the_new_one() {
+        let Some(render) = gpu_of_test() else {
+            assert!(std::env::var_os("CI").is_none(), "no graphics driver");
+            eprintln!("not run: this computer has no graphics driver");
+            return;
+        };
+        use_gpu(Some(render.clone()));
+        let ctx = egui::Context::default();
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(SIZE[0] as f32, SIZE[1] as f32));
+        let atlas_height = || ctx.fonts(|fonts| fonts.font_image_resolution()[1]);
+        let frame = |grow: bool| {
+            let input = egui::RawInput { screen_rect: Some(page), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let (font, painter) = (FontId::proportional(14.0), ui.ctx().debug_painter());
+                painter.text(pos2(20.0, 20.0), Align2::LEFT_TOP, "please give some", font, Color32::WHITE);
+                if grow {
+                    let before = atlas_height();
+                    painter.layout_no_wrap("M".to_owned(), FontId::proportional(200.0), Color32::WHITE);
+                    assert!(atlas_height() > before);
+                }
+            });
+            let jobs = ctx.tessellate(std::mem::take(&mut out.shapes), 1.0);
+            (out, jobs)
+        };
+        let (mut out, jobs) = frame(false);
+        send_textures(&render, &mut out);
+        assert!(upload(&ctx, &[jobs], page, 0.0, 1.0).is_some());
+
+        // A panel is kept during the frame, and the textures follow after it.
+        let (mut out, jobs) = frame(true);
+        let kept = upload(&ctx, std::slice::from_ref(&jobs), page, 0.0, 1.0);
+        send_textures(&render, &mut out);
+        let fresh = draw(&render, &target(&render), &jobs, 1.0, None);
+        let shown = kept.map_or_else(|| jobs.clone(), |groups| vec![kept_job(groups, page)]);
+        assert!(draw(&render, &target(&render), &shown, 1.0, None) == fresh, "the frame in which the atlas grew");
+
+        assert_eq!(replaced_textures(), [TextureId::default()]);
+        let kept = upload(&ctx, &[jobs], page, 0.0, 1.0).expect("the atlas is on the GPU");
+        assert!(draw(&render, &target(&render), &[kept_job(kept, page)], 1.0, None) == fresh, "the next frame");
+        use_gpu(None);
+    }
+
+    #[test]
+    fn a_kept_mesh_is_drawn_again_when_only_its_texture_was_replaced() {
+        let Some(render) = gpu_of_test() else {
+            assert!(std::env::var_os("CI").is_none(), "no graphics driver");
+            eprintln!("not run: this computer has no graphics driver");
+            return;
+        };
+        use_gpu(Some(render.clone()));
+        let ctx = egui::Context::default();
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(SIZE[0] as f32, SIZE[1] as f32));
+        let image = |color| egui::ColorImage::filled([4, 4], color);
+        let mut texture = ctx.load_texture("image", image(Color32::RED), Default::default());
+        let id = texture.id();
+        let send = || {
+            let input = egui::RawInput { screen_rect: Some(page), ..Default::default() };
+            send_textures(&render, &mut ctx.run_ui(input, |_| {}));
+        };
+        let keep = || {
+            let mut mesh = Mesh::with_texture(id);
+            let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            mesh.add_rect_with_uv(Rect::from_min_size(pos2(20.0, 20.0), vec2(40.0, 40.0)), all, Color32::WHITE);
+            let job = ClippedPrimitive { clip_rect: page, primitive: Primitive::Mesh(mesh) };
+            [kept_job(upload(&ctx, &[vec![job]], page, 0.0, 1.0).expect("on the GPU"), page)]
+        };
+        send();
+        let window = target(&render);
+        let jobs = keep();
+        let (before, _) = noted(&jobs, &[]);
+        let red = draw(&render, &window, &jobs, 1.0, None);
+
+        texture.set(image(Color32::BLUE), Default::default());
+        send();
+        assert_eq!(replaced_textures(), [id]);
+        let jobs = keep();
+        let (after, places) = noted(&jobs, &before);
+        let areas = damage::between(&before, &after, true).areas;
+        let again = draw(&render, &window, &jobs, 1.0, Some((&places, &areas)));
+        let all = draw(&render, &target(&render), &jobs, 1.0, None);
+        assert!(all != red);
+        assert!(again == all, "drew {areas:?}");
         use_gpu(None);
     }
 

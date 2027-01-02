@@ -11,7 +11,7 @@ use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::widgets::{
-    IconButton, MenuRow, SelectStyle, context_menu, menu_caption, menu_row, menu_scroll, menu_separator, menu_width, select,
+    IconButton, MenuRow, PageHost, SelectStyle, context_menu, menu_caption, menu_row, menu_scroll, menu_separator, menu_width, select,
     wrapped_galley,
 };
 use crate::ui::{help, settings};
@@ -187,6 +187,17 @@ pub(in crate::ui) fn has_tool_host(state: &AppState) -> bool {
 pub(in crate::ui) fn tool_host(state: &AppState) -> (&str, &'static str) {
     let name = state.current_host().map_or_else(|| host_name(state), |(_, host)| &host.label);
     (name, connection_status(state))
+}
+
+/// What the header of the open tool says about its host.
+pub(in crate::ui) fn page_host(state: &AppState) -> Option<PageHost> {
+    if !has_tool_host(state) {
+        return None;
+    }
+    let p = &state.palette;
+    let (name, status) = tool_host(state);
+    let detail = current_host(state).map_or_else(|| status.to_owned(), |host| host_status(state, p, host).2);
+    Some(PageHost { text: format!("Host · {name} · {detail}"), dot: connection_color(state, p) })
 }
 
 pub(in crate::ui) fn tool_host_popup_id(id: egui::Id) -> egui::Id {

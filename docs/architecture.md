@@ -70,7 +70,7 @@ All 28 `ShortcutAction` bindings are customizable in **Settings > Keyboard short
 
 ### Sidebar project order
 
-Choose **Group and sort > Project** in the Workspaces sidebar. Drag a project header or a single-workspace project row to move the whole project. You can also focus the row and press `Alt+Up` or `Alt+Down`, or right-click it and choose **Move project up** or **Move project down**.
+Choose **Group and sort > Project** in the Workspaces sidebar. Drag a project header to move the whole project. You can also focus the row and press `Alt+Up` or `Alt+Down`, or right-click it and choose **Move project up** or **Move project down**.
 
 - **Pin project** puts the project above unpinned projects. Individually pinned workspaces keep their separate section and order.
 - With **Nest projects** enabled, moves stay among siblings. Pinning a nested project brings it to the top level until you unpin it.

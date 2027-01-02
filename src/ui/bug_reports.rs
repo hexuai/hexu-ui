@@ -23,7 +23,7 @@ use crate::ui::widgets::{
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
     notice, page, page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_path, paint_spinner,
     paint_truncated_text,
-    segmented_control, select, text_field, toggle_switch, tooltip, wrapped_galley,
+    segmented_control, select, show_page_host, text_field, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -779,7 +779,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
     ui.add_space(6.0);
     // The row is as tall as its tallest control from the start, which centers the texts before it.
     let row_height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 24.0);
-    ui.horizontal_wrapped(|ui| {
+    let facts = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (label, tone) = standing(case);
         badge(ui, p, tone, label);
@@ -788,6 +788,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
         copy_button(ui, p, "Copy the bug ID", &case.id);
     });
     ui.spacing_mut().interact_size.y = row_height;
+    show_page_host(ui, p, Some(facts.response.rect));
     ui.add_space(12.0);
     show_case_repository(ui, p, state, case, todo);
     ui.add_space(16.0);
