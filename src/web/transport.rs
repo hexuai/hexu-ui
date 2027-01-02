@@ -843,6 +843,78 @@ impl LiveWsBackend {
                     let _ = tx.send(DaemonEvent::AgentUpsert(snap, placement));
                 }
             }
+            "events.catalog.response" => {
+                if let Ok(catalog) = serde_json::from_value::<crate::protocol::EventCatalogSnapshot>(msg.clone()) {
+                    let _ = tx.send(DaemonEvent::EventsCatalog(catalog));
+                }
+            }
+            "events.list.response" => {
+                let events = msg
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| serde_json::from_value::<crate::protocol::EventEnvelope>(v.clone()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ring = msg
+                    .get("ring")
+                    .and_then(|v| serde_json::from_value::<crate::protocol::EventRingStats>(v.clone()).ok())
+                    .unwrap_or_default();
+                let lagged = msg
+                    .get("lagged")
+                    .and_then(|v| serde_json::from_value::<crate::protocol::EventLaggedFrame>(v.clone()).ok());
+                let _ = tx.send(DaemonEvent::EventsList { events, ring, lagged });
+            }
+            "events.subscribe.response" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str) {
+                    let bus_epoch = msg.get("busEpoch").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let scope_filter_fingerprint = msg
+                        .get("scopeFilterFingerprint")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let ring = msg
+                        .get("ring")
+                        .and_then(|v| serde_json::from_value::<crate::protocol::EventRingStats>(v.clone()).ok())
+                        .unwrap_or_default();
+                    let _ = tx.send(DaemonEvent::EventsSubscribed {
+                        subscription_id: subscription_id.to_owned(),
+                        bus_epoch,
+                        scope_filter_fingerprint,
+                        ring,
+                    });
+                }
+            }
+            "events.unsubscribe.response" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str) {
+                    let _ = tx.send(DaemonEvent::EventsUnsubscribed {
+                        subscription_id: subscription_id.to_owned(),
+                    });
+                }
+            }
+            "events.event" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str)
+                    && let Some(event_val) = msg.get("event")
+                    && let Ok(event) = serde_json::from_value::<crate::protocol::EventEnvelope>(event_val.clone())
+                {
+                    let _ = tx.send(DaemonEvent::EventsBusEvent {
+                        subscription_id: subscription_id.to_owned(),
+                        event,
+                    });
+                }
+            }
+            "events.control" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str)
+                    && let Ok(lagged) = serde_json::from_value::<crate::protocol::EventLaggedFrame>(msg.clone())
+                {
+                    let _ = tx.send(DaemonEvent::EventsBusLagged {
+                        subscription_id: subscription_id.to_owned(),
+                        lagged,
+                    });
+                }
+            }
             "agent_stream" => {
                 let Some(agent_id) = msg.get("agentId").and_then(Value::as_str).map(str::to_owned) else {
                     return;

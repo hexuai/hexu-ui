@@ -745,6 +745,34 @@ impl AppState {
                     self.remote_resources.unsupported = Some(reason);
                 }
                 DaemonEvent::HostResourcesSnapshot(payload) => self.apply_remote_resources(&payload),
+                DaemonEvent::EventsCatalog(catalog) => {
+                    self.activity_inspector.apply_events_catalog(catalog);
+                }
+                DaemonEvent::EventsList { events, ring, lagged } => {
+                    self.activity_inspector.apply_events_list(events, ring, lagged);
+                }
+                DaemonEvent::EventsSubscribed {
+                    subscription_id,
+                    bus_epoch,
+                    scope_filter_fingerprint,
+                    ring,
+                } => {
+                    self.activity_inspector.on_events_subscribed(
+                        subscription_id,
+                        bus_epoch,
+                        scope_filter_fingerprint,
+                        ring,
+                    );
+                }
+                DaemonEvent::EventsBusEvent { subscription_id, event } => {
+                    self.activity_inspector.push_live_event(&subscription_id, event);
+                }
+                DaemonEvent::EventsBusLagged { subscription_id, lagged } => {
+                    self.activity_inspector.on_events_lagged(&subscription_id, lagged);
+                }
+                DaemonEvent::EventsUnsubscribed { subscription_id } => {
+                    self.activity_inspector.on_events_unsubscribed(&subscription_id);
+                }
                 DaemonEvent::AgentSkillsReconciled { installed: 0 } => {
                     self.show_toast(Toast::warning("No built-in skills are selected on this daemon"));
                 }

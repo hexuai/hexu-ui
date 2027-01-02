@@ -898,6 +898,38 @@ impl AppState {
         self.ask(Ask::BackgroundWork { agent_id: agent_id.to_owned() });
     }
 
+    pub(crate) fn fetch_events_catalog(&mut self) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) || !self.features().events_bus {
+            return;
+        }
+        self.send_cmd(UiCommand::FetchEventsCatalog);
+    }
+
+    pub(crate) fn fetch_events_list(&mut self, pattern: Option<String>, since_seq: Option<u64>, limit: Option<u32>) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) || !self.features().events_bus {
+            return;
+        }
+        self.send_cmd(UiCommand::FetchEventsList {
+            pattern,
+            since_seq,
+            limit,
+        });
+    }
+
+    pub(crate) fn subscribe_events_bus(&mut self, pattern: String, since_seq: Option<u64>) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) || !self.features().events_bus {
+            return;
+        }
+        self.send_cmd(UiCommand::SubscribeEventsBus { pattern, since_seq });
+    }
+
+    pub(crate) fn unsubscribe_events_bus(&mut self, subscription_id: String) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) || !self.features().events_bus {
+            return;
+        }
+        self.send_cmd(UiCommand::UnsubscribeEventsBus { subscription_id });
+    }
+
     /// Stops a shell or watch that an agent left running.
     pub fn stop_background_work(&mut self, agent_id: &str, item: &BackgroundWorkItem) {
         let Some(stop_token) = item.stop_token.clone() else {

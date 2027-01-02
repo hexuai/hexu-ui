@@ -114,6 +114,9 @@ pub struct ServerFeatures {
     /// Daemon supports `agent.config.apply.request`.
     #[serde(default)]
     pub agent_config_apply: bool,
+    /// Daemon supports first-class pub/sub event bus (`events.bus` v1 / `events.subscriptions` v1).
+    #[serde(default)]
+    pub events_bus: bool,
     #[serde(default)]
     pub agent_profiles: bool,
     /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
@@ -4075,6 +4078,174 @@ pub fn build_get_daemon_config(request_id: &str) -> String {
     wrap_session(json!({
         "type": "get_daemon_config_request",
         "requestId": request_id
+    }))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSource {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+}
+
+impl EventSource {
+    pub fn label(&self) -> String {
+        if self.kind == "plugin" {
+            if let Some(id) = self.plugin_id.as_deref().filter(|s| !s.is_empty()) {
+                return format!("plugin:{id}");
+            }
+        }
+        if self.kind.is_empty() {
+            "daemon".into()
+        } else {
+            self.kind.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventEnvelope {
+    #[serde(default)]
+    pub bus_epoch: Option<String>,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub source: EventSource,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub occurred_at_ms: u64,
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub redaction: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventLaggedFrame {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub bus_epoch: String,
+    #[serde(default)]
+    pub dropped: u64,
+    #[serde(default)]
+    pub next_seq: u64,
+    #[serde(default)]
+    pub resync_required: bool,
+    #[serde(default)]
+    pub lag_counter: Option<u64>,
+    #[serde(default)]
+    pub resync_token: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRingStats {
+    #[serde(default)]
+    pub bus_epoch: String,
+    #[serde(default)]
+    pub oldest_seq: u64,
+    #[serde(default)]
+    pub latest_seq: u64,
+    #[serde(default)]
+    pub capacity: u64,
+    #[serde(default)]
+    pub buffered: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventCatalogTopic {
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub publishers: Vec<String>,
+    #[serde(default)]
+    pub active_subscribers: u64,
+    #[serde(default)]
+    pub published_count: u64,
+    #[serde(default)]
+    pub last_occurred_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventCatalogSnapshot {
+    #[serde(default)]
+    pub bus_epoch: String,
+    #[serde(default)]
+    pub topics: Vec<EventCatalogTopic>,
+    #[serde(default)]
+    pub ring: EventRingStats,
+    #[serde(default)]
+    pub active_subscriptions: u64,
+}
+
+pub fn build_events_catalog(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "events.catalog.request",
+        "requestId": request_id,
+    }))
+}
+
+pub fn build_events_list(
+    request_id: &str,
+    pattern: Option<&str>,
+    since_seq: Option<u64>,
+    limit: Option<u32>,
+) -> String {
+    let mut msg = json!({
+        "type": "events.list.request",
+        "requestId": request_id,
+    });
+    if let Some(p) = pattern.filter(|s| !s.trim().is_empty()) {
+        msg["pattern"] = json!(p.trim());
+    }
+    if let Some(seq) = since_seq {
+        msg["sinceSeq"] = json!(seq);
+    }
+    if let Some(lim) = limit {
+        msg["limit"] = json!(lim);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_events_subscribe(
+    request_id: &str,
+    pattern: &str,
+    since_seq: Option<u64>,
+) -> String {
+    let mut msg = json!({
+        "type": "events.subscribe.request",
+        "requestId": request_id,
+        "pattern": if pattern.trim().is_empty() { ">" } else { pattern.trim() },
+    });
+    if let Some(seq) = since_seq {
+        msg["sinceSeq"] = json!(seq);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_events_unsubscribe(request_id: &str, subscription_id: &str) -> String {
+    wrap_session(json!({
+        "type": "events.unsubscribe.request",
+        "requestId": request_id,
+        "subscriptionId": subscription_id,
     }))
 }
 
