@@ -118,6 +118,31 @@ pub(crate) fn answered(state: &mut AppState, result: Result<Value, String>) {
     state.changes.pane(Pane::Composer);
 }
 
+#[cfg(target_os = "ios")]
+pub(crate) fn watch_pause_target(state: &AppState) -> Option<&str> {
+    let (_, agent, _) = state.freeze.target.as_ref()?;
+    (matches!(state.freeze.control, Some(Control::Live { can_pause: true, .. }))
+        && state.freeze.call.is_none()
+        && state.selected_agent_id.as_ref() == Some(agent))
+        .then_some(agent)
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn watch_pause(state: &mut AppState, agent: &str) -> bool {
+    if watch_pause_target(state) != Some(agent) {
+        return false;
+    }
+    let call = state.freeze.next();
+    let input = json!({ "agentId": agent, "mode": "suspend" });
+    if !state.try_send_cmd(UiCommand::PluginCall {
+        plugin_id: PLUGIN.into(), method: "agent_freeze".into(), input, call,
+    }) {
+        return false;
+    }
+    state.freeze.call = Some(call);
+    true
+}
+
 fn disk_label(kind: &str) -> &'static str {
     match kind {
         "criu-image" => "Suspend to disk (CRIU)",

@@ -1,5 +1,8 @@
 //! Embedding API of the iOS app, which is a separate repository. The app implements [`Host`].
 
+mod watch;
+pub use watch::{WatchItem, WatchRequest, WatchSnapshot, submit_watch_action};
+
 use crate::native_app::{HexuApp, StartupPreload};
 use crate::{
     config::AppConfig,
@@ -37,6 +40,11 @@ pub trait Host: Send + Sync {
     fn open_web_url(&self, _url: &str, _bar_rgb: u32, _control_rgb: u32, _dark: bool) -> bool {
         false
     }
+    fn project_watch_request(&self, _request: WatchRequest<'_>) -> Option<WatchItem> {
+        None
+    }
+    fn publish_watch_snapshot(&self, _snapshot: &WatchSnapshot) {}
+    fn watch_action_result(&self, _token: u32, _accepted: bool) {}
     /// Reports connection attempt transitions to the native SwiftUI shell.
     fn connection_changed(&self, _attempt: u64, _status: ConnectionStatus) {}
     /// Top, left, bottom and right, in points. `None` before the view has a window.
@@ -262,6 +270,8 @@ pub(crate) fn poll(state: &mut AppState) {
             }
         }
     }
+
+    watch::poll(state, active_attempt);
 
     if active_attempt == 0 {
         return;
