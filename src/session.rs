@@ -340,6 +340,8 @@ pub struct Session {
     tab_groups: TabGroupsState,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
     pinned_arena_workspaces: Vec<String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    arena_blind_stats: Vec<crate::arena::blind::ModelStats>,
     #[serde(deserialize_with = "lenient")]
     split_layout: Option<SplitLayout>,
     selected: Option<String>,
@@ -606,6 +608,7 @@ impl Session {
             closed_tabs: layout.closed_tabs,
             tab_groups: layout.tab_groups,
             pinned_arena_workspaces: state.arena.pinned_workspaces(),
+            arena_blind_stats: state.arena.leaderboard().to_vec(),
             split_layout: layout.split_layout,
             selected: layout.selected,
             selected_workspace: layout.selected_workspace,
@@ -666,6 +669,7 @@ impl Session {
         });
         ctx.set_zoom_factor(self.window.zoom.clamp(0.2, 5.0));
 
+        state.arena.restore_leaderboard(self.arena_blind_stats);
         state.active_view = self.view;
         state.selected_aot_screen = self.compiled_screen;
         state.focus_mode = self.focus_mode;
@@ -1740,6 +1744,36 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         keeper.save(&ctx, &app);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn blind_ratings_persist_in_the_ui_session_and_can_be_reset() {
+        let dir = TempDir::new("arena-blind-ratings");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        let row = crate::arena::blind::ModelStats {
+            provider: "lumen".into(),
+            model: Some("large".into()),
+            wins: 4,
+            losses: 2,
+            ties: 1,
+            elo: 1532.5,
+            avg_latency_ms: 1200.5,
+        };
+        before.arena.restore_leaderboard(vec![row.clone()]);
+        let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        keeper.save(&ctx, &before);
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.arena.leaderboard(), &[row]);
+
+        after.arena.reset_leaderboard();
+        keeper.save(&ctx, &after);
+        Session::load(&dir.0).restore(&ctx, &mut before, &dir.0);
+        assert!(before.arena.leaderboard().is_empty());
+
+        let legacy: Session = serde_json::from_str("{}").unwrap();
+        assert!(legacy.arena_blind_stats.is_empty());
     }
 
     #[test]

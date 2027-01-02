@@ -1,6 +1,7 @@
 mod anime;
 mod antics;
 mod art;
+mod blind;
 mod canvas;
 mod comparison;
 mod stage;
@@ -293,7 +294,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let mut idle = [Activity::default(), Activity::default()];
     let [a, b] = match &mut session.round {
         Some(round) => {
-            let [a, b, _] = &mut round.roles;
+            let [a, b, ..] = round.roles.as_mut_slice() else { unreachable!() };
             [&mut a.activity, &mut b.activity]
         }
         None => idle.each_mut(),
@@ -383,6 +384,13 @@ fn role_title(ui: &mut Ui, p: &Palette, index: usize, title: &str) {
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
+    let session = state.arena.session(state.selected_workspace_id.as_deref());
+    if session.blind_mode || session.show_leaderboard {
+        release(ui.ctx());
+        blind::show(ui, state);
+        return;
+    }
+
     /// What a page takes above and below the picture before a round.
     const BESIDES: f32 = 356.;
     let p = state.palette;
@@ -409,6 +417,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             "Compare two answers to the same question."
         };
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
+        in_column(ui, inset, |ui| blind::navigation(ui, state));
+        let session = state.arena.session(state.selected_workspace_id.as_deref());
+        if session.blind_mode || session.show_leaderboard {
+            ui.ctx().request_repaint();
+            return;
+        }
         let seen = if state.config.show_arena_visualizations() {
             let seen = show_stage(ui, state, stage_height);
             ui.add_space(16.);
@@ -536,6 +550,9 @@ pub(crate) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
             d.insert_temp(show_id(), show);
         }
     });
+    for command in state.arena.stop_for(workspace.as_deref()) {
+        state.send_cmd(command);
+    }
     let session = state.arena.session_mut(workspace.as_deref());
     session.round = None;
     session.fight = None;
@@ -1134,6 +1151,48 @@ mod tests {
         state.arena.open_in_workspace(Some("ws"));
         state.arena.session_mut(Some("ws")).prompt = "Which queue?".into();
         (ctx, state)
+    }
+
+    #[test]
+    fn blind_compare_renders_masked_replies_then_reveals_the_pick() {
+        let (ctx, mut state) = arena_with_a_question();
+        state.providers = ["lumen", "ember"].into_iter().map(|provider| ProviderSnapshotEntry {
+            provider: provider.into(),
+            ..Default::default()
+        }).collect();
+        let session = state.arena.session_mut(Some("ws"));
+        session.blind_mode = true;
+        session.blind_choices = state.providers.iter().map(|entry| ModelChoice {
+            provider: entry.provider.clone(),
+            ..Default::default()
+        }).collect();
+        let mut clock = 0.;
+        let setup = watch(&ctx, &mut state, &mut clock, 0.1);
+        assert!(setup.iter().any(|text| text == "Start comparison"));
+        arena::start_blind(&mut state);
+        let round = state.arena.session_mut(Some("ws")).round.as_mut().unwrap();
+        for (index, text) in ["Use a queue.", "Use a log."].into_iter().enumerate() {
+            round.blind.as_mut().unwrap().remember_answer(index, text);
+            round.roles[index].stage = Stage::Answer(text.into());
+        }
+        let hidden = watch(&ctx, &mut state, &mut clock, 0.1);
+        for expected in ["Response A", "Response B", "Pick winner", "Use a queue.", "Use a log."] {
+            assert!(hidden.iter().any(|text| text == expected), "{expected} in {hidden:?}");
+        }
+        assert!(!hidden.iter().any(|text| {
+            let lower = text.to_ascii_lowercase();
+            lower.contains("lumen") || lower.contains("ember")
+        }));
+        assert!(state.arena.vote(Some("ws"), arena::blind::Vote::Winner(0)));
+        let revealed = watch(&ctx, &mut state, &mut clock, 0.1);
+        assert!(revealed.iter().any(|text| text == "Winner"));
+        assert!(revealed.iter().any(|text| text == "Synthesize"));
+        assert!(revealed.iter().any(|text| text.to_ascii_lowercase().contains("lumen")));
+        assert!(revealed.iter().any(|text| text.to_ascii_lowercase().contains("ember")));
+        state.arena.session_mut(Some("ws")).show_leaderboard = true;
+        let leaderboard = watch(&ctx, &mut state, &mut clock, 0.1);
+        assert!(leaderboard.iter().any(|text| text == "1516"));
+        assert!(leaderboard.iter().any(|text| text == "1484"));
     }
 
     #[test]
