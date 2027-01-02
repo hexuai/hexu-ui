@@ -216,6 +216,21 @@ impl AppState {
         ) {
             return self.manager_layout_chrome(ctx, action, p);
         }
+        if let Some(id) = p["agentId"].as_str()
+            && matches!(action, "switch_tab" | "close_tab" | "pin_tab")
+            && let Some(tab) = self.file_tabs.entries.iter_mut().find(|tab| tab.id == id)
+        {
+            match action {
+                "switch_tab" => self.focus_file_tab(id),
+                "close_tab" => self.close_file_tab(id),
+                _ => {
+                    tab.pinned = p["pinned"].as_bool().unwrap_or(!tab.pinned);
+                    self.changes.everything();
+                    return Ok(json!({"tabId": id, "pinned": tab.pinned}));
+                }
+            }
+            return Ok(json!({"tabId": id}));
+        }
         // Reading and grouping tabs leaves the user where they are. The other actions go to the workspace.
         let elsewhere = p["workspaceId"].as_str().filter(|id| {
             matches!(action, "list" | "group" | "ungroup" | "rename_group")
@@ -241,6 +256,10 @@ impl AppState {
             "list" => {
                 return Ok(json!({
                     "tabs": tabs,
+                    "fileTabs": self.file_tabs.entries.iter().map(|tab| json!({
+                        "id": tab.id, "title": tab.title(), "pinned": tab.pinned,
+                    })).collect::<Vec<_>>(),
+                    "activeFileTab": self.active_file_tab(),
                     "groupOrder": self.manager_group_order(&tabs),
                     "pinnedWorkspaces": self.manager_pinned_workspaces(self.pinned_workspace_ids()),
                     "groups": self.tab_groups.groups,
@@ -298,6 +317,9 @@ impl AppState {
                 return Ok(json!({ "active": self.selected_agent_id, "tabs": self.visual_workspace_tabs() }));
             }
             "reopen_closed_tabs" => {
+                if self.reopen_file_tab() {
+                    return Ok(json!({"activeFileTab": self.active_file_tab()}));
+                }
                 let ws = self
                     .selected_workspace_id
                     .clone()
@@ -1332,6 +1354,7 @@ impl AppState {
                 self.manager_select_workspace(p);
                 let cwd = self.selected_directory().ok_or("Select a workspace.")?.to_owned();
                 self.preview_workspace_file(cwd, path, line);
+                return Ok(json!({"tabId": self.active_file_tab()}));
             }
             "vibe" => match p["enabled"].as_bool() {
                 Some(false) if self.vibe.is_running() => self.exit_vibe_mode(ctx),

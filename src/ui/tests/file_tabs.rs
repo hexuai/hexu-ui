@@ -37,25 +37,29 @@ fn file_tab_renders_markdown_and_the_source_switch_applies_immediately() {
 
     let mut frame = |events| {
         let palette = state.palette;
-        ctx.run_ui(raw_input(events), |ui| {
+        let mut out = ctx.run_ui(raw_input(events), |ui| {
             crate::ui::file_tabs::show(ui, &mut state, &palette, &id);
-        })
+        });
+        out.textures_delta.clear();
+        out
     };
     let preview = frame(Vec::new());
     assert!(text_position(&preview.shapes, "Preview heading").is_some());
     assert!(text_position(&preview.shapes, "Example").is_some());
     let pos = text_position(&preview.shapes, "Source").unwrap();
-    let button = |pressed| Event::PointerButton {
+    let button = |pos, pressed| Event::PointerButton {
         pos,
         button: PointerButton::Primary,
         pressed,
         modifiers: Modifiers::NONE,
     };
-    frame(vec![Event::PointerMoved(pos), button(true)]);
-    frame(vec![button(false)]);
-    assert!(state.file_tabs.entries[0].source);
-
-    state.open_file_tab(cwd.to_string_lossy().into(), "README.md".into(), None);
+    frame(vec![Event::PointerMoved(pos), button(pos, true)]);
+    let source = frame(vec![button(pos, false)]);
+    assert!(text_position(&source.shapes, "# Preview heading").is_some());
+    let pos = text_position(&source.shapes, "Preview").unwrap();
+    frame(vec![Event::PointerMoved(pos), button(pos, true)]);
+    let rendered = frame(vec![button(pos, false)]);
+    assert!(text_position(&rendered.shapes, "Preview heading").is_some());
     assert!(!state.file_tabs.entries[0].source);
     state.open_file_tab(
         cwd.to_string_lossy().into(),

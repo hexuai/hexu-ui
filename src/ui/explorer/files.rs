@@ -1669,18 +1669,20 @@ mod tests {
             ("README.md", false), ("Guide.markdown", false), ("Notes.mdx", false),
             ("main.rs", true), ("data.json", true), ("photo.png", true),
         ] {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 apply_files_action(ui, &mut state, "/repo", Some(FilesAction::Preview(path.into())));
             });
+            out.textures_delta.clear();
             let tab = state.file_tabs.entries.last().unwrap();
             assert_eq!(state.active_file_tab(), Some(tab.id.as_str()));
             assert_eq!(tab.title(), path);
             assert_eq!(tab.source, source);
             names.push(tab.id.clone());
         }
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             apply_files_action(ui, &mut state, "/repo", Some(FilesAction::Preview("./README.md".into())));
         });
+        out.textures_delta.clear();
         assert_eq!(state.active_file_tab(), Some(names[0].as_str()));
         assert_eq!(state.file_tabs.entries.len(), names.len());
         assert!(state.explorer.preview_path.is_none());

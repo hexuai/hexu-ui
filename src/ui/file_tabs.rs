@@ -40,6 +40,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette, id: &str) {
         return;
     };
     if let Some(preview) = &mut load.preview {
+        let requests = Default::default();
         let refresh = ui
             .push_id(id, |ui| {
                 crate::markdown::show_file_preview(
@@ -53,9 +54,16 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette, id: &str) {
                     remote_image
                         .as_ref()
                         .and_then(|path| state.remote_images.get(path)),
+                    remote.then_some(crate::media::DaemonImages {
+                        cache: &state.remote_images,
+                        requests: &requests,
+                    }),
                 )
             })
             .inner;
+        for path in requests.into_inner() {
+            state.request_remote_image(&path);
+        }
         if refresh {
             if let Some(path) = &remote_image
                 && !matches!(

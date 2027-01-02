@@ -846,6 +846,7 @@ pub(crate) fn show_file_preview(
     remote: bool,
     revision: u64,
     image: Option<&crate::state::RemoteImageState>,
+    images: Option<crate::media::DaemonImages<'_>>,
 ) -> bool {
     let ctx = ui.ctx().clone();
     let path = tab.path.clone();
@@ -1077,7 +1078,7 @@ pub(crate) fn show_file_preview(
                             .inner_margin(Margin::symmetric(gutter.round() as i8, 20))
                             .show(ui, |ui| {
                                 let cwd = path.parent().and_then(|parent| parent.to_str());
-                                document.render(ui, &p.on_card(), style, cwd);
+                                document.render_with_images(ui, &p.on_card(), style, cwd, None, images);
                             });
                     });
                 // How far the reader is, on the rule under the bar.

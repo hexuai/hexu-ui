@@ -1082,14 +1082,14 @@ mod tests {
             preview.load_local(&ctx, opened_path);
             crate::markdown::wait_for_file_preview_worker();
             let out = run_frame(&ctx, &mut time, vec![], |ui| {
-                crate::markdown::show_file_preview(ui, &p, style, &mut tab, &mut preview, false, 0, None);
+                crate::markdown::show_file_preview(ui, &p, style, &mut tab, &mut preview, false, 0, None, None);
             });
             assert!(
                 find_text_containing(&out, "Line number 10 content").is_some(),
                 "file preview should display line 10 in source view on the opening frame",
             );
             let out = run_frame(&ctx, &mut time, vec![], |ui| {
-                crate::markdown::show_file_preview(ui, &p, style, &mut tab, &mut preview, false, 0, None);
+                crate::markdown::show_file_preview(ui, &p, style, &mut tab, &mut preview, false, 0, None, None);
             });
             assert!(
                 find_text_containing(&out, "Line number 10 content").is_some(),
