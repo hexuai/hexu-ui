@@ -27,7 +27,8 @@ runs:
             tmp=$(mktemp "$tools_dir/zig.XXXXXX")
             trap 'rm -f -- "$tmp"' EXIT
             curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-              --connect-timeout 15 --max-time 180 --retry-max-time 180 \
+              --connect-timeout 15 --max-time 360 --retry-max-time 420 \
+              --speed-limit 1024 --speed-time 45 \
               "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o "$tmp"
             printf '%s  %s\n' "$zig_sha256" "$tmp" | sha256sum --check
             mv -f "$tmp" "$archive"
