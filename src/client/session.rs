@@ -261,9 +261,21 @@ pub(super) fn handle_inbound_session_value(
         }
         "status" => {
             let status_kind = payload.get("status").and_then(Value::as_str).unwrap_or("");
+            if status_kind == "daemon_handover" {
+                requests.handover_pending = true;
+                requests.handover_retry_after_ms = Some(
+                    payload
+                        .get("retryAfterMs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                );
+                return None;
+            }
             if status_kind == "server_info"
                 && let Ok(info) = serde_json::from_value::<ServerInfo>(payload.clone())
             {
+                requests.handover_pending = false;
+                requests.handover_retry_after_ms = None;
                 requests.turbopaseo_version = info.wire_protocol_version();
                 requests.pending_shm_fd_pass = info.tp3_shm.as_ref().is_some_and(|s| s.fd_pass);
                 requests.pending_shm_path = info

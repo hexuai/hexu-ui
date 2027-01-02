@@ -117,6 +117,8 @@ pub(super) struct Requests {
     pub(super) pinned_daemon_public_key_b64: Option<String>,
     pub(super) handshake_failure: Option<String>,
     pub(super) handshake_accepted: bool,
+    pub(super) handover_pending: bool,
+    pub(super) handover_retry_after_ms: Option<u64>,
     pub(super) plugin_storage: bool,
     pub(super) checkout_status_requests: HashMap<String, String>,
     pub(super) diff: Option<DiffRead>,
