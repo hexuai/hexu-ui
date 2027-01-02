@@ -25,6 +25,19 @@ pub mod limits {
     pub const MAX_STEPS: usize = 32;
     pub const MAX_KV_ITEMS: usize = 128;
     pub const MAX_GRID_CARDS: usize = 24;
+    pub const MAX_PROGRESS_SEGMENTS: usize = 16;
+    pub const MAX_STATUS_ITEMS: usize = 512;
+    pub const MAX_STATUS_FILTERS: usize = 24;
+    pub const MAX_STREAM_LINES: usize = 2_000;
+    pub const MAX_STREAM_LINE_LEN: usize = 1_024;
+    pub const MAX_STREAM_TAG_LEN: usize = 32;
+    pub const MAX_CHECKLIST_GROUPS: usize = 64;
+    pub const MAX_CHECKLIST_ITEMS: usize = 512;
+    pub const MAX_ACTION_BUTTONS: usize = 16;
+    pub const MAX_FORM_FIELDS: usize = 64;
+    pub const MAX_SELECT_OPTIONS: usize = 64;
+    pub const MAX_COMMAND_LEN: usize = 4_096;
+    pub const MAX_BADGE_ITEMS: usize = 32;
     pub const MAX_LABEL_LEN: usize = 256;
     pub const MAX_ANNOTATION_LEN: usize = 512;
     pub const MIN_PLOT_HEIGHT: f32 = 80.0;
@@ -159,6 +172,77 @@ pub enum CellAlign {
     Left,
     Right,
     Center,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    #[default]
+    Pending,
+    Running,
+    Pass,
+    Fail,
+    Conflict,
+    Timeout,
+    Skip,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamLineKind {
+    #[default]
+    Normal,
+    Reasoning,
+    Tool,
+    #[serde(alias = "diffAdd")]
+    DiffAdd,
+    #[serde(alias = "diffDel")]
+    DiffDel,
+    Error,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormFieldKind {
+    #[default]
+    Toggle,
+    Slider,
+    Number,
+    Select,
+    Text,
+    Password,
+}
+
+/// Typed value carried by interactive form fields and [`ElementEvent::FieldChanged`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FieldValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+impl FieldValue {
+    /// Formats the field value into a stable wire string for plugin RPC input callbacks.
+    pub fn to_wire_string(&self) -> String {
+        match self {
+            Self::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
+            Self::Number(n) => {
+                if !n.is_finite() {
+                    "0".to_owned()
+                } else if n.fract().abs() < 1e-9 && n.abs() < 1e15 {
+                    format!("{}", n.round() as i64)
+                } else {
+                    format!("{n:.6}")
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_owned()
+                }
+            }
+            Self::Text(s) => s.clone(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,6 +1201,1069 @@ pub struct TabMeta {
 }
 
 // ---------------------------------------------------------------------------
+// 9. SegmentedProgress
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProgressSegment {
+    pub id: String,
+    pub label: String,
+    pub value: f64,
+    pub tone: SemanticTone,
+    pub color: Option<String>,
+    pub detail: String,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SegmentedProgressSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub subtitle: String,
+    pub caption: String,
+    pub total: Option<f64>,
+    pub segments: Vec<ProgressSegment>,
+    #[serde(default = "default_true")]
+    pub show_legend: bool,
+    pub bar_height: f32,
+    pub blocks: Option<usize>,
+}
+
+impl Default for SegmentedProgressSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            title: String::new(),
+            subtitle: String::new(),
+            caption: String::new(),
+            total: None,
+            segments: Vec::new(),
+            show_legend: true,
+            bar_height: 10.0,
+            blocks: None,
+        }
+    }
+}
+
+impl SegmentedProgressSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        if self.segments.len() > limits::MAX_PROGRESS_SEGMENTS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated progress segments from {} to {}",
+                self.segments.len(),
+                limits::MAX_PROGRESS_SEGMENTS
+            ));
+        }
+
+        let mut segments = Vec::with_capacity(self.segments.len().min(limits::MAX_PROGRESS_SEGMENTS));
+        for seg in self.segments.iter().take(limits::MAX_PROGRESS_SEGMENTS) {
+            let value = if seg.value.is_finite() && seg.value >= 0.0 {
+                seg.value
+            } else {
+                report.dropped_points += 1;
+                0.0
+            };
+            segments.push(ProgressSegment {
+                id: clamp_str(&seg.id, limits::MAX_LABEL_LEN),
+                label: clamp_str(&seg.label, limits::MAX_LABEL_LEN),
+                value,
+                tone: seg.tone,
+                color: seg.color.as_deref().map(|c| clamp_str(c, 32)),
+                detail: clamp_str(&seg.detail, limits::MAX_ANNOTATION_LEN),
+                action_id: clamp_str(&seg.action_id, limits::MAX_LABEL_LEN),
+            });
+        }
+
+        let total = match self.total {
+            Some(v) if v.is_finite() && v > 0.0 => Some(v),
+            Some(_) => {
+                report.dropped_points += 1;
+                None
+            }
+            None => None,
+        };
+        let bar_height = if self.bar_height.is_finite() && self.bar_height > 0.0 {
+            self.bar_height.clamp(4.0, 28.0)
+        } else {
+            10.0
+        };
+
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                subtitle: clamp_str(&self.subtitle, limits::MAX_ANNOTATION_LEN),
+                caption: clamp_str(&self.caption, limits::MAX_LABEL_LEN),
+                total,
+                segments,
+                show_legend: self.show_legend,
+                bar_height,
+                blocks: self.blocks.map(|b| b.clamp(2, 64)),
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. StatusGrid
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusFilterChip {
+    pub id: String,
+    pub label: String,
+    pub status: Option<ItemStatus>,
+    pub count: Option<usize>,
+    pub tone: Option<SemanticTone>,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusGridItem {
+    pub id: String,
+    pub name: String,
+    pub status: ItemStatus,
+    pub tone: Option<SemanticTone>,
+    pub badge: String,
+    pub count: Option<u32>,
+    pub detail: String,
+    pub group: String,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusGridSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub subtitle: String,
+    pub columns: usize,
+    pub active_filter: String,
+    pub filters: Vec<StatusFilterChip>,
+    pub items: Vec<StatusGridItem>,
+    pub empty_text: String,
+}
+
+impl Default for StatusGridSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            title: String::new(),
+            subtitle: String::new(),
+            columns: 0,
+            active_filter: String::new(),
+            filters: Vec::new(),
+            items: Vec::new(),
+            empty_text: "No matching items".to_owned(),
+        }
+    }
+}
+
+impl StatusGridSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        if self.filters.len() > limits::MAX_STATUS_FILTERS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated status filters from {} to {}",
+                self.filters.len(),
+                limits::MAX_STATUS_FILTERS
+            ));
+        }
+        if self.items.len() > limits::MAX_STATUS_ITEMS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated status items from {} to {}",
+                self.items.len(),
+                limits::MAX_STATUS_ITEMS
+            ));
+        }
+
+        let filters = self
+            .filters
+            .iter()
+            .take(limits::MAX_STATUS_FILTERS)
+            .map(|f| StatusFilterChip {
+                id: clamp_str(&f.id, 64),
+                label: clamp_str(&f.label, 64),
+                status: f.status,
+                count: f.count,
+                tone: f.tone,
+                action_id: clamp_str(&f.action_id, limits::MAX_LABEL_LEN),
+            })
+            .collect();
+
+        let items = self
+            .items
+            .iter()
+            .take(limits::MAX_STATUS_ITEMS)
+            .map(|it| StatusGridItem {
+                id: clamp_str(&it.id, limits::MAX_LABEL_LEN),
+                name: clamp_str(&it.name, limits::MAX_LABEL_LEN),
+                status: it.status,
+                tone: it.tone,
+                badge: clamp_str(&it.badge, 32),
+                count: it.count,
+                detail: clamp_str(&it.detail, limits::MAX_ANNOTATION_LEN),
+                group: clamp_str(&it.group, 64),
+                action_id: clamp_str(&it.action_id, limits::MAX_LABEL_LEN),
+            })
+            .collect();
+
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                subtitle: clamp_str(&self.subtitle, limits::MAX_ANNOTATION_LEN),
+                columns: self.columns.min(12),
+                active_filter: clamp_str(&self.active_filter, 64),
+                filters,
+                items,
+                empty_text: clamp_str(&self.empty_text, limits::MAX_LABEL_LEN),
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. StreamFeed
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StreamLine {
+    pub id: String,
+    pub tag: String,
+    pub tag_tone: Option<SemanticTone>,
+    pub tag_color: Option<String>,
+    pub kind: StreamLineKind,
+    pub text: String,
+    pub repeat_count: u32,
+    pub timestamp: String,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StreamFeedSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub banner: String,
+    pub banner_tone: SemanticTone,
+    pub banner_action_id: String,
+    pub lines: Vec<StreamLine>,
+    #[serde(default = "default_true")]
+    pub searchable: bool,
+    #[serde(default = "default_true")]
+    pub show_pause_toggle: bool,
+    #[serde(default = "default_true")]
+    pub follow_tail: bool,
+    pub gutter_width: f32,
+    pub max_height: f32,
+    pub empty_text: String,
+}
+
+impl Default for StreamFeedSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            title: String::new(),
+            banner: String::new(),
+            banner_tone: SemanticTone::Warning,
+            banner_action_id: String::new(),
+            lines: Vec::new(),
+            searchable: true,
+            show_pause_toggle: true,
+            follow_tail: true,
+            gutter_width: 76.0,
+            max_height: 300.0,
+            empty_text: "No log lines yet".to_owned(),
+        }
+    }
+}
+
+impl StreamFeedSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        let slice = if self.lines.len() > limits::MAX_STREAM_LINES {
+            report.truncated = true;
+            report.warn(format!(
+                "Trimmed stream feed from {} to latest {} lines",
+                self.lines.len(),
+                limits::MAX_STREAM_LINES
+            ));
+            &self.lines[self.lines.len() - limits::MAX_STREAM_LINES..]
+        } else {
+            &self.lines[..]
+        };
+
+        let lines = slice
+            .iter()
+            .map(|ln| {
+                let text = clamp_str(&ln.text, limits::MAX_STREAM_LINE_LEN);
+                if text.len() < ln.text.len() {
+                    report.truncated = true;
+                }
+                StreamLine {
+                    id: clamp_str(&ln.id, limits::MAX_LABEL_LEN),
+                    tag: clamp_str(&ln.tag, limits::MAX_STREAM_TAG_LEN),
+                    tag_tone: ln.tag_tone,
+                    tag_color: ln.tag_color.as_deref().map(|c| clamp_str(c, 32)),
+                    kind: ln.kind,
+                    text,
+                    repeat_count: ln.repeat_count,
+                    timestamp: clamp_str(&ln.timestamp, 32),
+                    action_id: clamp_str(&ln.action_id, limits::MAX_LABEL_LEN),
+                }
+            })
+            .collect();
+
+        let gutter_width = if self.gutter_width.is_finite() && self.gutter_width > 0.0 {
+            self.gutter_width.clamp(36.0, 180.0)
+        } else {
+            76.0
+        };
+        let max_height = if self.max_height.is_finite() && self.max_height > 0.0 {
+            self.max_height.clamp(100.0, 960.0)
+        } else {
+            300.0
+        };
+
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                banner: clamp_str(&self.banner, limits::MAX_LABEL_LEN),
+                banner_tone: self.banner_tone,
+                banner_action_id: clamp_str(&self.banner_action_id, limits::MAX_LABEL_LEN),
+                lines,
+                searchable: self.searchable,
+                show_pause_toggle: self.show_pause_toggle,
+                follow_tail: self.follow_tail,
+                gutter_width,
+                max_height,
+                empty_text: clamp_str(&self.empty_text, limits::MAX_LABEL_LEN),
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 12. ChecklistTree
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChecklistItem {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub checked: bool,
+    pub badge: String,
+    pub badge_tone: SemanticTone,
+    pub disabled: bool,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChecklistGroup {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub expanded: bool,
+    pub items: Vec<ChecklistItem>,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChecklistTreeSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub subtitle: String,
+    pub groups: Vec<ChecklistGroup>,
+    #[serde(default = "default_true")]
+    pub searchable: bool,
+    pub search_placeholder: String,
+    pub max_height: f32,
+}
+
+impl Default for ChecklistTreeSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            title: String::new(),
+            subtitle: String::new(),
+            groups: Vec::new(),
+            searchable: true,
+            search_placeholder: "Filter items...".to_owned(),
+            max_height: 320.0,
+        }
+    }
+}
+
+impl ChecklistTreeSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        if self.groups.len() > limits::MAX_CHECKLIST_GROUPS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated checklist groups from {} to {}",
+                self.groups.len(),
+                limits::MAX_CHECKLIST_GROUPS
+            ));
+        }
+
+        let mut remaining_items = limits::MAX_CHECKLIST_ITEMS;
+        let mut groups = Vec::with_capacity(self.groups.len().min(limits::MAX_CHECKLIST_GROUPS));
+        for grp in self.groups.iter().take(limits::MAX_CHECKLIST_GROUPS) {
+            if grp.items.len() > remaining_items {
+                report.truncated = true;
+            }
+            let take_n = grp.items.len().min(remaining_items);
+            remaining_items = remaining_items.saturating_sub(take_n);
+            let items = grp
+                .items
+                .iter()
+                .take(take_n)
+                .map(|it| ChecklistItem {
+                    id: clamp_str(&it.id, limits::MAX_LABEL_LEN),
+                    label: clamp_str(&it.label, limits::MAX_LABEL_LEN),
+                    description: clamp_str(&it.description, limits::MAX_ANNOTATION_LEN),
+                    checked: it.checked,
+                    badge: clamp_str(&it.badge, 32),
+                    badge_tone: it.badge_tone,
+                    disabled: it.disabled,
+                    action_id: clamp_str(&it.action_id, limits::MAX_LABEL_LEN),
+                })
+                .collect();
+            groups.push(ChecklistGroup {
+                id: clamp_str(&grp.id, limits::MAX_LABEL_LEN),
+                label: clamp_str(&grp.label, limits::MAX_LABEL_LEN),
+                description: clamp_str(&grp.description, limits::MAX_ANNOTATION_LEN),
+                expanded: grp.expanded,
+                items,
+                action_id: clamp_str(&grp.action_id, limits::MAX_LABEL_LEN),
+            });
+        }
+
+        let max_height = if self.max_height.is_finite() && self.max_height > 0.0 {
+            self.max_height.clamp(100.0, 960.0)
+        } else {
+            320.0
+        };
+
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                subtitle: clamp_str(&self.subtitle, limits::MAX_ANNOTATION_LEN),
+                groups,
+                searchable: self.searchable,
+                search_placeholder: clamp_str(&self.search_placeholder, 128),
+                max_height,
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. ActionBar
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ActionButtonSpec {
+    pub id: String,
+    pub label: String,
+    pub tone: SemanticTone,
+    pub icon: Option<String>,
+    pub action_id: String,
+    pub disabled: bool,
+    pub disabled_reason: String,
+    pub tooltip: String,
+    pub confirm_title: String,
+    pub confirm_body: String,
+    pub confirm_label: String,
+    pub confirm_token: Option<String>,
+}
+
+impl ActionButtonSpec {
+    pub fn requires_confirm(&self) -> bool {
+        !self.confirm_title.is_empty()
+            || !self.confirm_body.is_empty()
+            || self.confirm_token.as_deref().is_some_and(|t| !t.is_empty())
+    }
+
+    pub fn sanitized(&self) -> Self {
+        Self {
+            id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+            label: clamp_str(&self.label, limits::MAX_LABEL_LEN),
+            tone: self.tone,
+            icon: self.icon.as_deref().map(|s| clamp_str(s, 64)),
+            action_id: clamp_str(&self.action_id, limits::MAX_LABEL_LEN),
+            disabled: self.disabled,
+            disabled_reason: clamp_str(&self.disabled_reason, limits::MAX_ANNOTATION_LEN),
+            tooltip: clamp_str(&self.tooltip, limits::MAX_ANNOTATION_LEN),
+            confirm_title: clamp_str(&self.confirm_title, limits::MAX_LABEL_LEN),
+            confirm_body: clamp_str(&self.confirm_body, limits::MAX_ANNOTATION_LEN),
+            confirm_label: clamp_str(&self.confirm_label, 64),
+            confirm_token: self
+                .confirm_token
+                .as_deref()
+                .map(|t| clamp_str(t, limits::MAX_LABEL_LEN))
+                .filter(|t| !t.is_empty()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ActionBarSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub align_right: bool,
+    pub buttons: Vec<ActionButtonSpec>,
+}
+
+impl ActionBarSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        if self.buttons.len() > limits::MAX_ACTION_BUTTONS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated action bar buttons from {} to {}",
+                self.buttons.len(),
+                limits::MAX_ACTION_BUTTONS
+            ));
+        }
+        let buttons = self
+            .buttons
+            .iter()
+            .take(limits::MAX_ACTION_BUTTONS)
+            .map(ActionButtonSpec::sanitized)
+            .collect();
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                align_right: self.align_right,
+                buttons,
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14. ControlForm
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SelectOptionSpec {
+    pub value: String,
+    pub label: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FormFieldSpec {
+    pub id: String,
+    pub kind: FormFieldKind,
+    pub label: String,
+    pub description: String,
+    pub action_id: String,
+    pub disabled: bool,
+    pub disabled_reason: String,
+    pub checked: bool,
+    pub use_checkbox: bool,
+    pub number: f64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub unit: String,
+    pub readout: String,
+    pub text: String,
+    pub placeholder: String,
+    pub options: Vec<SelectOptionSpec>,
+    pub error: String,
+    pub value: Option<FieldValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ControlFormSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub subtitle: String,
+    pub columns: usize,
+    pub fields: Vec<FormFieldSpec>,
+}
+
+impl Default for ControlFormSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            title: String::new(),
+            subtitle: String::new(),
+            columns: 1,
+            fields: Vec::new(),
+        }
+    }
+}
+
+impl ControlFormSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        if self.fields.len() > limits::MAX_FORM_FIELDS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated control form fields from {} to {}",
+                self.fields.len(),
+                limits::MAX_FORM_FIELDS
+            ));
+        }
+
+        let mut fields = Vec::with_capacity(self.fields.len().min(limits::MAX_FORM_FIELDS));
+        for f in self.fields.iter().take(limits::MAX_FORM_FIELDS) {
+            if f.options.len() > limits::MAX_SELECT_OPTIONS {
+                report.truncated = true;
+                report.warn(format!(
+                    "Truncated select options for '{}' from {} to {}",
+                    f.id,
+                    f.options.len(),
+                    limits::MAX_SELECT_OPTIONS
+                ));
+            }
+            let options: Vec<SelectOptionSpec> = f
+                .options
+                .iter()
+                .take(limits::MAX_SELECT_OPTIONS)
+                .map(|opt| SelectOptionSpec {
+                    value: clamp_str(&opt.value, limits::MAX_LABEL_LEN),
+                    label: clamp_str(&opt.label, limits::MAX_LABEL_LEN),
+                    detail: clamp_str(&opt.detail, limits::MAX_ANNOTATION_LEN),
+                })
+                .collect();
+
+            let mut min = f.min.filter(|v| v.is_finite());
+            let mut max = f.max.filter(|v| v.is_finite());
+            if f.min.is_some() && min.is_none() {
+                report.dropped_points += 1;
+            }
+            if f.max.is_some() && max.is_none() {
+                report.dropped_points += 1;
+            }
+            if let (Some(lo), Some(hi)) = (min, max)
+                && lo > hi
+            {
+                min = Some(hi);
+                max = Some(lo);
+            }
+            let step = match f.step {
+                Some(s) if s.is_finite() && s > 0.0 => Some(s),
+                Some(_) => {
+                    report.dropped_points += 1;
+                    None
+                }
+                None => None,
+            };
+
+            let checked = match &f.value {
+                Some(FieldValue::Bool(b)) => *b,
+                _ => f.checked,
+            };
+            let raw_num = match &f.value {
+                Some(FieldValue::Number(n)) => *n,
+                _ => f.number,
+            };
+            let mut number = if raw_num.is_finite() {
+                raw_num
+            } else {
+                report.dropped_points += 1;
+                min.unwrap_or(0.0)
+            };
+            if let Some(lo) = min {
+                number = number.max(lo);
+            }
+            if let Some(hi) = max {
+                number = number.min(hi);
+            }
+
+            let raw_text = match &f.value {
+                Some(FieldValue::Text(s)) => s.as_str(),
+                _ => f.text.as_str(),
+            };
+            let text = clamp_str(raw_text, limits::MAX_ANNOTATION_LEN);
+
+            fields.push(FormFieldSpec {
+                id: clamp_str(&f.id, limits::MAX_LABEL_LEN),
+                kind: f.kind,
+                label: clamp_str(&f.label, limits::MAX_LABEL_LEN),
+                description: clamp_str(&f.description, limits::MAX_ANNOTATION_LEN),
+                action_id: clamp_str(&f.action_id, limits::MAX_LABEL_LEN),
+                disabled: f.disabled,
+                disabled_reason: clamp_str(&f.disabled_reason, limits::MAX_ANNOTATION_LEN),
+                checked,
+                use_checkbox: f.use_checkbox,
+                number,
+                min,
+                max,
+                step,
+                unit: clamp_str(&f.unit, 32),
+                readout: clamp_str(&f.readout, 64),
+                text,
+                placeholder: clamp_str(&f.placeholder, limits::MAX_LABEL_LEN),
+                options,
+                error: clamp_str(&f.error, limits::MAX_ANNOTATION_LEN),
+                value: None,
+            });
+        }
+
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                subtitle: clamp_str(&self.subtitle, limits::MAX_ANNOTATION_LEN),
+                columns: self.columns.clamp(1, 3),
+                fields,
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 15. CommandPreview
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CommandPreviewSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub prompt_prefix: String,
+    pub command: String,
+    pub summary: String,
+    pub blocked_reason: String,
+    #[serde(default = "default_true")]
+    pub show_copy: bool,
+    pub copy_action_id: String,
+    pub actions: Vec<ActionButtonSpec>,
+}
+
+impl Default for CommandPreviewSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            title: String::new(),
+            prompt_prefix: "$".to_owned(),
+            command: String::new(),
+            summary: String::new(),
+            blocked_reason: String::new(),
+            show_copy: true,
+            copy_action_id: String::new(),
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl CommandPreviewSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        let command = clamp_str(&self.command, limits::MAX_COMMAND_LEN);
+        if command.len() < self.command.len() {
+            report.truncated = true;
+            report.warn("Truncated command preview to max length");
+        }
+        if self.actions.len() > limits::MAX_ACTION_BUTTONS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated command preview actions from {} to {}",
+                self.actions.len(),
+                limits::MAX_ACTION_BUTTONS
+            ));
+        }
+        let actions = self
+            .actions
+            .iter()
+            .take(limits::MAX_ACTION_BUTTONS)
+            .map(ActionButtonSpec::sanitized)
+            .collect();
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                prompt_prefix: clamp_str(&self.prompt_prefix, 16),
+                command,
+                summary: clamp_str(&self.summary, limits::MAX_ANNOTATION_LEN),
+                blocked_reason: clamp_str(&self.blocked_reason, limits::MAX_ANNOTATION_LEN * 2),
+                show_copy: self.show_copy,
+                copy_action_id: clamp_str(&self.copy_action_id, limits::MAX_LABEL_LEN),
+                actions,
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 16. SecretField (Vault / SecretRef masked credential row)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SecretFieldSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub label: String,
+    /// Masked representation (e.g. "••••••••••••") or host-gated display text.
+    /// Unrevealed specs must never carry raw plaintext secrets.
+    pub masked_display: String,
+    /// Non-secret URI reference (e.g. "pass://Agent-Vault/stripe/api_key").
+    pub secret_ref: String,
+    pub copy_action_id: String,
+    pub reveal_action_id: Option<String>,
+    pub auto_clear_secs: Option<u32>,
+    pub hint: Option<String>,
+}
+
+impl SecretFieldSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        let auto_clear_secs = match self.auto_clear_secs {
+            Some(0) => {
+                report.dropped_points += 1;
+                None
+            }
+            Some(s) if s > 3600 => {
+                report.truncated = true;
+                Some(3600)
+            }
+            other => other,
+        };
+        let reveal_action_id = self
+            .reveal_action_id
+            .as_deref()
+            .map(|s| clamp_str(s, limits::MAX_LABEL_LEN))
+            .filter(|s| !s.is_empty());
+        let hint = self
+            .hint
+            .as_deref()
+            .map(|s| clamp_str(s, limits::MAX_ANNOTATION_LEN))
+            .filter(|s| !s.is_empty());
+
+        let masked = clamp_str(&self.masked_display, limits::MAX_LABEL_LEN);
+        if masked.len() < self.masked_display.len() {
+            report.truncated = true;
+        }
+        let secret_ref = clamp_str(&self.secret_ref, limits::MAX_ANNOTATION_LEN);
+        if secret_ref.len() < self.secret_ref.len() {
+            report.truncated = true;
+        }
+
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                label: clamp_str(&self.label, limits::MAX_LABEL_LEN),
+                masked_display: masked,
+                secret_ref,
+                copy_action_id: clamp_str(&self.copy_action_id, limits::MAX_LABEL_LEN),
+                reveal_action_id,
+                auto_clear_secs,
+                hint,
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 17. CountdownCode (Rotating TOTP / time-bounded code)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CountdownCodeSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub label: String,
+    pub code_display: String,
+    pub period_secs: u32,
+    pub expires_at_ms: u64,
+    pub copy_action_id: Option<String>,
+    pub refresh_action_id: Option<String>,
+}
+
+impl Default for CountdownCodeSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            revision: None,
+            label: String::new(),
+            code_display: String::new(),
+            period_secs: 30,
+            expires_at_ms: 0,
+            copy_action_id: None,
+            refresh_action_id: None,
+        }
+    }
+}
+
+impl CountdownCodeSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        let period_secs = if self.period_secs == 0 {
+            report.dropped_points += 1;
+            30
+        } else if self.period_secs > 86_400 {
+            report.truncated = true;
+            86_400
+        } else {
+            self.period_secs
+        };
+        let code_display = clamp_str(&self.code_display, 64);
+        if code_display.len() < self.code_display.len() {
+            report.truncated = true;
+        }
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                label: clamp_str(&self.label, limits::MAX_LABEL_LEN),
+                code_display,
+                period_secs,
+                expires_at_ms: self.expires_at_ms,
+                copy_action_id: self
+                    .copy_action_id
+                    .as_deref()
+                    .map(|s| clamp_str(s, limits::MAX_LABEL_LEN))
+                    .filter(|s| !s.is_empty()),
+                refresh_action_id: self
+                    .refresh_action_id
+                    .as_deref()
+                    .map(|s| clamp_str(s, limits::MAX_LABEL_LEN))
+                    .filter(|s| !s.is_empty()),
+            },
+            report,
+        )
+    }
+
+    /// Computes remaining milliseconds and remaining progress fraction in `[0.0, 1.0]`
+    /// relative to `now_ms`.
+    pub fn remaining_at(&self, now_ms: u64) -> (u64, f32) {
+        let rem_ms = self.expires_at_ms.saturating_sub(now_ms);
+        let period_ms = u64::from(self.period_secs.max(1)).saturating_mul(1_000);
+        let frac = (rem_ms as f64 / period_ms as f64).clamp(0.0, 1.0) as f32;
+        (rem_ms, frac)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 18. BadgeRow (Compact semantic status / permission chips)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BadgeItem {
+    pub label: String,
+    pub tone: SemanticTone,
+    pub detail: Option<String>,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BadgeRowSpec {
+    pub id: String,
+    #[serde(alias = "baseRevision")]
+    pub revision: Option<u64>,
+    pub title: String,
+    pub items: Vec<BadgeItem>,
+}
+
+impl BadgeRowSpec {
+    pub fn sanitized(&self) -> (Self, ValidationReport) {
+        let mut report = ValidationReport::default();
+        if self.items.len() > limits::MAX_BADGE_ITEMS {
+            report.truncated = true;
+            report.warn(format!(
+                "Truncated badge row items from {} to {}",
+                self.items.len(),
+                limits::MAX_BADGE_ITEMS
+            ));
+        }
+        let items = self
+            .items
+            .iter()
+            .take(limits::MAX_BADGE_ITEMS)
+            .map(|it| BadgeItem {
+                label: clamp_str(&it.label, 96),
+                tone: it.tone,
+                detail: it
+                    .detail
+                    .as_deref()
+                    .map(|d| clamp_str(d, limits::MAX_ANNOTATION_LEN))
+                    .filter(|d| !d.is_empty()),
+                action_id: clamp_str(&it.action_id, limits::MAX_LABEL_LEN),
+            })
+            .collect();
+        (
+            Self {
+                id: clamp_str(&self.id, limits::MAX_LABEL_LEN),
+                revision: self.revision,
+                title: clamp_str(&self.title, limits::MAX_LABEL_LEN),
+                items,
+            },
+            report,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unified ElementSpec (used by Visual Ask & standalone library callers)
 // ---------------------------------------------------------------------------
 
@@ -1151,6 +2298,26 @@ pub enum ElementSpec {
     Stepper(StepperSpec),
     #[serde(alias = "diffStrip")]
     DiffStrip(DiffStripSpec),
+    #[serde(alias = "segmentedProgress")]
+    SegmentedProgress(SegmentedProgressSpec),
+    #[serde(alias = "statusGrid")]
+    StatusGrid(StatusGridSpec),
+    #[serde(alias = "streamFeed")]
+    StreamFeed(StreamFeedSpec),
+    #[serde(alias = "checklistTree")]
+    ChecklistTree(ChecklistTreeSpec),
+    #[serde(alias = "actionBar")]
+    ActionBar(ActionBarSpec),
+    #[serde(alias = "controlForm")]
+    ControlForm(ControlFormSpec),
+    #[serde(alias = "commandPreview")]
+    CommandPreview(CommandPreviewSpec),
+    #[serde(alias = "secretField")]
+    SecretField(SecretFieldSpec),
+    #[serde(alias = "countdownCode")]
+    CountdownCode(CountdownCodeSpec),
+    #[serde(alias = "badgeRow")]
+    BadgeRow(BadgeRowSpec),
     Split {
         #[serde(default = "default_split_ratio")]
         ratio: f32,
@@ -1190,11 +2357,22 @@ impl Default for ElementTab {
 }
 
 /// Interactive event emitted by an element during rendering.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ElementEvent {
     #[default]
     None,
-    Action(String),
+    #[serde(rename_all = "camelCase")]
+    Action {
+        action_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_mutation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm_token: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     PointSelected {
         element_id: String,
         series_index: usize,
@@ -1204,6 +2382,7 @@ pub enum ElementEvent {
         label: String,
         action_id: String,
     },
+    #[serde(rename_all = "camelCase")]
     BarSelected {
         element_id: String,
         bar_index: usize,
@@ -1211,33 +2390,99 @@ pub enum ElementEvent {
         value: f64,
         action_id: String,
     },
+    #[serde(rename_all = "camelCase")]
     CellSelected {
         element_id: String,
         row: usize,
         col: usize,
         value: Option<f64>,
     },
+    #[serde(rename_all = "camelCase")]
     RowSelected {
         element_id: String,
         row_id: String,
         action_id: String,
     },
+    #[serde(rename_all = "camelCase")]
     TabSelected {
         element_id: String,
         tab_id: String,
         action_id: String,
     },
+    #[serde(rename_all = "camelCase")]
+    FieldChanged {
+        element_id: String,
+        field_id: String,
+        value: FieldValue,
+        action_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_revision: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_mutation_id: Option<String>,
+    },
 }
 
 impl ElementEvent {
+    pub fn action(action_id: impl Into<String>) -> Self {
+        Self::Action {
+            action_id: action_id.into(),
+            base_revision: None,
+            client_mutation_id: None,
+            confirm_token: None,
+        }
+    }
+
+    pub fn action_meta(
+        action_id: impl Into<String>,
+        base_revision: Option<u64>,
+        client_mutation_id: Option<String>,
+        confirm_token: Option<String>,
+    ) -> Self {
+        Self::Action {
+            action_id: action_id.into(),
+            base_revision,
+            client_mutation_id,
+            confirm_token,
+        }
+    }
+
     pub fn action_id(&self) -> Option<&str> {
         match self {
             Self::None | Self::CellSelected { .. } => None,
-            Self::Action(id)
+            Self::Action { action_id: id, .. }
             | Self::PointSelected { action_id: id, .. }
             | Self::BarSelected { action_id: id, .. }
             | Self::RowSelected { action_id: id, .. }
-            | Self::TabSelected { action_id: id, .. } => (!id.is_empty()).then_some(id.as_str()),
+            | Self::TabSelected { action_id: id, .. }
+            | Self::FieldChanged { action_id: id, .. } => (!id.is_empty()).then_some(id.as_str()),
+        }
+    }
+
+    pub fn base_revision(&self) -> Option<u64> {
+        match self {
+            Self::Action { base_revision, .. } | Self::FieldChanged { base_revision, .. } => {
+                *base_revision
+            }
+            _ => None,
+        }
+    }
+
+    pub fn client_mutation_id(&self) -> Option<&str> {
+        match self {
+            Self::Action {
+                client_mutation_id, ..
+            }
+            | Self::FieldChanged {
+                client_mutation_id, ..
+            } => client_mutation_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn confirm_token(&self) -> Option<&str> {
+        match self {
+            Self::Action { confirm_token, .. } => confirm_token.as_deref(),
+            _ => None,
         }
     }
 
@@ -1247,6 +2492,12 @@ impl ElementEvent {
 
     pub fn or(self, other: Self) -> Self {
         if self.is_some() { self } else { other }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        if !self.is_some() && other.is_some() {
+            *self = other;
+        }
     }
 }
 

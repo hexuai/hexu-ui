@@ -108,7 +108,7 @@ pub fn show(
                 state.active_tab = Some(tab_id);
                 action = WidgetAction::Changed;
             }
-            ElementEvent::Action(id) => {
+            ElementEvent::Action { action_id: id, .. } => {
                 state.selection = Some(ChartSelection {
                     kind: "action".to_owned(),
                     element_id: String::new(),
@@ -118,6 +118,27 @@ pub fn show(
                     series_index: None,
                     index: None,
                     value: None,
+                });
+                action = WidgetAction::Changed;
+            }
+            ElementEvent::FieldChanged {
+                element_id,
+                field_id,
+                value,
+                ..
+            } => {
+                state.selection = Some(ChartSelection {
+                    kind: "field".to_owned(),
+                    element_id,
+                    label: format!("{field_id}={}", value.to_wire_string()),
+                    x: None,
+                    y: None,
+                    series_index: None,
+                    index: None,
+                    value: match value {
+                        crate::ui::elements::model::FieldValue::Number(n) => Some(n),
+                        _ => None,
+                    },
                 });
                 action = WidgetAction::Changed;
             }
