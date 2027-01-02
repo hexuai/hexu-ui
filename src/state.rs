@@ -267,6 +267,8 @@ pub struct LanPairingState {
     pub adding_relay_hosts: HashSet<String>,
     pub relay_errors: HashMap<String, String>,
     pub manual_label: String,
+    /// The display name of the local daemon as typed, while its field has the focus.
+    pub name_draft: Option<String>,
     /// The saved host that the pasted pairing link repairs.
     pub repair_host: Option<String>,
     pub confirm_remove_host: Option<(String, String)>,
@@ -288,6 +290,7 @@ impl Default for LanPairingState {
             adding_relay_hosts: HashSet::new(),
             relay_errors: HashMap::new(),
             manual_label: String::new(),
+            name_draft: None,
             repair_host: None,
             confirm_remove_host: None,
         }

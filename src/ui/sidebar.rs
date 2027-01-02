@@ -4946,6 +4946,16 @@ pub(crate) fn saved_host_status(state: &AppState, host: &SavedHost) -> (bool, &'
     (current, status)
 }
 
+/// The dot color of a status of [`saved_host_status`].
+pub(super) fn host_status_color(p: &Palette, status: &str) -> egui::Color32 {
+    match status {
+        "Online" => p.status_success,
+        "Connecting" | "Reconnecting" => p.status_warning,
+        "Offline" => p.status_danger,
+        _ => p.dot_idle,
+    }
+}
+
 /// Whether the window is at the host, with its status color and display text.
 fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::Color32, String) {
     let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
@@ -4953,12 +4963,7 @@ fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::
     if settings::connect::needs_pairing_link(host) {
         return (current, p.status_warning, "Needs pairing link".to_owned());
     }
-    let dot = match status {
-        "Online" => p.status_success,
-        "Connecting" | "Reconnecting" => p.status_warning,
-        "Offline" => p.status_danger,
-        _ => p.dot_idle,
-    };
+    let dot = host_status_color(p, status);
     let detail = if host.is_relay || at_relay {
         format!("relay · {status}")
     } else if current
