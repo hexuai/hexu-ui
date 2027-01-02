@@ -14,6 +14,7 @@ mod explorer;
 pub(crate) mod files;
 mod forwarding;
 mod history;
+mod last_picks;
 pub(crate) mod index;
 mod permissions;
 mod plugins;
@@ -74,9 +75,9 @@ pub(crate) use timeline::{
 };
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
+pub(crate) use last_picks::{LastPick, starting_model, starting_mode, starting_thinking};
 pub(crate) use workspaces::{
     AddProjectState, AddProjectTab, NewWorkspaceDraft, WorkspaceArchiveSnapshot, WorkspacePlacement,
-    starting_thinking,
 };
 
 use crate::agent_data::AgentData;

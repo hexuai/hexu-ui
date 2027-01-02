@@ -278,12 +278,12 @@ fn agents(ui: &mut Ui, state: &mut AppState, targets: &[String]) {
         });
     }
     if let Some(model) = model {
-        state.request_set_model(&id, model);
+        state.request_set_model(&id, model, true);
     }
     if let Some(thinking) = thinking {
         state.request_set_thinking(&id, Some(thinking), true);
     }
     if let Some(mode) = mode {
-        state.request_set_mode(&id, mode);
+        state.request_set_mode(&id, mode, true);
     }
 }

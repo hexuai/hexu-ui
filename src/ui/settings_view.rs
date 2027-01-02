@@ -1,5 +1,5 @@
 use crate::client::UiCommand;
-use crate::state::{ActiveView, AppState, ConnectionState, starting_thinking};
+use crate::state::{ActiveView, AppState, ConnectionState, LastPick, starting_thinking};
 use crate::theme::Palette;
 use crate::toast::Toast;
 use crate::ui::settings::ConnectionTone;
@@ -222,7 +222,12 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if new_chat != agent_choice {
         new_chat.thinking_option_id =
             starting_thinking(&state.config, &state.providers, &new_chat.provider, new_chat.model.as_deref());
+        let pick = (new_chat.provider == agent_choice.provider).then(|| (new_chat.provider.clone(), new_chat.model.clone()));
         state.new_workspace.choose_agent(new_chat);
+        if let Some((provider, model)) = pick {
+            state.remember_pick(&provider, LastPick::Model(model));
+        }
+        state.restore_last_picks();
     }
     if let Some(command) = action.mcp_command
         && !state.try_send_cmd(command)
@@ -477,7 +482,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 impl AppState {
     fn sync_saved_preferences(&mut self, ctx: &egui::Context) {
         self.config.retain_custom_interface_preset();
-        self.restore_thinking();
+        self.restore_last_picks();
         self.sync_resource_qos(ctx);
         self.sync_compiled_plugin_uis();
         self.enforce_active_view_enabled();
