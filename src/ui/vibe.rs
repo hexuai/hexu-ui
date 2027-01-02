@@ -3547,7 +3547,8 @@ mod tests {
             let fullscreen_commands = |fullscreen, action: &mut dyn FnMut()| {
                 let mut input = egui::RawInput::default();
                 input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().fullscreen = Some(fullscreen);
-                let out = ctx.run_ui(input, |_| action());
+                let mut out = ctx.run_ui(input, |_| action());
+                out.textures_delta.clear();
                 out.viewport_output[&egui::ViewportId::ROOT]
                     .commands
                     .iter()
