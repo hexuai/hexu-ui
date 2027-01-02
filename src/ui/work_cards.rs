@@ -443,7 +443,8 @@ fn send(state: &mut AppState, method: &'static str, input: Value) {
         return;
     }
     use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
+    // Native calls use a range above the compiled plugin UI's safe JavaScript integers.
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 54);
     let call = NEXT.fetch_add(1, Ordering::Relaxed);
     let card_id = input["id"].as_str().map(str::to_owned);
     let command = UiCommand::PluginCall {
@@ -476,6 +477,7 @@ pub(super) fn poll(state: &mut AppState, ctx: &egui::Context) {
         || board.reload
         || board.delete.is_some()
         || board.error.is_some()
+        || ctx.egui_wants_keyboard_input()
         || egui::DragAndDrop::payload::<Drag>(ctx).is_some()
         || !matches!(state.connection, ConnectionState::Connected(_))
         || !state.has_plugin(PLUGIN)
