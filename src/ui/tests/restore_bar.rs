@@ -9,18 +9,30 @@ use crate::protocol::{
 use crate::state::ConnectionState;
 use crate::ui::restore_bar::{BAR_ID, DISMISS_BTN_ID, RESTORE_BTN_ID, SHOW_BTN_ID, recorded_rect};
 
+fn collect_texts(shape: &egui::Shape, area: Rect, out: &mut String) {
+    match shape {
+        egui::Shape::Text(text) => {
+            if area.expand(4.0).contains_rect(text.visual_bounding_rect()) {
+                out.push_str(text.galley.text());
+                out.push('\n');
+            }
+        }
+        egui::Shape::Vec(children) => {
+            for child in children {
+                collect_texts(child, area, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn render_texts_in_bar(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> Option<String> {
     let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, state));
     out.textures_delta.clear();
     let area = recorded_rect(ctx, BAR_ID)?;
     let mut texts = String::new();
     for shape in &out.shapes {
-        if let egui::Shape::Text(text) = &shape.shape
-            && area.expand(2.0).contains_rect(text.visual_bounding_rect())
-        {
-            texts.push_str(text.galley.text());
-            texts.push('\n');
-        }
+        collect_texts(&shape.shape, area, &mut texts);
     }
     Some(texts)
 }
