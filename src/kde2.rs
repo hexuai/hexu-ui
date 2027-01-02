@@ -405,6 +405,29 @@ mod tests {
     }
 
     #[test]
+    fn the_main_button_has_dark_lines_and_no_dark_fill() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 26.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let resp = ui.interact(rect, egui::Id::unique("button"), egui::Sense::click());
+            button(ui.painter(), rect, &resp, true, false);
+        });
+        out.textures_delta.clear();
+        let mesh = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+            Shape::Mesh(mesh) => Some(mesh),
+            _ => None,
+        }).unwrap();
+        assert_eq!(pixel(mesh, 0.0, 10.0), Some(INK));
+        assert!((1..119).all(|x| (1..25).all(|y| pixel(mesh, x as f32, y as f32).is_some())));
+        for quad in mesh.vertices.as_chunks::<4>().0 {
+            let size = Rect::from_two_pos(quad[0].pos, quad[3].pos).size();
+            if size.min_elem() > 1.0 {
+                assert!(quad.iter().all(|corner| crate::theme::contrast(INK, corner.color) >= 4.5), "{quad:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_color_of_an_active_title_goes_on_down_the_left_side() {
         let window_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0));
         let layout = Workstation::Kde2.layout(window_rect, 0.0, true);

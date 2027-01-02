@@ -6067,7 +6067,7 @@ mod tests {
                     });
                     out.textures_delta.clear();
                     inks = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
-                        egui::Shape::Rect(image) if image.brush.is_some() => Some(image.fill),
+                        egui::Shape::Mesh(icon) if icon.texture_id != egui::TextureId::default() => Some(icon.vertices[0].color),
                         _ => None,
                     }).collect();
                 }

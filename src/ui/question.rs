@@ -714,9 +714,10 @@ mod tests {
         let style = MdStyle { font_size: 15.0, code_font_size: 12.0, muted: false };
         for kind in crate::theme::ThemeKind::ALL {
             let p = Palette::for_theme(kind);
-            let output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
                 show_form(ui, &p, &mut form, None, style);
             });
+            output.textures_delta.clear();
             let shapes: Vec<_> = output.shapes.iter().map(|clipped| &clipped.shape).collect();
             let (index, text) = shapes.iter().enumerate().find_map(|(index, shape)| match shape {
                 egui::Shape::Text(text) if text.galley.text() == "make test" => Some((index, text)),
@@ -729,7 +730,6 @@ mod tests {
             let under = p.surface1.blend(selected_fill(&p)).blend(fill);
             let ratio = crate::theme::contrast(text.galley.job.sections[0].format.color, under);
             assert!(ratio >= 4.5, "{kind:?}: {ratio:.1}");
-            output.drop_without_applying_deltas();
         }
     }
 
