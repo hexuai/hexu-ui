@@ -292,14 +292,14 @@ pub(super) fn paint(ui: &Ui, p: &Palette, out: &TextEditOutput) -> Option<Arc<Me
         return None;
     }
     let ctx = ui.ctx();
+    let caret = out
+        .cursor_range
+        .filter(|range| resp.has_focus() && range.is_empty())
+        .map(|range| range.primary.index.0);
     let draft = with_state(ctx, |s| {
         if s.disabled {
             return None;
         }
-        let caret = out
-            .cursor_range
-            .filter(|range| resp.has_focus() && range.is_empty())
-            .map(|range| range.primary.index.0);
         s.draft(ctx, resp.id, &out.galley, caret, resp.changed())
     })?;
     let clip = ui.clip_rect().intersect(out.text_clip_rect);
