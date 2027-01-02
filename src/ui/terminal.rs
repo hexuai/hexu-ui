@@ -2897,7 +2897,6 @@ mod tests {
     use super::short_title;
 
     #[cfg(hexu_ui_ghostty)]
-    #[cfg(hexu_ui_ghostty)]
     #[test]
     fn mobile_modifier_latches_apply_to_a_software_keyboard_commit_once() {
         let mut tray = super::ShortcutTray { open: true, modifiers: crate::terminal::key_mods::CTRL };
@@ -2908,6 +2907,7 @@ mod tests {
         assert_eq!(tray.modifiers, 0);
     }
 
+    #[cfg(hexu_ui_ghostty)]
     #[test]
     fn keys_typed_before_the_terminal_is_ready_come_first() {
         use egui::Event::Text;
