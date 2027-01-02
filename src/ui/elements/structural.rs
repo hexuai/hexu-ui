@@ -27,7 +27,7 @@ pub fn show_callout(ui: &mut Ui, p: &Palette, raw: &CalloutSpec) {
     let spec = raw.sanitized();
     let accent = tone_color(p, spec.tone);
     let bg = tone_bg(p, spec.tone);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(8)
@@ -88,7 +88,7 @@ pub fn show_key_value_grid(ui: &mut Ui, p: &Palette, raw: &KeyValueGridSpec) {
     let gap = 10.0;
     let col_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32).floor().max(110.0);
 
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(8)
@@ -228,7 +228,7 @@ pub fn show_stepper(ui: &mut Ui, p: &Palette, raw: &StepperSpec) -> ElementEvent
 /// Renders a compact `before -> after` delta comparison strip.
 pub fn show_diff_strip(ui: &mut Ui, p: &Palette, raw: &DiffStripSpec) {
     let spec = raw.sanitized();
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(8)

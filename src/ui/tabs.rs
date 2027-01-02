@@ -1297,8 +1297,8 @@ pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, 
     if p.macos9 {
         return crate::macos9::tab(ui.painter(), shape, active, lit);
     }
-    if p.nextstep {
-        return crate::nextstep::tab(ui.painter(), shape, active, lit);
+    if let Some(station) = p.workstation {
+        return station.tab(ui.painter(), shape, active, lit);
     }
     if p.winxp {
         let shape = shape.with_min_y(rect.top() + 1.0);
@@ -2937,7 +2937,7 @@ pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
     let is_classic = crate::win2k::is_active()
         || crate::winxp::is_active()
         || crate::macos9::is_active()
-        || crate::nextstep::is_active();
+        || crate::workstation::active().is_some();
     // The edges of a classic tab stay clear.
     let tab = if is_classic { tab.shrink2(Vec2::new(2.0, 5.0)) } else { tab };
     let solid = tab.with_min_x(tab.right() - CLOSE_W + 3.0);
@@ -3064,7 +3064,7 @@ fn show_tab(
     }
     let fill = if classic {
         paint_classic_tab(ui, p, rect, active, lit, crate::winxp::WINDOW);
-        if p.macos9 || p.nextstep {
+        if p.macos9 || p.workstation.is_some() {
             if lit { p.surface_hover } else if active { p.surface1 } else { p.surface3 }
         } else if p.winxp {
             if active { crate::winxp::WINDOW } else { crate::winxp::FACE }

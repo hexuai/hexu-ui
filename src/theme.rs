@@ -7,7 +7,8 @@ use crate::macos9;
 use crate::theme_list::ThemeGroup;
 use crate::tokyo_night;
 use crate::rose_pine;
-use crate::nextstep;
+use crate::workstation::Workstation;
+use crate::{beos, cde, kde2, nextstep};
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -127,13 +128,19 @@ pub enum ThemeKind {
     HighContrastLight,
     #[serde(alias = "nextstep", alias = "next-step", alias = "next", alias = "openstep")]
     NextStep,
+    #[serde(alias = "kde-2", alias = "kde", alias = "highcolor")]
+    Kde2,
+    #[serde(alias = "motif", alias = "dtwm", alias = "cde-motif")]
+    Cde,
+    #[serde(alias = "beos", alias = "be-os", alias = "beos-r5", alias = "be")]
+    BeOs,
     #[serde(alias = "eink", alias = "e-ink", alias = "paper")]
     EInk,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 31] = [
         Self::Auto,
         Self::Light,
         Self::HexuDark,
@@ -161,6 +168,9 @@ impl ThemeKind {
         Self::HighContrastDark,
         Self::HighContrastLight,
         Self::NextStep,
+        Self::Kde2,
+        Self::Cde,
+        Self::BeOs,
         Self::EInk,
     ];
 
@@ -193,6 +203,9 @@ impl ThemeKind {
             Self::HighContrastDark => "High Contrast Dark",
             Self::HighContrastLight => "High Contrast Light",
             Self::NextStep => "NeXTSTEP",
+            Self::Kde2 => "KDE 2",
+            Self::Cde => "CDE",
+            Self::BeOs => "BeOS",
             Self::EInk => "E-ink",
         }
     }
@@ -246,6 +259,9 @@ impl ThemeKind {
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
             "nextstep" | "next-step" | "next" | "openstep" => Some(Self::NextStep),
+            "kde2" | "kde-2" | "kde 2" | "kde" | "highcolor" => Some(Self::Kde2),
+            "cde" | "motif" | "dtwm" | "cde-motif" => Some(Self::Cde),
+            "beos" | "be-os" | "beos-r5" | "be" => Some(Self::BeOs),
             "high-contrast-dark" | "highcontrastdark" | "high contrast dark" | "high-contrast" | "high contrast" => {
                 Some(Self::HighContrastDark)
             }
@@ -295,6 +311,9 @@ impl ThemeKind {
             Self::HighContrastDark => high_contrast::DARK_SWATCH,
             Self::HighContrastLight => high_contrast::LIGHT_SWATCH,
             Self::NextStep => nextstep::DESKTOP,
+            Self::Kde2 => kde2::SELECTION,
+            Self::Cde => cde::ACTIVE,
+            Self::BeOs => beos::TAB,
             Self::EInk => eink::PAPER,
         }
     }
@@ -328,6 +347,9 @@ impl ThemeKind {
                 | Self::RosePineDawn
                 | Self::HighContrastLight
                 | Self::NextStep
+                | Self::Kde2
+                | Self::Cde
+                | Self::BeOs
                 | Self::EInk
         )
     }
@@ -356,9 +378,14 @@ impl ThemeKind {
             | Self::CatppuccinMocha
             | Self::GruvboxDark
             | Self::RosePine => Some(ThemeGroup::Dark),
-            Self::VistaAero | Self::Windows2000 | Self::WinXp | Self::MacOs9 | Self::NextStep => {
-                Some(ThemeGroup::Retro)
-            }
+            Self::VistaAero
+            | Self::Windows2000
+            | Self::WinXp
+            | Self::MacOs9
+            | Self::NextStep
+            | Self::Kde2
+            | Self::Cde
+            | Self::BeOs => Some(ThemeGroup::Retro),
             Self::HighContrastDark | Self::HighContrastLight => Some(ThemeGroup::Accessibility),
         }
     }
@@ -475,8 +502,8 @@ pub struct Palette {
     pub rose_pine: bool,
     /// Keeps text at a contrast of 7 and draws lines around what is hovered or selected, see [`high_contrast`].
     pub high_contrast: bool,
-    /// Draws bevels in four grays, square corners and a black title bar, see [`nextstep`].
-    pub nextstep: bool,
+    /// Draws the bevels, controls and title bar of NeXTSTEP, KDE 2, CDE or BeOS.
+    pub workstation: Option<Workstation>,
     /// Lies flat, marks a state with its shape and sets code in weights of grey, see [`eink`].
     pub eink: bool,
     pub swatch: Color32,
@@ -709,6 +736,9 @@ impl Palette {
             ThemeKind::HighContrastDark => high_contrast::dark(Self::dark_base()),
             ThemeKind::HighContrastLight => high_contrast::light(Self::light()),
             ThemeKind::NextStep => Self::nextstep(),
+            ThemeKind::Kde2 => Self::kde2(),
+            ThemeKind::Cde => Self::cde(),
+            ThemeKind::BeOs => Self::beos(),
             ThemeKind::EInk => eink::palette(Self::light()),
         }
     }
@@ -721,8 +751,8 @@ impl Palette {
             Self { surface0: win2k::FACE, ..self }
         } else if self.winxp {
             Self { surface0: winxp::FACE, ..self }
-        } else if self.nextstep {
-            Self { surface0: nextstep::FACE, ..self }
+        } else if let Some(station) = self.workstation {
+            Self { surface0: station.look().tones.face, ..self }
         } else {
             self
         }
@@ -777,10 +807,25 @@ impl Palette {
                 ..self
             };
         }
-        if self.nextstep {
-            return Self { surface_sidebar: nextstep::PAPER, surface1: nextstep::PAPER, ..self };
+        let Some(station) = self.workstation else { return self };
+        let look = station.look();
+        let on_fill = Self { surface_sidebar: look.selection, surface1: look.selection, ..self };
+        let Some(ink) = look.selection_ink else { return on_fill };
+        const LINK: Color32 = Color32::from_rgb(0xF0, 0xF6, 0xFF);
+        Self {
+            foreground: ink,
+            foreground_muted: ink,
+            foreground_extra_muted: LINK,
+            accent: LINK,
+            accent_bright: ink,
+            surface2: look.selection,
+            status_success: Color32::from_rgb(0xE0, 0xFF, 0xE4),
+            status_danger: Color32::from_rgb(0xFF, 0xF2, 0xF0),
+            status_warning: Color32::from_rgb(0xFF, 0xF6, 0xD8),
+            dot_running: Color32::from_rgb(0xC4, 0xE0, 0xFF),
+            dot_idle: LINK,
+            ..on_fill
         }
-        self
     }
 
     /// [`Self::on_selection`] for a row, a chip or a tile that is `selected`.
@@ -797,22 +842,32 @@ impl Palette {
             Self::windows_2000()
         } else if self.winxp {
             Self::windows_xp()
-        } else if self.nextstep {
-            Self::nextstep()
         } else {
-            self
+            match self.workstation {
+                Some(Workstation::NextStep) => Self::nextstep(),
+                Some(Workstation::Kde2) => Self::kde2(),
+                Some(Workstation::Cde) => Self::cde(),
+                Some(Workstation::BeOs) => Self::beos(),
+                None => self,
+            }
         }
     }
 
-    /// The palette for Markdown and code on a card. In Windows 2000 and NeXTSTEP the card is as gray
-    /// as the fill behind code, so that fill is white there.
+    /// The palette for Markdown and code on a card. In Windows 2000 and the workstation themes the card
+    /// has the color of the fill behind code, so that fill is the one of a field there.
     pub const fn on_card(self) -> Self {
-        if self.win2k || self.nextstep { Self { surface2: win2k::WINDOW, ..self } } else { self }
+        if self.is_square() { Self { surface2: self.block_fill(), ..self } } else { self }
     }
 
     /// What a block of code or a diagram is drawn on.
     pub const fn block_fill(&self) -> Color32 {
-        if self.win2k || self.nextstep { win2k::WINDOW } else { self.surface1 }
+        if let Some(station) = self.workstation {
+            station.look().tones.window
+        } else if self.win2k {
+            win2k::WINDOW
+        } else {
+            self.surface1
+        }
     }
 
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
@@ -932,12 +987,18 @@ impl Palette {
     }
 
     pub const fn classic_controls(&self) -> bool {
-        self.win2k || self.winxp || self.macos9 || self.nextstep
+        self.win2k || self.winxp || self.macos9 || self.workstation.is_some()
     }
 
-    /// NeXTSTEP was set in Helvetica, which the standard interface font is closer to.
+    /// Whether boxes have square corners, and borders are the pens of [`win2k`].
+    pub const fn is_square(&self) -> bool {
+        self.win2k || self.workstation.is_some()
+    }
+
+    /// The workstations were set in Helvetica and its kin, which the standard interface font is closer
+    /// to.
     pub const fn has_classic_font(&self) -> bool {
-        self.classic_controls() && !self.nextstep
+        self.classic_controls() && self.workstation.is_none()
     }
 
     /// `shadow` as this theme casts it.
@@ -988,7 +1049,7 @@ impl Palette {
         let (_, dark, light) = PROFILE_COLORS.into_iter().find(|(known, ..)| *known == name)?;
         Some(if self.high_contrast {
             self.status_text(if self.dark { dark } else { light }, self.surface1)
-        } else if self.macos9 || self.nextstep { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
+        } else if self.macos9 || self.workstation.is_some() { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
     }
 
     /// Keeps small text readable against its painted background.
@@ -1036,7 +1097,7 @@ impl Palette {
             && ((self.macos9 && under == macos9::SELECTION)
                 || (self.win2k && under == win2k::SELECTION)
                 || (self.winxp && under == winxp::SELECTION)
-                || (self.nextstep && under == nextstep::PAPER))
+                || self.workstation.is_some_and(|station| under == station.look().selection))
         {
             return self.on_selection();
         }
@@ -1074,7 +1135,7 @@ impl Palette {
             gruvbox: false,
             rose_pine: false,
             high_contrast: false,
-            nextstep: false,
+            workstation: None,
             eink: false,
             swatch: ThemeKind::HexuDark.swatch(),
             glass: None,
@@ -1537,7 +1598,7 @@ impl Palette {
     /// NeXTSTEP: the four grays of its display, with status colors dark enough for its panels.
     const fn nextstep() -> Self {
         Self {
-            nextstep: true,
+            workstation: Some(Workstation::NextStep),
             win2k: false,
             swatch: ThemeKind::NextStep.swatch(),
             surface_sidebar: nextstep::FACE,
@@ -1571,6 +1632,63 @@ impl Palette {
             diff_add_bg: rgba_translucent(0xC8, 0xF0, 0xC8, 160),
             diff_del_bg: rgba_translucent(0xFF, 0xCC, 0xC8, 160),
             ..Self::windows_2000()
+        }
+    }
+
+    /// A look of a workstation whose panels are lighter than those of NeXTSTEP.
+    const fn on_workstation(station: Workstation, swatch: Color32, shade: Color32) -> Self {
+        let look = station.look();
+        Self {
+            workstation: Some(station),
+            swatch,
+            surface0: look.tones.window,
+            surface_sidebar: look.tones.face,
+            surface1: look.tones.face,
+            surface2: look.tones.face,
+            surface3: look.recessed,
+            surface4: shade,
+            surface_hover: look.hot,
+            surface_sidebar_hover: look.hot,
+            surface_selected: look.selection,
+            surface_sidebar_selected: look.selection,
+            ..Self::nextstep()
+        }
+    }
+
+    /// KDE 2 in its default gray and blue.
+    const fn kde2() -> Self {
+        const LINK: Color32 = Color32::from_rgb(0x2A, 0x48, 0x78);
+        Self {
+            accent: LINK,
+            accent_hover: Color32::from_rgb(0x3C, 0x5C, 0x90),
+            accent_bright: LINK,
+            // Dark enough for the blue of a selected row.
+            dot_idle: Color32::from_rgb(0x3C, 0x3C, 0x3C),
+            ..Self::on_workstation(Workstation::Kde2, ThemeKind::Kde2.swatch(), Color32::from_rgb(0xA6, 0xA6, 0xA6))
+        }
+    }
+
+    /// CDE in the sand, teal and orange of its default palette.
+    const fn cde() -> Self {
+        const LINK: Color32 = Color32::from_rgb(0x12, 0x3E, 0x4E);
+        Self {
+            accent: LINK,
+            accent_hover: Color32::from_rgb(0x28, 0x5E, 0x70),
+            accent_bright: LINK,
+            dot_idle: Color32::from_rgb(0x62, 0x58, 0x53),
+            ..Self::on_workstation(Workstation::Cde, ThemeKind::Cde.swatch(), Color32::from_rgb(0x94, 0x84, 0x7C))
+        }
+    }
+
+    /// BeOS in its light gray.
+    const fn beos() -> Self {
+        const LINK: Color32 = Color32::from_rgb(0x1B, 0x48, 0x80);
+        Self {
+            accent: LINK,
+            accent_hover: Color32::from_rgb(0x33, 0x66, 0x98),
+            accent_bright: LINK,
+            dot_idle: beos::LOOK.tones.dk_shadow,
+            ..Self::on_workstation(Workstation::BeOs, ThemeKind::BeOs.swatch(), Color32::from_rgb(0xAA, 0xAA, 0xAA))
         }
     }
 
@@ -1631,7 +1749,7 @@ impl Palette {
             gruvbox: false,
             rose_pine: false,
             high_contrast: false,
-            nextstep: false,
+            workstation: None,
             eink: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
@@ -1888,10 +2006,10 @@ pub fn apply_palette(
         // Overlays open opaque on frame 0; zero also prevents delayed_highlight
         // from resetting hovered scrollbars to 0 after retained frames.
         style.animation_time = 0.0;
-        if p.win2k || p.macos9 || p.nextstep {
+        if p.win2k || p.macos9 || p.workstation.is_some() {
             apply_classic_style(style);
-            if p.nextstep {
-                nextstep::style(style);
+            if let Some(station) = p.workstation {
+                station.style(style);
             }
             if p.macos9 {
                 macos9::style(style);
@@ -2471,6 +2589,9 @@ mod tests {
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
             ThemeKind::NextStep,
+            ThemeKind::Kde2,
+            ThemeKind::Cde,
+            ThemeKind::BeOs,
         ]
         .into_iter()
         .chain(ThemeKind::ALL)
@@ -2517,6 +2638,9 @@ mod tests {
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
             ThemeKind::NextStep,
+            ThemeKind::Kde2,
+            ThemeKind::Cde,
+            ThemeKind::BeOs,
         ] {
             let app = Palette::for_theme(kind);
             for preset in TerminalTheme::ALL {

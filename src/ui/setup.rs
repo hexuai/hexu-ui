@@ -520,8 +520,8 @@ impl Wizard {
             }
             self.tools.poll(ui.ctx(), state);
         }
-        // Steps are pages of controls, whose bevels need the gray of a panel in NeXTSTEP.
-        let palette = if state.palette.nextstep { state.palette.on_face() } else { state.palette };
+        // Steps are pages of controls, whose bevels need the color of a panel in the workstation themes.
+        let palette = if state.palette.workstation.is_some() { state.palette.on_face() } else { state.palette };
         let p = &palette;
         let mut close = false;
         let prev_feature = self.feature;

@@ -228,7 +228,7 @@ fn paint_native_slider(
         Pos2::new(track_left, cy - track_h * 0.5),
         Pos2::new(thumb_x.max(track_left), cy + track_h * 0.5),
     );
-    let r = if p.win2k || p.nextstep {
+    let r = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(3)
@@ -261,7 +261,7 @@ fn paint_stepper_button(ui: &mut Ui, p: &Palette, icon: Icon, enabled: bool) -> 
     let size = Vec2::splat(ui_row(CONTROL_HEIGHT).min(26.0));
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let r = if p.win2k || p.nextstep {
+    let r = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(5)
@@ -650,7 +650,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &ControlFormSpec) -> ElementEven
     }
 
     let avail_w = ui.available_width().max(200.0);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)

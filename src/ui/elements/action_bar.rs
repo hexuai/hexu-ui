@@ -79,7 +79,7 @@ fn paint_action_button(
     };
 
     if armed && !btn.disabled {
-        let r = if p.win2k || p.nextstep {
+        let r = if p.is_square() {
             CornerRadius::ZERO
         } else {
             CornerRadius::same(6)
@@ -131,7 +131,7 @@ fn paint_tinted_button(
         Sense::click()
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(6)
@@ -295,7 +295,7 @@ pub fn show_buttons(
         };
         let accent = tone_color(p, confirm_tone);
         let bg = tone_bg(p, confirm_tone);
-        let radius = if p.win2k || p.nextstep {
+        let radius = if p.is_square() {
             CornerRadius::ZERO
         } else {
             CornerRadius::same(8)

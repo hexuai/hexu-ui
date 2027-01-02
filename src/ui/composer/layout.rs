@@ -59,7 +59,7 @@ pub(super) const fn box_radius(p: &Palette) -> u8 {
 
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
-    if p.win2k || p.nextstep {
+    if p.is_square() {
         // The text has a well of its own, see [`composer_text_well`].
         return egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6));
     }
@@ -110,14 +110,14 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
         })
 }
 
-/// Lays the text of the message box out. The Windows 2000 and NeXTSTEP themes put it in a white field
+/// Lays the text of the message box out. Windows 2000 and the workstation themes put it in a field
 /// above the buttons.
 pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
-    if !p.win2k && !p.nextstep {
+    if !p.is_square() {
         return content(ui);
     }
     let frame = egui::Frame::new()
-        .fill(win2k::WINDOW)
+        .fill(p.block_fill())
         .stroke(Stroke::new(1.0, p.border))
         .inner_margin(egui::Margin { left: 5, right: 3, top: 5, bottom: 3 });
     frame.show(ui, content).inner
@@ -126,7 +126,7 @@ pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut
 /// Space under the message box, more of it when the frame time counter sits there.
 pub fn space_below_composer(ui: &mut Ui, state: &AppState) {
     ui.add_space(match frame_stats::strip(state) {
-        0.0 if state.palette.win2k || state.palette.nextstep => 2.0,
+        0.0 if state.palette.is_square() => 2.0,
         0.0 => SIDE_MARGIN,
         strip => strip,
     });

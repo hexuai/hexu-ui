@@ -196,8 +196,8 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
         paint_truncated_text(ui.painter(), start, mark.y, right - start - 5.0, "hexu", font, color);
         return;
     }
-    if p.nextstep {
-        return crate::nextstep::preview_bar(ui.painter(), bar);
+    if let Some(station) = p.workstation {
+        return station.preview_bar(ui.painter(), bar);
     }
     ui.painter().rect(
         bar,

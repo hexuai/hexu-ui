@@ -37,7 +37,7 @@ pub fn show_secret_field(ui: &mut Ui, p: &Palette, raw_spec: &SecretFieldSpec) -
     let mut event = ElementEvent::None;
 
     let avail_w = ui.available_width().max(200.0);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)
@@ -187,7 +187,7 @@ pub fn show_countdown_code(
     let mut event = ElementEvent::None;
 
     let avail_w = ui.available_width().max(200.0);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)
@@ -333,7 +333,7 @@ pub fn show_countdown_code(
             let bar_h = 5.0_f32;
             let (bar_rect, _) =
                 ui.allocate_exact_size(Vec2::new(inner_w, bar_h), Sense::hover());
-            let bar_r = if p.win2k || p.nextstep {
+            let bar_r = if p.is_square() {
                 CornerRadius::ZERO
             } else {
                 CornerRadius::same(3)
@@ -388,7 +388,7 @@ pub fn show_badge_row(ui: &mut Ui, p: &Palette, raw_spec: &BadgeRowSpec) -> Elem
                     .interact(Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
                 if resp.hovered() {
-                    let r = if p.win2k || p.nextstep {
+                    let r = if p.is_square() {
                         CornerRadius::ZERO
                     } else {
                         CornerRadius::same(5)

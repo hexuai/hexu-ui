@@ -78,7 +78,7 @@ Script tab groups with `hexu-ui tabbar '<JSON>'` (see **hexu-ui-tabbar**) or `ma
 ## Shortcuts, themes, and companion skills
 
 - **Shortcuts:** Command Palette `Ctrl+K` (`Cmd+K` macOS), Settings search `Ctrl+F`, workspace 1 to 9 `Ctrl+1..9`, recent workspaces `Alt+Q`, history `Alt+Left`/`Alt+Right`, Zen Mode `Ctrl+Shift+H` (distraction-free E-ink), Vibe Mode `Ctrl+Shift+J`, Agent Office `Ctrl+Shift+P`.
-- **Themes:** 27 built-in (**Light**, **Dark**, **Retro**, **Accessibility** with 7:1 High Contrast), **Plugins**, and **Auto** (custom light/dark pair). Preview: sidebar palette button, `Ctrl+K` then `#`, or `hexu-ui --theme <name>`.
+- **Themes:** 30 built-in (**Light**, **Dark**, **Retro**, **Accessibility** with 7:1 High Contrast), **Plugins**, and **Auto** (custom light/dark pair). Preview: sidebar palette button, `Ctrl+K` then `#`, or `hexu-ui --theme <name>`.
 - **Skills:**
   - **hexu-tidy**: names and missing project icons across online Hexu and Paseo hosts (legacy `paseo-tidy` installs stay updatable).
   - **hexu-ui-tabbar**: open tab groups over the local tabbar socket.

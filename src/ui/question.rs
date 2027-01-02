@@ -394,7 +394,9 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let badge_w = if index < DIGIT_KEYS.len() { 26.0 } else { 0.0 };
     let text_w = (width - TEXT_X - badge_w).max(40.0);
     let p = &p.when_selected(picked);
-    let on_row = if picked && p.win2k { Palette { surface2: p.surface1, ..*p } } else { p.on_card() };
+    // A card is white, which the light ink of some selected rows is too.
+    let has_light_ink = p.win2k || p.workstation.is_some_and(|station| station.look().selection_ink.is_some());
+    let on_row = if picked && has_light_ink { Palette { surface2: p.surface1, ..*p } } else { p.on_card() };
     let galley = |spans: &[InlineSpan], weight, color| {
         inline_galley(ui, spans, &on_row, (weight, ui_px(13.0)), color, text_w)
     };

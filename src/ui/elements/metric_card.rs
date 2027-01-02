@@ -123,7 +123,7 @@ pub fn paint_sparkline_in_rect(painter: &egui::Painter, p: &Palette, rect: Rect,
 pub fn show_card(ui: &mut Ui, p: &Palette, raw_spec: &MetricCardSpec) -> ElementEvent {
     let (spec, _) = raw_spec.sanitized();
     let clickable = !spec.action_id.is_empty();
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)

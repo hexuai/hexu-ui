@@ -323,7 +323,7 @@ fn dust(i: usize, motion: &Motion, center: Pos2) -> Grain {
 
 /// The logo: its hexagon turned by `angle`, and the letter with its cursor upright at `at`. `dark` is
 /// whether the surface behind it is.
-pub(super) fn paint_logo(painter: &egui::Painter, center: Pos2, width: f32, angle: f32, at: Pos2, dark: bool) {
+pub(crate) fn paint_logo(painter: &egui::Painter, center: Pos2, width: f32, angle: f32, at: Pos2, dark: bool) {
     const SHEET: Vec2 = Vec2::new(768.0, 288.0);
     const INK: Color32 = Color32::from_rgb(0x14, 0x15, 0x18);
     let ctx = painter.ctx();

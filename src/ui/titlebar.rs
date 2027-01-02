@@ -24,7 +24,7 @@ use egui::{
     Response, Role, Sense, Shape, Stroke, StrokeKind, SystemTheme, Ui, Vec2, ViewportCommand,
     WidgetInfo,
 };
-use crate::nextstep;
+use crate::workstation::{self, Workstation};
 use fastframe_fonts::Weight;
 use std::cell::Cell;
 
@@ -220,7 +220,16 @@ pub const fn uses_native_decorations(theme: ThemeKind, titlebar_style: TitlebarS
     if cfg!(target_os = "ios") {
         return true;
     }
-    if matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp | ThemeKind::MacOs9 | ThemeKind::NextStep) {
+    if matches!(
+        theme,
+        ThemeKind::Windows2000
+            | ThemeKind::WinXp
+            | ThemeKind::MacOs9
+            | ThemeKind::NextStep
+            | ThemeKind::Kde2
+            | ThemeKind::Cde
+            | ThemeKind::BeOs
+    ) {
         return false;
     }
     matches!(titlebar_style, TitlebarStyle::System)
@@ -286,7 +295,7 @@ pub fn sync(ctx: &Context, state: &AppState) -> bool {
         state.palette.win2k
             || state.palette.winxp
             || state.palette.macos9
-            || state.palette.nextstep
+            || state.palette.workstation.is_some()
             || state.config.titlebar_style == TitlebarStyle::Custom
     };
 
@@ -351,8 +360,8 @@ pub fn top_offset(state: &AppState) -> f32 {
     if is_active(state) && !LOOK.get().fullscreen {
         ui_row(if state.palette.macos9 {
             24.0
-        } else if state.palette.nextstep {
-            nextstep::BAR_HEIGHT
+        } else if let Some(station) = state.palette.workstation {
+            station.look().bar_height
         } else {
             BAR_HEIGHT
         })
@@ -374,7 +383,7 @@ pub fn look_key() -> u64 {
 pub enum TitlebarVisual {
     Standard,
     Platinum,
-    NextStep,
+    Workstation(Workstation),
     VistaAero(GlassMaterial),
     LiquidGlass(GlassMaterial),
 }
@@ -384,8 +393,8 @@ impl TitlebarVisual {
         if p.macos9 {
             return Self::Platinum;
         }
-        if p.nextstep {
-            return Self::NextStep;
+        if let Some(station) = p.workstation {
+            return Self::Workstation(station);
         }
         match p.glass {
             Some(g) if matches!(g.kind, GlassKind::VistaAero) => Self::VistaAero(g),
@@ -395,7 +404,7 @@ impl TitlebarVisual {
     }
 
     pub const fn is_macos_style(self) -> bool {
-        matches!(self, Self::LiquidGlass(_) | Self::Platinum | Self::NextStep)
+        matches!(self, Self::LiquidGlass(_) | Self::Platinum)
     }
 }
 
@@ -484,24 +493,7 @@ pub fn titlebar_layout(
             let title_rect = bar.shrink2(Vec2::new(50.0, 0.0));
             TitlebarLayout { bar, client, drag_rect, title_rect, mark_center: None, buttons }
         }
-        TitlebarVisual::NextStep => {
-            // Miniaturize on the left and close on the right, as in NeXTSTEP, whose windows have no
-            // button for the largest size. Here it is beside the first.
-            let slot = |kind, x| CaptionButtonSlot {
-                kind,
-                rect: Rect::from_center_size(Pos2::new(x, cy), Vec2::splat(16.0)),
-            };
-            let buttons = [
-                slot(WindowButton::Minimize, bar.left() + 14.0),
-                slot(WindowButton::MaximizeRestore, bar.left() + 33.0),
-                slot(WindowButton::Close, bar.right() - 14.0),
-            ];
-            let left = buttons[1].rect.right() + 3.0;
-            let right = (buttons[2].rect.left() - 3.0).max(left);
-            let drag_rect = bar.with_min_x(left).with_max_x(right).with_min_y(drag_top);
-            let title_rect = bar.shrink2(Vec2::new(46.0, 0.0));
-            TitlebarLayout { bar, client, drag_rect, title_rect, mark_center: None, buttons }
-        }
+        TitlebarVisual::Workstation(station) => station.layout(window, bar_height, can_resize),
         TitlebarVisual::LiquidGlass(_) => {
             // macOS traffic-light controls on the left: Close, Minimize, Maximize/Restore.
             const HIT: f32 = 18.0;
@@ -620,9 +612,15 @@ pub fn titlebar_layout(
     }
 }
 
+/// `window` without the edges that resize it, which are as wide as the frame of the active look.
+fn inside_resize_edges(window: Rect) -> Rect {
+    let [side, bottom] = workstation::active().map_or([RESIZE_BORDER; 2], |station| station.look().frame);
+    Rect::from_min_max(window.min + Vec2::new(side, RESIZE_BORDER), window.max - Vec2::new(side, bottom))
+}
+
 /// Returns the resize edge or corner under `pos` on the outer frame of `window`, or `None` inside.
 pub fn resize_direction_at(window: Rect, pos: Pos2) -> Option<ResizeDirection> {
-    if !window.contains(pos) || window.shrink(RESIZE_BORDER).contains(pos) {
+    if !window.contains(pos) || inside_resize_edges(window).contains(pos) {
         return None;
     }
     let north = pos.y < window.top() + RESIZE_CORNER;
@@ -672,7 +670,7 @@ fn titlebar_key(state: &AppState, window: Rect, bar_h: f32, look: WindowLook) ->
     bar_h.to_bits().hash(&mut h);
     super::window_title(state).hash(&mut h);
     state.palette.macos9.hash(&mut h);
-    state.palette.nextstep.hash(&mut h);
+    state.palette.workstation.hash(&mut h);
     state.palette.glass.is_some().hash(&mut h);
     state.palette.dark.hash(&mut h);
     state.palette.surface_sidebar.hash(&mut h);
@@ -692,11 +690,18 @@ pub fn show(ui: &mut Ui, state: &AppState) -> Ui {
     let visual = TitlebarVisual::from_palette(&p);
     let bar_h = top_offset(state);
     let can_resize = look.can_resize();
-    let layout = titlebar_layout(window, visual, bar_h, can_resize);
+    let mut layout = titlebar_layout(window, visual, bar_h, can_resize);
+    let beside = p.workstation.and_then(|station| {
+        let title = cached_no_wrap_galley(ui.painter(), &super::window_title(state), title_font(Weight::Bold), p.foreground);
+        station.fit_tab(&mut layout, title.size().x)
+    });
 
     let paint_bar = |ui: &mut Ui| {
-        paint_window_frame(ui.painter(), window, layout.bar, &p, visual, look);
-        show_drag_and_menu(ui, &p, layout.drag_rect, look);
+        paint_window_frame(ui.painter(), window, &layout, &p, visual, look);
+        show_drag_and_menu(ui, &p, "hexu_ui_titlebar_drag", layout.drag_rect, look);
+        if let Some(beside) = beside {
+            show_drag_and_menu(ui, &p, "hexu_ui_titlebar_drag_beside", beside, look);
+        }
         if can_resize {
             show_resize_edges(ui, window);
         }
@@ -736,11 +741,12 @@ fn vertical_gradient_mesh(rect: Rect, top: Color32, bottom: Color32) -> Mesh {
 fn paint_window_frame(
     painter: &Painter,
     window: Rect,
-    bar: Rect,
+    layout: &TitlebarLayout,
     p: &Palette,
     visual: TitlebarVisual,
     look: WindowLook,
 ) {
+    let bar = layout.bar;
     let focus_alpha = if look.focused { 1.0 } else { 0.55 };
     match visual {
         TitlebarVisual::Platinum => {
@@ -748,9 +754,8 @@ fn paint_window_frame(
             let w = 1.0 / painter.ctx().pixels_per_point();
             painter.rect_filled(bar.with_min_y(bar.bottom() - w), 0, p.foreground);
         }
-        TitlebarVisual::NextStep => {
-            nextstep::window(painter, window, look.can_resize().then_some(RESIZE_BORDER));
-            nextstep::title_bar(painter, bar, look.focused);
+        TitlebarVisual::Workstation(station) => {
+            station.window(painter, window, layout, look.focused, look.can_resize());
         }
         TitlebarVisual::Standard => {
             // Paint the titlebar and outer frame strips in `surface_sidebar` to blend seamlessly.
@@ -847,9 +852,9 @@ fn paint_window_frame(
     }
 }
 
-fn show_drag_and_menu(ui: &Ui, p: &Palette, drag_rect: Rect, look: WindowLook) {
+fn show_drag_and_menu(ui: &Ui, p: &Palette, name: &str, drag_rect: Rect, look: WindowLook) {
     let ctx = ui.ctx();
-    let id = ui.scope_id().with("hexu_ui_titlebar_drag");
+    let id = ui.scope_id().with(name);
     // Not `Sense::click_and_drag`: it does nothing for the keyboard, so Tab goes past it.
     let grip = ui.interact(drag_rect, id, Sense::CLICK | Sense::DRAG);
     crate::render_cache::record_widget(&grip);
@@ -882,7 +887,7 @@ fn show_drag_and_menu(ui: &Ui, p: &Palette, drag_rect: Rect, look: WindowLook) {
 
 fn show_resize_edges(ui: &Ui, window: Rect) {
     let id = ui.scope_id().with("hexu_ui_window_resize");
-    let inside = window.shrink(RESIZE_BORDER);
+    let inside = inside_resize_edges(window);
     for (i, side) in [
         window.with_max_y(inside.top()),
         window.with_min_y(inside.bottom()),
@@ -966,7 +971,7 @@ fn show_caption_buttons(
                 ui.painter().line_segment([Pos2::new(x, top), Pos2::new(x, bot)], Stroke::new(1.0, g.bevel_outer));
             }
         }
-        TitlebarVisual::Standard | TitlebarVisual::Platinum | TitlebarVisual::NextStep => {
+        TitlebarVisual::Standard | TitlebarVisual::Platinum | TitlebarVisual::Workstation(_) => {
             for (i, slot) in layout.buttons.iter().enumerate() {
                 let name = slot.kind.label(look.maximized);
                 let resp = ui.interact(slot.rect, base_id.with(i), Sense::click());
@@ -975,9 +980,9 @@ fn show_caption_buttons(
                 if p.macos9 {
                     crate::macos9::caption(ui.painter(), slot.rect, slot.kind, resp.hovered(),
                         resp.is_pointer_button_down_on(), resp.has_focus());
-                } else if p.nextstep {
+                } else if let Some(station) = p.workstation {
                     let held = resp.is_pointer_button_down_on() && resp.hovered();
-                    nextstep::caption(ui.painter(), slot.rect, slot.kind, look.maximized, resp.hovered(), held, resp.has_focus());
+                    station.caption(ui.painter(), *slot, look.focused, look.maximized, resp.hovered(), held, resp.has_focus());
                 } else {
                     paint_standard_button(ui.painter(), slot.rect, slot.kind, &resp, p, look);
                 }
@@ -1255,6 +1260,10 @@ pub(super) fn paint_window_glyph(
     }
 }
 
+fn title_font(weight: Weight) -> egui::FontId {
+    ui_font(weight, 12.5)
+}
+
 fn paint_title_and_mark(
     painter: &Painter,
     state: &AppState,
@@ -1276,7 +1285,7 @@ fn paint_title_and_mark(
 
     let (weight, text_color) = match visual {
         TitlebarVisual::Platinum => (Weight::Bold, if look.focused { p.foreground } else { p.foreground_muted }),
-        TitlebarVisual::NextStep => (Weight::Bold, if look.focused { nextstep::PAPER } else { nextstep::INK }),
+        TitlebarVisual::Workstation(station) => (Weight::Bold, station.title_ink(look.focused)),
         TitlebarVisual::LiquidGlass(_) => (
             Weight::SemiBold,
             if look.focused { p.foreground } else { p.foreground_muted },
@@ -1290,7 +1299,23 @@ fn paint_title_and_mark(
             if look.focused { p.foreground } else { p.foreground_muted },
         ),
     };
-    let font = ui_font(weight, 12.5);
+    let font = title_font(weight);
+
+    if let TitlebarVisual::Workstation(station) = visual {
+        let galley = cached_no_wrap_galley(painter, &title, font.clone(), text_color);
+        let size = galley.size();
+        if look.focused {
+            station.beside_title(painter, layout, size.x.min(max_width));
+        }
+        let center = layout.title_rect.center();
+        if size.x > max_width {
+            paint_truncated_text(painter, layout.title_rect.left(), center.y, max_width, &title, font, text_color);
+        } else {
+            let left = if station.centers_title() { center.x - size.x * 0.5 } else { layout.title_rect.left() };
+            painter.galley(Pos2::new(left, center.y - size.y * 0.5).round(), galley, text_color);
+        }
+        return;
+    }
 
     if visual.is_macos_style() {
         // Center the title inside the available clip when it fits; otherwise truncate from left.
@@ -1362,7 +1387,9 @@ mod tests {
         assert!(!uses_native_decorations(ThemeKind::Windows2000, TitlebarStyle::Custom));
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::MacOs9, TitlebarStyle::System));
-        assert!(!uses_native_decorations(ThemeKind::NextStep, TitlebarStyle::System));
+        for kind in [ThemeKind::NextStep, ThemeKind::Kde2, ThemeKind::Cde, ThemeKind::BeOs] {
+            assert!(!uses_native_decorations(kind, TitlebarStyle::System));
+        }
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::Custom));
     }
 
@@ -1403,6 +1430,9 @@ mod tests {
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
             ThemeKind::NextStep,
+            ThemeKind::Kde2,
+            ThemeKind::Cde,
+            ThemeKind::BeOs,
         ] {
             let p = Palette::for_theme(kind);
             assert_eq!(

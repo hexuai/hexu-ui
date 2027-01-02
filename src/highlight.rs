@@ -74,8 +74,8 @@ impl Token {
         if p.rose_pine {
             return crate::rose_pine::token_color(self, p.dark);
         }
-        if p.nextstep {
-            return self.nextstep_color(p);
+        if p.workstation.is_some() {
+            return self.workstation_color(p);
         }
         if p.eink {
             return crate::eink::token(self, p);
@@ -96,9 +96,8 @@ impl Token {
         rgb(if p.dark { dark } else { light })
     }
 
-    /// The colours of Visual C++ 6, whose code is mostly black.
-    /// Dark enough for the light gray panels of NeXTSTEP.
-    const fn nextstep_color(self, p: &Palette) -> Color32 {
+    /// Dark enough for the gray panels of NeXTSTEP, the darkest of these looks.
+    const fn workstation_color(self, p: &Palette) -> Color32 {
         rgb(match self {
             Self::Plain => return p.foreground,
             Self::Comment => return p.foreground_extra_muted,
@@ -113,6 +112,7 @@ impl Token {
         })
     }
 
+    /// The colours of Visual C++ 6, whose code is mostly black.
     const fn win2k_color(self, p: &Palette) -> Color32 {
         rgb(match self {
             Self::Plain | Self::Function => return p.foreground,
