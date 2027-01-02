@@ -31,6 +31,13 @@ impl FormFactor {
 
 /// Returns navigation and gap widths. A crease has a minimum 12-point gutter.
 pub(crate) fn navigation_widths(area: Rect, hinge: Option<[f32; 2]>) -> (f32, f32) {
+    #[cfg(target_os = "ios")]
+    if let Some([navigation, gap]) = crate::ios::adaptive_navigation(
+        [area.width().floor() as u32, area.height().floor() as u32],
+        hinge.map(|[x, width]| [(x - area.left()).floor() as u32, width.ceil() as u32]),
+    ) {
+        return (navigation as f32, gap as f32);
+    }
     if let Some([x, width]) = hinge
         && x.is_finite() && width.is_finite() && width >= 0.0
     {

@@ -1,7 +1,7 @@
 //! Embedding API of the iOS app, which is a separate repository. The app implements [`Host`].
 
 mod watch;
-pub use watch::{WatchItem, WatchRequest, WatchSnapshot, submit_watch_action};
+pub use watch::{WatchItem, WatchRequest, WatchSnapshot, set_watch_enabled, submit_watch_action};
 
 use crate::native_app::{HexuApp, StartupPreload};
 use crate::{
@@ -31,6 +31,14 @@ pub enum ConnectionStatus {
     Cancelled = 6,
 }
 
+#[derive(Clone, Copy)]
+pub enum TerminalLatch {
+    ToggleControl,
+    ToggleAlt,
+    Reset,
+    Consume,
+}
+
 /// What the UI asks of the app.
 pub trait Host: Send + Sync {
     /// `view` is the `UIView` that the UI draws in. It lives as long as the window.
@@ -39,6 +47,13 @@ pub trait Host: Send + Sync {
     /// Present a web page with the active app palette.
     fn open_web_url(&self, _url: &str, _bar_rgb: u32, _control_rgb: u32, _dark: bool) -> bool {
         false
+    }
+    fn terminal_latch(&self, _pending: (bool, bool), _action: TerminalLatch) -> Option<(bool, bool)> {
+        None
+    }
+    /// Resolve the native viewport using the host's shared geometry policy, when available.
+    fn adaptive_navigation(&self, _size: [u32; 2], _hinge: Option<[u32; 2]>) -> Option<[u32; 2]> {
+        None
     }
     fn project_watch_request(&self, _request: WatchRequest<'_>) -> Option<WatchItem> {
         None
@@ -210,6 +225,20 @@ fn notify_connection(attempt: u64, status: ConnectionStatus) {
     if let Some(host) = HOST.get() {
         host.connection_changed(attempt, status);
     }
+}
+
+#[cfg(hexu_ui_ghostty)]
+pub(crate) fn terminal_latch(pending: (bool, bool), action: TerminalLatch) -> Option<(bool, bool)> {
+    HOST.get()?.terminal_latch(pending, action)
+}
+
+pub(crate) fn adaptive_navigation(size: [u32; 2], hinge: Option<[u32; 2]>) -> Option<[u32; 2]> {
+    HOST.get()?.adaptive_navigation(size, hinge)
+}
+
+/// Re-evaluate the layout after native coordinate space changes.
+pub fn viewport_changed() {
+    repaint();
 }
 
 pub(crate) fn open_web_url(url: &str, palette: &crate::theme::Palette) -> bool {

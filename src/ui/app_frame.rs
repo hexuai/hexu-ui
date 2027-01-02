@@ -526,7 +526,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     #[cfg(test)]
     if expanded {
         ctx.data_mut(|data| data.insert_temp(
-            egui::Id::new("mobile_main_rect"), ui.available_rect_before_wrap()
+            egui::Id::unique("mobile_main_rect"), ui.available_rect_before_wrap()
         ));
     }
 

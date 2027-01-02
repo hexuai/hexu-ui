@@ -442,7 +442,7 @@ fn mobile_viewports_keep_workspace_content_clear_of_the_hinge() {
             assert_toolbar_invariants(&ctx, vp, "compact layout");
         } else {
             let main: Rect = ctx
-                .data(|data| data.get_temp(egui::Id::new("mobile_main_rect")))
+                .data(|data| data.get_temp(egui::Id::unique("mobile_main_rect")))
                 .expect("adaptive workspace pane");
             assert!(main.width() >= phone::TOUCH, "{width}x{height}: {main:?}");
             if let Some(gap) = fold {
@@ -452,4 +452,24 @@ fn mobile_viewports_keep_workspace_content_clear_of_the_hinge() {
         assert!(matches!(state.connection, ConnectionState::Connected(_)));
         assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-mobile"));
     }
+}
+
+
+#[test]
+fn default_mobile_terminal_palette_matches_light_and_dark_appearance() {
+    let (_, mut state) = phone_state();
+    state.config.terminal_theme = Default::default();
+    state.palette = crate::theme::Palette::for_theme(ThemeKind::TokyoNight);
+    let dark = state.terminal_palette();
+    assert!(dark.dark);
+    assert_ne!(dark.background, egui::Color32::BLACK);
+    assert_eq!(dark.cursor, state.palette.accent);
+    assert_ne!(dark.ansi[1], dark.ansi[2]);
+    assert_ne!(dark.ansi[2], dark.ansi[4]);
+
+    state.palette = crate::theme::Palette::for_theme(ThemeKind::Light);
+    let light = state.terminal_palette();
+    assert!(!light.dark);
+    assert_ne!(light.background, dark.background);
+    assert_ne!(light.ansi, dark.ansi);
 }
