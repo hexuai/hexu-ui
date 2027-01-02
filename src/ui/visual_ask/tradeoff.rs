@@ -1,9 +1,10 @@
 use super::model::{TradeoffState, WidgetAction};
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_mono};
+use crate::ui::elements::axes::{paint_crosshair, paint_plot_frame, paint_unit_grid};
 use crate::ui::widgets::{ButtonKind, TextButton, Tone, badge, paint_focus_ring};
 use egui::{
-    Align2, CornerRadius, Key, Pos2, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    Align2, Key, Pos2, Role, Sense, Stroke, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 
@@ -101,20 +102,10 @@ pub fn show(
                 }
 
                 let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, CornerRadius::same(10), p.surface1);
+                paint_plot_frame(&painter, p, rect, resp.has_focus());
 
-                // Quarter grid lines
-                for q in 1..4 {
-                    let frac = q as f32 * 0.25;
-                    let stroke = Stroke::new(
-                        if q == 2 { 1.25 } else { 1.0 },
-                        if q == 2 { p.border_accent } else { p.border.gamma_multiply(0.5) },
-                    );
-                    let vx = rect.left() + rect.width() * frac;
-                    let hy = rect.top() + rect.height() * frac;
-                    painter.line_segment([Pos2::new(vx, rect.top()), Pos2::new(vx, rect.bottom())], stroke);
-                    painter.line_segment([Pos2::new(rect.left(), hy), Pos2::new(rect.right(), hy)], stroke);
-                }
+                // Shared quarter grid lines from ui::elements::axes
+                paint_unit_grid(&painter, p, rect, 4, true);
 
                 // Anchor dots + labels
                 let nearest_id = state.nearest_anchor().map(|a| a.id.as_str());
@@ -143,21 +134,12 @@ pub fn show(
                     rect.left() + state.x * rect.width(),
                     rect.top() + (1.0 - state.y) * rect.height(),
                 );
-                let cross_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.6));
-                painter.line_segment([Pos2::new(puck.x, rect.top()), Pos2::new(puck.x, rect.bottom())], cross_stroke);
-                painter.line_segment([Pos2::new(rect.left(), puck.y), Pos2::new(rect.right(), puck.y)], cross_stroke);
+                paint_crosshair(&painter, rect, puck, p.accent.gamma_multiply(0.6));
 
                 let hot = resp.hovered() || resp.dragged() || resp.has_focus();
                 painter.circle_filled(puck, if hot { 15.0 } else { 12.0 }, p.accent.gamma_multiply(0.22));
                 painter.circle_filled(puck, 8.0, p.accent);
                 painter.circle_stroke(puck, 8.0, Stroke::new(2.0, p.surface0));
-
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::same(10),
-                    Stroke::new(1.0, if resp.has_focus() { p.border_focus } else { p.border }),
-                    StrokeKind::Inside,
-                );
                 paint_focus_ring(ui, p, rect, &resp);
 
                 // Right axis label

@@ -22,6 +22,7 @@ pub mod cua;
 pub mod curtain;
 pub(crate) mod detail_render;
 pub mod disk;
+pub mod elements;
 pub mod explorer;
 pub(crate) mod execution_timeline;
 mod turn_changes;

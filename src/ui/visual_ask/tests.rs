@@ -618,3 +618,72 @@ fn live_modal_escape_cancels_and_dispatches_cancel_rpc() {
         other => panic!("unexpected command: {other:?}"),
     }
 }
+
+#[test]
+fn chart_widget_parses_single_and_multi_element_specs_and_renders() {
+    let single = ChartState::from_params(&json!({
+        "kind": "line_plot",
+        "id": "train_loss",
+        "title": "Training Loss",
+        "scaleY": "log10",
+        "showLogToggle": true,
+        "series": [{
+            "id": "loss",
+            "label": "Loss",
+            "points": [
+                { "x": 0.0, "y": 2.4, "status": "kept" },
+                { "x": 1.0, "y": 1.8, "status": "kept" }
+            ]
+        }]
+    }));
+    assert_eq!(single.elements.len(), 1);
+
+    let multi = ChartState::from_params(&json!({
+        "elements": [
+            {
+                "kind": "metric_grid",
+                "columns": 2,
+                "cards": [
+                    { "id": "b", "label": "Baseline", "value": "2.40" },
+                    { "id": "best", "label": "Best", "value": "1.80", "delta": "-25%", "deltaTone": "success" }
+                ]
+            },
+            {
+                "kind": "histogram",
+                "id": "dur",
+                "title": "Eval Duration",
+                "values": [10.0, 12.0, 15.0, 18.0, 22.0]
+            }
+        ]
+    }));
+    assert_eq!(multi.elements.len(), 2);
+
+    let ctx = egui::Context::default();
+    let p = Palette::for_theme(ThemeKind::HexuDark);
+    let mut session = VisualAskSession::from_request(VisualAskRequest {
+        request_id: "req-chart".into(),
+        kind: VisualAskKind::Chart,
+        title: "Experiment Review".into(),
+        prompt: "Click the iteration you want to branch from.".into(),
+        params: json!({
+            "elements": [
+                {
+                    "kind": "bar_chart",
+                    "id": "wf",
+                    "title": "Delta Waterfall",
+                    "mode": "waterfall",
+                    "bars": [
+                        { "id": "1", "label": "#1", "value": -12.4, "deltaLabel": "-12.4%" },
+                        { "id": "2", "label": "#2", "value": 3.1, "deltaLabel": "+3.1%" }
+                    ]
+                }
+            ]
+        }),
+        agent_id: None,
+        created_at: String::new(),
+    });
+    let (full, _) = run_frame(&ctx, base_input(), |ui| render_widget(ui, &p, &mut session));
+    assert!(!full.shapes.is_empty());
+    let payload = session.widget.to_response_json();
+    assert_eq!(payload["elementCount"], 1);
+}

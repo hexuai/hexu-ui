@@ -455,6 +455,7 @@ export const viewsAction = defineRpc({
         "sketchpad",
         "priority_board",
         "motion_curve",
+        "chart",
       ])
       .optional(),
     reset: z.boolean().optional(),
