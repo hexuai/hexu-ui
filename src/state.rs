@@ -481,6 +481,8 @@ pub struct AppState {
     pub left_sidebar_width: f32,
     pub sidebar_navigation_height: Option<f32>,
     pub show_right_explorer: bool,
+    /// Uses the compact single-pane phone shell (always enabled on iOS; selectable for phone testing).
+    pub phone_mode: bool,
     /// Whether the overview card has no room beside the conversation on screen, and whether it was
     /// opened over it.
     pub overview_floats: bool,
@@ -929,6 +931,7 @@ impl AppState {
             left_sidebar_width: 280.0,
             sidebar_navigation_height: None,
             show_right_explorer: false,
+            phone_mode: cfg!(target_os = "ios"),
             overview_floats: false,
             overview_over: false,
             right_explorer_width: 340.0,

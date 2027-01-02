@@ -14,7 +14,6 @@ use crate::ui::input::{
 };
 use crate::ui::notifications::{show_chord_indicator, show_toast};
 use crate::ui::page::{paint_card_edge, paint_card_fill, show_active_view, show_sheet};
-#[cfg(target_os = "ios")]
 use crate::ui::phone;
 use crate::ui::shortcuts::{handle_shortcuts, navigate_frame};
 use crate::ui::sidebar::BAR_HEIGHT;
@@ -37,7 +36,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     crate::browser::set_link_open_target(&ctx, state.config.link_open_target);
     crate::browser::set_remote_host(&ctx, state.is_remote_host());
-    let phone = cfg!(target_os = "ios");
+    let phone = cfg!(target_os = "ios") || state.phone_mode;
     if super::spelling::configure(&ctx, state.config.spellcheck) {
         state.show_toast(Toast::failed("Could not save the personal dictionary"));
     }
@@ -509,12 +508,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             let panels = u64::from(sidebar_available || left_tabs_available) | u64::from(explorer_available) << 1;
             let rail_from = motion::mark(ui);
             let tabs_from = if phone {
-                #[cfg(target_os = "ios")]
                 phone::show(ui, state, &p);
                 if state.show_left_sidebar {
                     let mut tree = std::mem::take(&mut state.sidebar_tree);
                     sidebar::show_sidebar(ui, state, &mut tree, true);
                     state.sidebar_tree = tree;
+                    return ui.max_rect().center_top() + Vec2::new(0.0, 48.0);
+                }
+                if state.show_right_explorer {
+                    explorer::show_explorer_full_width(ui, state, &p);
                     return ui.max_rect().center_top() + Vec2::new(0.0, 48.0);
                 }
                 rail_from
@@ -546,10 +548,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if trace_frame0 {
                 crate::startup_perf::mark("ui_after_tab_rail");
             }
+            let card_margin = if phone { 2.0 } else { CARD_MARGIN };
             let mut card = ui.available_rect_before_wrap();
-            card.max -= Vec2::splat(CARD_MARGIN);
+            card.max -= Vec2::splat(card_margin);
             let left_visibility = if sidebar_available || left_tabs_available { chrome } else { 0.0 };
-            card.min.x += (CARD_MARGIN * (1.0 - left_visibility)).round();
+            card.min.x += (card_margin * (1.0 - left_visibility)).round();
             // Where the card is on its way after a panel at its side opened or closed.
             let shown = motion::settle(egui::Id::unique("hexu_card"), panels, card);
             let window = ui.ctx().viewport_rect();
