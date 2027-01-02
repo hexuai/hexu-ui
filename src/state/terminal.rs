@@ -244,11 +244,16 @@ pub struct TerminalDock {
     pub kitty_textures: HashMap<(u32, u64), (egui::TextureHandle, [u32; 2])>,
     #[cfg(hexu_ui_ghostty)]
     pub kitty_storage_gen: u64,
+    #[cfg(not(hexu_ui_ghostty))]
+    pub web_vt: Option<crate::web::terminal_vt::WebTerminal>,
 }
+
+/// Whether this build has an active terminal backend (`libghostty-vt` on desktop or pure-Rust VT on web).
+pub const TERMINAL_SUPPORTED: bool = cfg!(any(hexu_ui_ghostty, target_arch = "wasm32"));
 
 impl AppState {
     pub fn sync_terminal_tabs(&mut self) {
-        if !cfg!(hexu_ui_ghostty) || !matches!(self.connection, ConnectionState::Connected(_)) {
+        if !TERMINAL_SUPPORTED || !matches!(self.connection, ConnectionState::Connected(_)) {
             return;
         }
         let cwd = self.selected_directory().map(str::to_owned);
@@ -677,7 +682,9 @@ impl AppState {
         #[cfg(hexu_ui_ghostty)]
         let has_known_grid = known.is_some();
         #[cfg(not(hexu_ui_ghostty))]
-        let has_known_grid = false;
+        let known_vt = old.web_vt.filter(|_| hides || same_terminal);
+        #[cfg(not(hexu_ui_ghostty))]
+        let has_known_grid = known_vt.is_some();
         let preserved_cursor = if hides || same_terminal { old.stream_cursor } else { None };
         let preserved_pending_input = if same_terminal {
             old.pending_input
@@ -701,6 +708,8 @@ impl AppState {
             // Show empty screen until daemon replies so typing routes here.
             #[cfg(hexu_ui_ghostty)]
             grid: known.or_else(|| terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols))),
+            #[cfg(not(hexu_ui_ghostty))]
+            web_vt: known_vt.or_else(|| terminal_id.as_ref().map(|_| crate::web::terminal_vt::WebTerminal::new(rows, cols))),
             shown: if hides { old.shown } else { terminal_id.clone() },
             ..TerminalDock::default()
         };
@@ -767,7 +776,7 @@ impl AppState {
             }
             #[cfg(not(hexu_ui_ghostty))]
             {
-                dock.ready = false;
+                dock.ready = dock.web_vt.is_some();
             }
             dock.ready
         };
@@ -932,6 +941,71 @@ impl AppState {
             }
             if let Some(cmd) = reply_cmd {
                 self.send_cmd(cmd);
+            }
+            if is_split {
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
+        }
+
+        #[cfg(not(hexu_ui_ghostty))]
+        {
+            let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+            let dock = self.dock_for_slot_mut(slot);
+            let mut became_ready = false;
+            match frame {
+                ReplayBegin { rows, cols, stream_epoch, stream_offset, preamble_bytes } => {
+                    dock.ready = false;
+                    dock.error = None;
+                    dock.content_revision = dock.content_revision.wrapping_add(1);
+                    dock.stream_cursor = stream_epoch.zip(stream_offset).map(|(epoch, offset)| {
+                        TerminalStreamCursor {
+                            epoch,
+                            offset,
+                            pending_preamble_bytes: preamble_bytes,
+                        }
+                    });
+                    dock.web_vt = Some(crate::web::terminal_vt::WebTerminal::new(rows, cols));
+                }
+                Restore(data) => {
+                    let (rows, cols) = dock.size.unwrap_or((24, 80));
+                    let mut vt = crate::web::terminal_vt::WebTerminal::new(rows, cols);
+                    vt.feed(&data);
+                    dock.web_vt = Some(vt);
+                    dock.ready = true;
+                    dock.reconnecting = false;
+                    dock.error = None;
+                    dock.content_revision = dock.content_revision.wrapping_add(1);
+                    became_ready = true;
+                }
+                ReplayData(data) => {
+                    if let Some(cursor) = &mut dock.stream_cursor {
+                        cursor.advance(data.len());
+                    }
+                    if let Some(vt) = dock.web_vt.as_mut() {
+                        vt.feed(&data);
+                        dock.content_revision = dock.content_revision.wrapping_add(1);
+                    }
+                }
+                Output(data) => {
+                    if let Some(cursor) = &mut dock.stream_cursor {
+                        cursor.advance(data.len());
+                    }
+                    let (rows, cols) = dock.size.unwrap_or((24, 80));
+                    let vt = dock
+                        .web_vt
+                        .get_or_insert_with(|| crate::web::terminal_vt::WebTerminal::new(rows, cols));
+                    vt.feed(&data);
+                    dock.ready = true;
+                    dock.content_revision = dock.content_revision.wrapping_add(1);
+                }
+                ReplayEnd => {
+                    dock.ready = dock.web_vt.is_some();
+                    dock.reconnecting = false;
+                    became_ready = dock.ready;
+                }
+            }
+            if became_ready {
+                self.flush_pending_terminal_input(slot);
             }
             if is_split {
                 self.changes.pane(crate::pane::Pane::Conversation);

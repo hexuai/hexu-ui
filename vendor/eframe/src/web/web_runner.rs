@@ -83,7 +83,7 @@ impl WebRunner {
             // First set up the app runner:
             let text_agent = TextAgent::attach(self, &canvas)?;
             let app_runner =
-                AppRunner::new(canvas.clone(), web_options, app_creator, text_agent).await?;
+                AppRunner::new(canvas.clone(), web_options, app_creator, text_agent, self.clone()).await?;
             self.app_runner.replace(Some(app_runner));
         }
 
@@ -208,10 +208,17 @@ impl WebRunner {
         // Create a JS closure based on the FnMut provided
         let closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
             // Only call the wrapped closure if the egui code has not panicked
-            if let Some(mut runner_lock) = web_runner.try_lock() {
+            let wake_when = if let Some(mut runner_lock) = web_runner.try_lock() {
                 // Cast the event to the expected event type
                 let event = event.unchecked_into::<E>();
                 closure(event, &mut runner_lock, &web_runner);
+                runner_lock.needs_repaint.when_to_repaint()
+            } else {
+                f64::INFINITY
+            };
+            if wake_when < f64::INFINITY {
+                let delay = (wake_when - super::now_sec()).max(0.0);
+                let _ = web_runner.schedule_for(delay);
             }
         }) as Box<dyn FnMut(web_sys::Event)>);
 
@@ -234,6 +241,71 @@ impl WebRunner {
             .borrow_mut()
             .push(EventToUnsubscribe::TargetEvent(handle));
 
+        Ok(())
+    }
+
+    /// Returns `true` when `app_runner` is currently mutably borrowed (e.g. inside paint or event dispatch).
+    pub(crate) fn is_locked(&self) -> bool {
+        self.app_runner.try_borrow().is_err()
+    }
+
+    /// Schedules a repaint for `delay_sec` seconds from now without busy-looping when idle.
+    pub(crate) fn schedule_for(&self, delay_sec: f64) -> Result<(), wasm_bindgen::JsValue> {
+        if !delay_sec.is_finite() {
+            return Ok(());
+        }
+        if delay_sec <= 0.016 {
+            let cancel_timeout = matches!(
+                self.frame.borrow().as_ref().map(|f| &f.kind),
+                Some(AnimationFrameKind::Timeout)
+            );
+            if cancel_timeout
+                && let Some(prev) = self.frame.borrow_mut().take()
+                && let Some(window) = web_sys::window()
+            {
+                prev.cancel(&window);
+            }
+            return self.request_animation_frame();
+        }
+
+        let target_sec = super::now_sec() + delay_sec;
+        {
+            let existing = self.frame.borrow();
+            if let Some(frame) = existing.as_ref() {
+                match frame.kind {
+                    AnimationFrameKind::AnimationFrame => return Ok(()),
+                    AnimationFrameKind::Timeout if frame.due_sec <= target_sec + 0.004 => {
+                        return Ok(());
+                    }
+                    AnimationFrameKind::Timeout => {}
+                }
+            }
+        }
+        if let Some(prev) = self.frame.borrow_mut().take()
+            && let Some(window) = web_sys::window()
+        {
+            prev.cancel(&window);
+        }
+
+        let window = web_sys::window().unwrap();
+        let closure = Closure::once({
+            let web_runner = self.clone();
+            move || {
+                let _ = web_runner.frame.take();
+                events::paint_and_schedule(&web_runner)
+            }
+        });
+        let ms = (delay_sec * 1000.0).ceil().clamp(16.0, 60_000.0) as i32;
+        let id = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            closure.as_ref().unchecked_ref(),
+            ms,
+        )?;
+        self.frame.borrow_mut().replace(AnimationFrameRequest {
+            id,
+            kind: AnimationFrameKind::Timeout,
+            due_sec: target_sec,
+            _closure: closure,
+        });
         Ok(())
     }
 
@@ -278,6 +350,7 @@ impl WebRunner {
             AnimationFrameRequest {
                 id,
                 kind: AnimationFrameKind::Timeout,
+                due_sec: super::now_sec(),
                 _closure: closure,
             }
         } else {
@@ -285,6 +358,7 @@ impl WebRunner {
             AnimationFrameRequest {
                 id,
                 kind: AnimationFrameKind::AnimationFrame,
+                due_sec: super::now_sec(),
                 _closure: closure,
             }
         };
@@ -317,6 +391,9 @@ struct AnimationFrameRequest {
 
     /// How the frame was scheduled, so we know how to cancel it.
     kind: AnimationFrameKind,
+
+    /// Target wakeup time in `now_sec` scale (for delayed timeouts).
+    due_sec: f64,
 
     /// The callback given to `request_animation_frame`, stored here both to prevent it
     /// from being canceled, and from having to `.forget()` it.

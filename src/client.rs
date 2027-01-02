@@ -2,8 +2,7 @@
 //! loop sends UI commands and routes inbound frames to the session, TP and
 //! stream handlers. They share pending requests and deliver daemon events to the UI.
 
-#[cfg(not(target_arch = "wasm32"))]
-mod ask;
+pub(crate) mod ask;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
 #[cfg(not(target_arch = "wasm32"))]

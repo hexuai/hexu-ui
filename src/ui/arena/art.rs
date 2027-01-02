@@ -415,8 +415,8 @@ pub fn load(ctx: &Context, theme: Theme) -> Arc<OnceLock<Art>> {
         let _ = result.set(art);
         ctx.request_repaint();
     };
-    // Headless tests look at one frame and do not wait for a second one.
-    if cfg!(test) {
+    // Headless tests and wasm32 decode synchronously (browsers have no std::thread::spawn).
+    if cfg!(any(test, target_arch = "wasm32")) {
         decode();
     } else {
         std::thread::spawn(decode);

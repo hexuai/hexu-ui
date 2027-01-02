@@ -10,11 +10,7 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{Palette, contrast, ui_font, ui_mono, ui_row};
 use crate::toast::Toast;
-#[cfg(all(
-    not(target_arch = "wasm32"),
-    not(target_os = "ios"),
-    not(target_os = "android")
-))]
+#[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
 use crate::ui::widgets::IconButton;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, TextButton, hairline, muted, paint_cached_text, paint_hover,
@@ -521,13 +517,14 @@ fn show_toolbar(
             )));
         }
 
-        #[cfg(all(
-            not(target_arch = "wasm32"),
-            not(target_os = "ios"),
-            not(target_os = "android")
-        ))]
+        #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
         {
-            if IconButton::new(Icon::FolderOutput, "Save Chrome Trace JSON to Downloads")
+            let json_tip = if cfg!(target_arch = "wasm32") {
+                "Download Chrome Trace JSON"
+            } else {
+                "Save Chrome Trace JSON to Downloads"
+            };
+            if IconButton::new(Icon::FolderOutput, json_tip)
                 .small()
                 .show(ui, p)
                 .clicked()
@@ -535,7 +532,12 @@ fn show_toolbar(
                 let json = profile.export_chrome_trace_json();
                 save_export_in_background(ui.ctx(), "json", json);
             }
-            if IconButton::new(Icon::FileText, "Save folded stacks (.folded) to Downloads")
+            let folded_tip = if cfg!(target_arch = "wasm32") {
+                "Download folded stacks (.folded)"
+            } else {
+                "Save folded stacks (.folded) to Downloads"
+            };
+            if IconButton::new(Icon::FileText, folded_tip)
                 .small()
                 .show(ui, p)
                 .clicked()
@@ -1572,6 +1574,78 @@ fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
         (ag as f32 * inv + bg as f32 * t).round().clamp(0.0, 255.0) as u8,
         (ab as f32 * inv + bb as f32 * t).round().clamp(0.0, 255.0) as u8,
     )
+}
+
+/// Computes and exports the active agent's Chrome Trace / Speedscope JSON profile.
+#[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
+pub(super) fn export_chrome_trace(ctx: &egui::Context, state: &mut AppState, agent_id: &str) {
+    let rows = state
+        .timelines
+        .get(agent_id)
+        .map_or(&[][..], |tl| tl.rows.as_slice());
+    let agent_title = state
+        .agents
+        .get(agent_id)
+        .map(|a| a.snapshot.display_title().to_owned())
+        .unwrap_or_else(|| agent_id.to_owned());
+    let running = state
+        .agents
+        .get(agent_id)
+        .is_some_and(|a| a.snapshot.agent_status() == crate::protocol::AgentStatus::Running);
+    let pending_permissions = state
+        .agents
+        .get(agent_id)
+        .and_then(|e| e.snapshot.pending_permissions.as_deref())
+        .unwrap_or(&[]);
+    let child_ids = state.subagents.of(agent_id);
+    let mut child_hints: Vec<SubagentSpanHint<'_>> = Vec::with_capacity(child_ids.len());
+    for cid in child_ids {
+        if let Some(entry) = state.agents.get(cid) {
+            let snap = &entry.snapshot;
+            child_hints.push(SubagentSpanHint {
+                title: snap.display_title(),
+                status: &snap.status,
+                start_ms: snap.created_at.as_deref().and_then(parse_timestamp_ms),
+                end_ms: snap.updated_at.as_deref().and_then(parse_timestamp_ms),
+            });
+        }
+    }
+    let provider_subs = state
+        .provider_subagents
+        .get(agent_id)
+        .map_or(&[][..], Vec::as_slice);
+    let now_ms = (running || !pending_permissions.is_empty())
+        .then_some(state.frame_now_secs.saturating_mul(1000));
+    let input = ProfileInput {
+        agent_id,
+        agent_title: &agent_title,
+        rows,
+        running,
+        pending_permissions,
+        child_agents: &child_hints,
+        provider_subagents: provider_subs,
+        now_ms,
+        include_idle: false,
+        merge_turns: false,
+    };
+    let profile = compute_profile(&input);
+    let json = profile.export_chrome_trace_json();
+    save_export_in_background(ctx, "json", json);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_export_in_background(ctx: &egui::Context, ext: &'static str, content: String) {
+    let filename = format!("hexu-profile-{}.{ext}", crate::browser::new_uuid_v4());
+    let mime = if ext == "json" {
+        "application/json;charset=utf-8"
+    } else {
+        "text/plain;charset=utf-8"
+    };
+    let toast = match crate::web::browser_api::download_bytes(&filename, mime, content.as_bytes()) {
+        Ok(()) => Toast::done("Profile exported").detail(filename),
+        Err(error) => Toast::failed("Profile export failed").detail(error),
+    };
+    crate::browser::request_toast(ctx, toast);
 }
 
 #[cfg(all(

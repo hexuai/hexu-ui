@@ -3,17 +3,55 @@
 <head>
   <meta charset="utf-8" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#ffffff" />
   <title>hexu</title>
-  <noscript><style>#hexu-ui-boot-status { display: none; }</style></noscript>
-  <link rel="icon" href="data:,">
+  <noscript><style>#hexu-ui-boot-status, .boot-progress { display: none; }</style></noscript>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%22128%20128%20768%20768%22%3E%3Cpath%20fill%3D%22%23141518%22%20d%3D%22M305%20128H719C827%20128%20896%20197%20896%20305V719C896%20827%20827%20896%20719%20896H305C197%20896%20128%20827%20128%20719V305C128%20197%20197%20128%20305%20128Z%22%2F%3E%3Cpath%20fill%3D%22%23ffffff%22%20d%3D%22M470%20181.55A84%2084%200%200%201%20554%20181.55L777.2%20310.4A84%2084%200%200%201%20819.2%20383.15V640.85A84%2084%200%200%201%20777.2%20713.6L554%20842.45A84%2084%200%200%201%20470%20842.45L246.8%20713.6A84%2084%200%200%201%20204.8%20640.85V383.15A84%2084%200%200%201%20246.8%20310.4Z%22%2F%3E%3Cpath%20fill%3D%22%23141518%22%20d%3D%22M307.2%20307.2H409.6V409.6H486.4C540%20409.6%20563.2%20440%20563.2%20486.4V716.8H460.8V512H409.6V716.8H307.2Z%22%2F%3E%3Cpath%20fill%3D%22%23f59e0b%22%20d%3D%22M614.4%20614.4H768V716.8H614.4Z%22%2F%3E%3C%2Fsvg%3E"
+  />
+  <script>
+    (() => {
+      const darkThemes = new Set([
+        "dark", "paseo", "paseo-dark", "paseodark",
+        "zinc", "midnight", "claude", "ghostty", "nikus",
+        "black", "pure-black", "pureblack",
+        "antigravity", "afterburner",
+        "tokyo-night", "tokyonight",
+        "catppuccin-mocha", "gruvbox-dark", "gruvbox",
+        "rose-pine", "ros\u00e9-pine",
+        "high-contrast-dark", "highcontrastdark", "high contrast dark",
+        "high-contrast", "high contrast",
+        "vista", "aero", "vista-aero", "vistaaero", "vista aero",
+        "windows-vista-aero", "windows vista aero", "frutiger-aero",
+        "liquid-glass", "liquidglass", "liquid glass", "glass",
+        "macos-liquid-glass", "macos liquid glass", "tahoe",
+      ]);
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get("theme") || "").trim().toLowerCase();
+      let isDark = false;
+      if (!raw || raw === "auto" || raw === "system") {
+        isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      } else if (darkThemes.has(raw)) {
+        isDark = true;
+      }
+      document.documentElement.dataset.theme = isDark ? "dark" : "light";
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute("content", isDark ? "#03060d" : "#ffffff");
+      }
+    })();
+  </script>
   <style>
     :root {
       --page: #ffffff;
       --ink: #0d1425;
       --quiet: #55607a;
       --pane: #edf0f6;
+      --line: #d3dae7;
       --accent: #ffb41f;
       --accent-ink: #0a1122;
       background: var(--page);
@@ -21,18 +59,28 @@
       font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --page: #03060d;
-        --ink: #edf1fa;
-        --quiet: #a3afc8;
-        --pane: #0d1527;
-      }
+    :root[data-theme="dark"] {
+      --page: #03060d;
+      --ink: #edf1fa;
+      --quiet: #a3afc8;
+      --pane: #0d1527;
+      --line: #2a3654;
     }
 
-    body {
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
       margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
       overflow: hidden;
+      overscroll-behavior: none;
+      background: var(--page);
+      color: var(--ink);
     }
 
     #hexu-ui-stage {
@@ -40,6 +88,9 @@
       inset: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      overscroll-behavior: none;
     }
 
     canvas#hexu_ui_canvas {
@@ -48,6 +99,9 @@
       height: 100%;
       outline: none;
       touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
 
     #hexu-ui-boot {
@@ -56,7 +110,11 @@
       z-index: 10;
       display: flex;
       overflow: auto;
-      padding: 24px;
+      padding:
+        max(24px, env(safe-area-inset-top))
+        max(20px, env(safe-area-inset-right))
+        max(24px, env(safe-area-inset-bottom))
+        max(20px, env(safe-area-inset-left));
       background: var(--page);
     }
 
@@ -71,9 +129,52 @@
       text-align: center;
     }
 
+    .boot-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 0.75rem;
+    }
+
+    .boot-mark {
+      display: block;
+      width: 36px;
+      height: 36px;
+    }
+
     .boot-content h1 {
-      margin: 0 0 0.5rem;
+      margin: 0;
       font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+
+    .boot-progress {
+      position: relative;
+      width: 132px;
+      height: 2px;
+      margin: 0 auto 0.75rem;
+      border-radius: 999px;
+      background: var(--line);
+      overflow: hidden;
+    }
+
+    .boot-progress::after {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 42%;
+      border-radius: 999px;
+      background: var(--ink);
+      animation: boot-slide 1.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+    }
+
+    #hexu-ui-boot[data-state="error"] .boot-progress {
+      display: none;
+    }
+
+    @keyframes boot-slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(340%); }
     }
 
     .boot-content p {
@@ -83,7 +184,7 @@
     }
 
     .boot-actions button {
-      margin: 1rem 0;
+      margin: 1rem 0.25rem;
       padding: 0.5rem 1rem;
       min-height: 44px;
       border: 0;
@@ -116,16 +217,33 @@
       border-radius: 8px;
       background: var(--pane);
     }
+
+    @media (prefers-reduced-motion: reduce) {
+      .boot-progress::after {
+        animation: none;
+        width: 100%;
+        opacity: 0.35;
+      }
+    }
   </style>
 </head>
 <body>
   <div id="hexu-ui-stage" inert>
-    <canvas id="hexu_ui_canvas" aria-label="Hexu workspace"></canvas>
+    <canvas id="hexu_ui_canvas" tabindex="0" aria-label="Hexu workspace"></canvas>
   </div>
-  <div id="hexu-ui-boot">
+  <div id="hexu-ui-boot" data-state="loading">
     <main class="boot-content">
-      <h1>hexu</h1>
-      <p id="hexu-ui-boot-status" role="status">Starting workspace…</p>
+      <div class="boot-brand">
+        <svg class="boot-mark" xmlns="http://www.w3.org/2000/svg" viewBox="128 128 768 768" aria-hidden="true">
+          <path fill="#141518" d="M305 128H719C827 128 896 197 896 305V719C896 827 827 896 719 896H305C197 896 128 827 128 719V305C128 197 197 128 305 128Z"/>
+          <path fill="#ffffff" d="M488 237.35A48 48 0 0 1 536 237.35L738 353.98A48 48 0 0 1 762 395.55V628.45A48 48 0 0 1 738 670.02L536 786.65A48 48 0 0 1 488 786.65L286 670.02A48 48 0 0 1 262 628.45V395.55A48 48 0 0 1 286 353.98Z"/>
+          <path fill="#141518" d="M380 375H434V470.5C446 455 464 446.5 486.5 446.5C533 446.5 559 477 559 523V649H505.5V535C505.5 510 492.5 497 469.5 497C447 497 434 511.5 434 537V649H380Z"/>
+          <path fill="#f59e0b" d="M590.5 603.5H677.5V648.5H590.5Z"/>
+        </svg>
+        <h1>hexu</h1>
+      </div>
+      <div class="boot-progress" aria-hidden="true"></div>
+      <p id="hexu-ui-boot-status" role="status">Starting workspace...</p>
       <noscript><p>Enable JavaScript and reload this page to open Hexu.</p></noscript>
       <div class="boot-actions" id="hexu-ui-boot-actions" hidden>
         <button id="hexu-ui-boot-reload" type="button">Reload page</button>
@@ -145,9 +263,68 @@
 
     document.getElementById("hexu-ui-boot-reload").addEventListener("click", () => location.reload());
 
+    function syncVisualViewport() {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const matchesLayout =
+        Math.abs(vv.width - window.innerWidth) < 1 &&
+        Math.abs(vv.height - window.innerHeight) < 1 &&
+        Math.abs(vv.offsetLeft) < 1 &&
+        Math.abs(vv.offsetTop) < 1;
+      if (matchesLayout) {
+        stage.style.width = "";
+        stage.style.height = "";
+        stage.style.left = "";
+        stage.style.top = "";
+      } else {
+        stage.style.width = `${vv.width}px`;
+        stage.style.height = `${vv.height}px`;
+        stage.style.left = `${vv.offsetLeft}px`;
+        stage.style.top = `${vv.offsetTop}px`;
+      }
+    }
+
+    if (window.visualViewport) {
+      syncVisualViewport();
+      window.visualViewport.addEventListener("resize", syncVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncVisualViewport);
+      window.addEventListener("resize", syncVisualViewport);
+    }
+
+    function watchDevicePixelRatio() {
+      if (!window.matchMedia) return;
+      let media = null;
+      const arm = () => {
+        if (media && typeof media.removeEventListener === "function") {
+          media.removeEventListener("change", onChange);
+        }
+        media = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+        if (typeof media.addEventListener === "function") {
+          media.addEventListener("change", onChange, { once: true });
+        }
+      };
+      const onChange = () => {
+        window.dispatchEvent(new Event("resize"));
+        arm();
+      };
+      arm();
+    }
+    watchDevicePixelRatio();
+
+    for (const eventName of ["dragover", "drop"]) {
+      boot.addEventListener(eventName, (event) => event.preventDefault());
+    }
+
+    function redactSecrets(text) {
+      return String(text).replace(/(#[^\s"']*offer=)[^\s"'&]+/gi, "$1[redacted]");
+    }
+
     function showError(message) {
+      boot.dataset.state = "error";
+      boot.hidden = false;
+      stage.inert = true;
       statusEl.textContent = "Hexu could not start in this browser.";
-      errorEl.textContent = message;
+      errorEl.textContent = redactSecrets(message);
       actions.hidden = false;
     }
 
@@ -163,9 +340,18 @@
           return [id, new Uint8Array(await response.arrayBuffer())];
         }));
         const backend = await start_hexu_ui_web("hexu_ui_canvas", plugins);
-        document.getElementById("hexu_ui_canvas").dataset.renderer = backend;
+        const canvas = document.getElementById("hexu_ui_canvas");
+        if (canvas) {
+          canvas.dataset.renderer = backend;
+          canvas.addEventListener("webglcontextlost", () => {
+            showError("The browser graphics context was lost. Reload to reconnect.");
+          });
+        }
         boot.hidden = true;
         stage.inert = false;
+        if (canvas) {
+          canvas.focus({ preventScroll: true });
+        }
         console.info("[hexu-ui-web] started with graphics backend:", backend);
       } catch (err) {
         const text = err instanceof Error ? (err.stack || err.message) : String(err);

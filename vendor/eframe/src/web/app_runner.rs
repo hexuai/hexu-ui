@@ -49,6 +49,7 @@ impl AppRunner {
         web_options: crate::WebOptions,
         app_creator: epi::AppCreator<'static>,
         text_agent: TextAgent,
+        web_runner: super::WebRunner,
     ) -> Result<Self, String> {
         let egui_ctx = egui::Context::default();
         egui_ctx.add_glyph_rasterizer(super::canvas_glyphs::glyph_rasterizer());
@@ -160,8 +161,13 @@ impl AppRunner {
         let needs_repaint: Arc<NeedRepaint> = Arc::new(NeedRepaint::new(web_options.max_fps));
         {
             let needs_repaint = Arc::clone(&needs_repaint);
+            let runner_wake = send_wrapper::SendWrapper::new(web_runner);
             egui_ctx.set_request_repaint_callback(move |info| {
-                needs_repaint.repaint_after(info.delay.as_secs_f64());
+                let delay = info.delay.as_secs_f64();
+                needs_repaint.repaint_after(delay);
+                if !runner_wake.is_locked() {
+                    let _ = runner_wake.schedule_for(delay);
+                }
             });
         }
 
@@ -380,6 +386,11 @@ impl AppRunner {
                 ViewportCommand::Screenshot(callback) => {
                     self.screenshot_commands_with_frame_delay
                         .push((callback, 1));
+                }
+                ViewportCommand::Title(title) => {
+                    if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+                        document.set_title(&title);
+                    }
                 }
                 ViewportCommand::SetTheme(_) => {
                     // Web has no window decorations to theme, egui visuals follow the configured theme.

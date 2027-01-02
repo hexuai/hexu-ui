@@ -20,6 +20,11 @@ const fn group(section: SettingsSection, heading: &'static str, keywords: &'stat
     Destination { section, heading, level: section.minimum(), keywords, capture_keywords: "", available: true }
 }
 
+const fn desktop_only(mut item: Destination) -> Destination {
+    item.available = !cfg!(target_arch = "wasm32");
+    item
+}
+
 const fn capture_only(mut item: Destination) -> Destination {
     item.available = crate::dictation::CAPTURE_AVAILABLE;
     item
@@ -60,7 +65,7 @@ const GROUPS: &[Destination] = &[
         "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord catppuccin mocha latte rose rosé pine dawn",
     ),
     group(Appearance, "Calm", "zen mode grayscale grey distractions effects"),
-    at(Standard, group(Appearance, "Window", "window titlebar title bar frame system custom native")),
+    at(Standard, desktop_only(group(Appearance, "Window", "window titlebar title bar frame system custom native"))),
     group(
         Typography,
         "Text size",
@@ -121,7 +126,7 @@ const GROUPS: &[Destination] = &[
         Standard,
         group(Chat, "Show all usage limits", "composer account pill quota percent used 5h 7d 5-hour weekly window"),
     ),
-    group(Chat, "Links", "open links in browser external built in web default url"),
+    desktop_only(group(Chat, "Links", "open links in browser external built in web default url")),
     at(
         Standard,
         group(
@@ -309,11 +314,11 @@ const GROUPS: &[Destination] = &[
         "Experimental",
         "experimental preview beta labs flags unstable opt in reset turn all off",
     ),
-    group(
+    desktop_only(group(
         SettingsSection::Experimental,
         "Run agents in microVMs",
         "microvm sandbox docker sbx edera firecracker libkrun isolation smolvm tart lima apple container suspend resume offline",
-    ),
+    )),
     group(
         SettingsSection::Experimental,
         "Auto-optimize",
@@ -331,7 +336,11 @@ const GROUPS: &[Destination] = &[
 
 /// What the page of `section` leaves out at `level`: the next level that shows more, and a button label for it.
 pub(super) fn hidden_groups(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, String)> {
-    let hidden = || GROUPS.iter().filter(move |item| item.available && item.section == section && item.level > level);
+    let hidden = || {
+        GROUPS
+            .iter()
+            .filter(move |item| item.available && item.section.is_supported() && item.section == section && item.level > level)
+    };
     let next = hidden().map(|item| item.level).min()?;
     let mut shown = hidden().filter(|item| item.level == next);
     let first = shown.next()?;
@@ -340,8 +349,15 @@ pub(super) fn hidden_groups(section: SettingsSection, level: SettingsLevel) -> O
 }
 
 fn search_settings(query: &str) -> impl Iterator<Item = Destination> + '_ {
-    let exact = SettingsSection::ALL.into_iter().find(|section| section.label().eq_ignore_ascii_case(query.trim()));
-    GROUPS.iter().copied().filter(|item| item.available).filter(move |item| {
+    let exact = SettingsSection::ALL
+        .into_iter()
+        .filter(|section| section.is_supported())
+        .find(|section| section.label().eq_ignore_ascii_case(query.trim()));
+    GROUPS
+        .iter()
+        .copied()
+        .filter(|item| item.available && item.section.is_supported())
+        .filter(move |item| {
         if let Some(section) = exact {
             return item.section == section;
         }

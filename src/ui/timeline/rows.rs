@@ -806,7 +806,7 @@ fn show_row(
                 show_assistant_goal_card(ui, row.id, &card, ctx)
             } else if let Some(card) = crate::ui::file_delivery_card::parse(&md.source) {
                 let cwd = ctx.cwd.filter(|cwd| !cwd.trim().is_empty());
-                if crate::ui::file_delivery_card::show(ui, p, &card, cwd.is_some() && !cfg!(target_arch = "wasm32"))
+                if crate::ui::file_delivery_card::show(ui, p, &card, cwd.is_some())
                     && let Some(cwd) = cwd
                 {
                     *ctx.action.borrow_mut() = Some(TimelineAction::DownloadArtifact {

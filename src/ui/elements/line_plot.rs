@@ -57,6 +57,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &LinePlotSpec) -> ElementEvent {
     // Header + interactive controls row
     let has_header = !spec.title.is_empty()
         || !spec.subtitle.is_empty()
+        || !spec.series.is_empty()
         || spec.show_log_toggle
         || spec.show_ema_control
         || spec.show_best_frontier
@@ -114,6 +115,30 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &LinePlotSpec) -> ElementEvent {
                     .clicked()
             {
                 view.zoom = None;
+            }
+            if !spec.series.is_empty() {
+                if tool_chip(ui, p, None, "SVG", false, "Export chart as SVG").clicked() {
+                    let svg = super::export::line_plot_to_svg(&spec);
+                    let stem = if spec.id.is_empty() { &spec.title } else { &spec.id };
+                    super::export::export_text_file(
+                        ui.ctx(),
+                        stem,
+                        "svg",
+                        "image/svg+xml;charset=utf-8",
+                        svg,
+                    );
+                }
+                if tool_chip(ui, p, None, "CSV", false, "Export chart data as CSV").clicked() {
+                    let csv = super::export::line_plot_to_csv(&spec);
+                    let stem = if spec.id.is_empty() { &spec.title } else { &spec.id };
+                    super::export::export_text_file(
+                        ui.ctx(),
+                        stem,
+                        "csv",
+                        "text/csv;charset=utf-8",
+                        csv,
+                    );
+                }
             }
         });
         ui.add_space(4.0);

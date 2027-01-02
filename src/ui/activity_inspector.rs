@@ -451,6 +451,16 @@ pub(super) fn toggle(ctx: &egui::Context, state: &mut AppState, pane: Option<u64
     }
 }
 
+/// Exports the active agent's Chrome Trace / Speedscope JSON profile.
+#[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
+pub(super) fn export_profiler_chrome_trace(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    agent_id: &str,
+) {
+    profiler::export_chrome_trace(ctx, state, agent_id);
+}
+
 /// Opens the Inspector directly on the lazy Agent Profiler / Flamegraph tab.
 pub(super) fn open_profiler(
     ctx: &egui::Context,

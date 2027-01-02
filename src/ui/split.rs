@@ -1163,7 +1163,7 @@ fn show_pane_content_picker(
         .take(30)
         .cloned()
         .collect();
-    let terminals: Vec<(String, String)> = if cfg!(hexu_ui_ghostty) && state.selected_directory().is_some() {
+    let terminals: Vec<(String, String)> = if crate::state::terminal::TERMINAL_SUPPORTED && state.selected_directory().is_some() {
         state
             .tab_terminals()
             .map(|t| (t.id.clone(), crate::ui::terminal::terminal_title(state, Some(&t.id))))
@@ -1171,7 +1171,7 @@ fn show_pane_content_picker(
     } else {
         Vec::new()
     };
-    let can_new_terminal = cfg!(hexu_ui_ghostty)
+    let can_new_terminal = crate::state::terminal::TERMINAL_SUPPORTED
         && matches!(state.connection, ConnectionState::Connected(_))
         && state.selected_directory().is_some()
         && !state.terminal_tabs.creating;
@@ -1388,7 +1388,7 @@ fn render_empty_pane(
     let candidates = pane_candidates(tabs.iter().chain(&state.listed_agent_ids), |id| {
         state.agents.contains_key(id) && !shown.contains(id)
     });
-    let terminals: Vec<(String, String)> = if cfg!(hexu_ui_ghostty) && state.selected_directory().is_some() {
+    let terminals: Vec<(String, String)> = if crate::state::terminal::TERMINAL_SUPPORTED && state.selected_directory().is_some() {
         state
             .tab_terminals()
             .map(|t| (t.id.clone(), crate::ui::terminal::terminal_title(state, Some(&t.id))))
@@ -1419,7 +1419,7 @@ fn render_empty_pane(
         Pos2::new((avail.center().x - box_w * 0.5).round(), top.round()),
         Vec2::new(box_w, (avail.bottom() - top - 16.0).max(100.0)),
     );
-    let can_new_terminal = cfg!(hexu_ui_ghostty)
+    let can_new_terminal = crate::state::terminal::TERMINAL_SUPPORTED
         && matches!(state.connection, ConnectionState::Connected(_))
         && state.selected_directory().is_some()
         && !state.terminal_tabs.creating;

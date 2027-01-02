@@ -285,6 +285,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if state.show_left_sidebar
         && (phone || (!state.focus_mode && !motion::is_calm()))
         && matches!(state.connection, crate::state::ConnectionState::Connected(_))
+        && state.has_any_running_agent()
     {
         ctx.request_repaint_after(Duration::from_secs(1));
     }

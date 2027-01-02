@@ -2735,8 +2735,26 @@ impl AppConfig {
         }
     }
 
-    /// Queues the latest config for an atomic write on a background thread.
+    /// Loads saved preferences from browser `localStorage` on `wasm32`, falling back to defaults.
+    #[cfg(target_arch = "wasm32")]
+    pub fn load_web() -> Self {
+        let mut cfg = crate::web::browser_api::load_config_json()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default();
+        cfg.clamp();
+        cfg
+    }
+
+    /// Queues the latest config for an atomic write on a background thread (or saves to `localStorage` on web).
     pub fn save(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Ok(json) = serde_json::to_string(self) {
+                crate::web::browser_api::save_config_json(&json);
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = Self::save_path() {
             self.queue_save(path);
         }

@@ -189,6 +189,260 @@ diff -ruN a/eframe/src/native/winit_integration.rs b/eframe/src/native/winit_int
      fn egui_ctx(&self) -> Option<&egui::Context>;
  
      fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;
+diff -ruN a/eframe/src/web/app_runner.rs b/eframe/src/web/app_runner.rs
+--- a/eframe/src/web/app_runner.rs
++++ b/eframe/src/web/app_runner.rs
+@@ -49,6 +49,7 @@ impl AppRunner {
+         web_options: crate::WebOptions,
+         app_creator: epi::AppCreator<'static>,
+         text_agent: TextAgent,
++        web_runner: super::WebRunner,
+     ) -> Result<Self, String> {
+         let egui_ctx = egui::Context::default();
+         egui_ctx.add_glyph_rasterizer(super::canvas_glyphs::glyph_rasterizer());
+@@ -160,8 +161,13 @@ impl AppRunner {
+         let needs_repaint: Arc<NeedRepaint> = Arc::new(NeedRepaint::new(web_options.max_fps));
+         {
+             let needs_repaint = Arc::clone(&needs_repaint);
++            let runner_wake = send_wrapper::SendWrapper::new(web_runner);
+             egui_ctx.set_request_repaint_callback(move |info| {
+-                needs_repaint.repaint_after(info.delay.as_secs_f64());
++                let delay = info.delay.as_secs_f64();
++                needs_repaint.repaint_after(delay);
++                if !runner_wake.is_locked() {
++                    let _ = runner_wake.schedule_for(delay);
++                }
+             });
+         }
+ 
+@@ -381,6 +387,11 @@ impl AppRunner {
+                     self.screenshot_commands_with_frame_delay
+                         .push((callback, 1));
+                 }
++                ViewportCommand::Title(title) => {
++                    if let Some(document) = web_sys::window().and_then(|w| w.document()) {
++                        document.set_title(&title);
++                    }
++                }
+                 ViewportCommand::SetTheme(_) => {
+                     // Web has no window decorations to theme, egui visuals follow the configured theme.
+                 }
+diff -ruN a/eframe/src/web/events.rs b/eframe/src/web/events.rs
+--- a/eframe/src/web/events.rs
++++ b/eframe/src/web/events.rs
+@@ -22,8 +22,12 @@ pub(crate) fn paint_and_schedule(runner_ref: &WebRunner) -> Result<(), JsValue>
+     // Only paint and schedule if there has been no panic
+     if let Some(mut runner_lock) = runner_ref.try_lock() {
+         paint_if_needed(&mut runner_lock);
++        let when = runner_lock.needs_repaint.when_to_repaint();
+         drop(runner_lock);
+-        runner_ref.request_animation_frame()?;
++        if when < f64::INFINITY {
++            let delay = (when - super::now_sec()).max(0.0);
++            runner_ref.schedule_for(delay)?;
++        }
+     }
+     Ok(())
+ }
+@@ -1152,46 +1156,36 @@ impl ResizeObserverContext {
+ // Code ported to Rust from:
+ // https://webglfundamentals.org/webgl/lessons/webgl-resizing-the-canvas.html
+ fn get_display_size(resize_observer_entries: &js_sys::Array) -> Result<(u32, u32), JsValue> {
+-    let width;
+-    let height;
+-    let mut dpr = web_sys::window().unwrap().device_pixel_ratio();
+-
++    let dpr = web_sys::window().unwrap().device_pixel_ratio();
+     let entry: web_sys::ResizeObserverEntry = resize_observer_entries.at(0).dyn_into()?;
+-    if JsValue::from_str("devicePixelContentBoxSize").js_in(entry.as_ref()) {
+-        // NOTE: Only this path gives the correct answer for most browsers.
+-        // Unfortunately this doesn't work perfectly everywhere.
+-        let size: web_sys::ResizeObserverSize =
+-            entry.device_pixel_content_box_size().at(0).dyn_into()?;
+-        width = size.inline_size();
+-        height = size.block_size();
+-        dpr = 1.0; // no need to apply
+ 
+-        if DEBUG_RESIZE {
+-            // log::info!("devicePixelContentBoxSize {width}x{height}");
+-        }
+-    } else if JsValue::from_str("contentBoxSize").js_in(entry.as_ref()) {
++    let (css_w, css_h) = if JsValue::from_str("contentBoxSize").js_in(entry.as_ref()) {
+         let content_box_size = entry.content_box_size();
+         let idx0 = content_box_size.at(0);
+-        if idx0.is_undefined() {
+-            // legacy
+-            let size = JsValue::clone(content_box_size.as_ref());
+-            let size: web_sys::ResizeObserverSize = size.dyn_into()?;
+-            width = size.inline_size();
+-            height = size.block_size();
++        let size: web_sys::ResizeObserverSize = if idx0.is_undefined() {
++            JsValue::clone(content_box_size.as_ref()).dyn_into()?
+         } else {
+-            let size: web_sys::ResizeObserverSize = idx0.dyn_into()?;
+-            width = size.inline_size();
+-            height = size.block_size();
+-        }
+-        if DEBUG_RESIZE {
+-            log::info!("contentBoxSize {width}x{height}");
+-        }
++            idx0.dyn_into()?
++        };
++        (size.inline_size(), size.block_size())
+     } else {
+-        // legacy
+         let content_rect = entry.content_rect();
+-        width = content_rect.width();
+-        height = content_rect.height();
++        (content_rect.width(), content_rect.height())
++    };
++    let scaled_w = (css_w * dpr).round().max(1.0);
++    let scaled_h = (css_h * dpr).round().max(1.0);
++
++    if JsValue::from_str("devicePixelContentBoxSize").js_in(entry.as_ref()) {
++        let size: web_sys::ResizeObserverSize =
++            entry.device_pixel_content_box_size().at(0).dyn_into()?;
++        let dp_w = size.inline_size();
++        let dp_h = size.block_size();
++        // Use exact devicePixelContentBoxSize only when it agrees with `css * dpr` within subpixel rounding.
++        // Headless Chromium / emulated DPR can report unscaled CSS pixels in devicePixelContentBoxSize.
++        if (dp_w - scaled_w).abs() <= 2.0 && (dp_h - scaled_h).abs() <= 2.0 {
++            return Ok((dp_w.round().max(1.0) as u32, dp_h.round().max(1.0) as u32));
++        }
+     }
+ 
+-    Ok(((width.round() * dpr) as u32, (height.round() * dpr) as u32))
++    Ok((scaled_w as u32, scaled_h as u32))
+ }
+diff -ruN a/eframe/src/web/web_runner.rs b/eframe/src/web/web_runner.rs
+--- a/eframe/src/web/web_runner.rs
++++ b/eframe/src/web/web_runner.rs
+@@ -83,7 +83,7 @@ impl WebRunner {
+             // First set up the app runner:
+             let text_agent = TextAgent::attach(self, &canvas)?;
+             let app_runner =
+-                AppRunner::new(canvas.clone(), web_options, app_creator, text_agent).await?;
++                AppRunner::new(canvas.clone(), web_options, app_creator, text_agent, self.clone()).await?;
+             self.app_runner.replace(Some(app_runner));
+         }
+ 
+@@ -208,10 +208,17 @@ impl WebRunner {
+         // Create a JS closure based on the FnMut provided
+         let closure = Closure::wrap(Box::new(move |event: web_sys::Event| {
+             // Only call the wrapped closure if the egui code has not panicked
+-            if let Some(mut runner_lock) = web_runner.try_lock() {
++            let wake_when = if let Some(mut runner_lock) = web_runner.try_lock() {
+                 // Cast the event to the expected event type
+                 let event = event.unchecked_into::<E>();
+                 closure(event, &mut runner_lock, &web_runner);
++                runner_lock.needs_repaint.when_to_repaint()
++            } else {
++                f64::INFINITY
++            };
++            if wake_when < f64::INFINITY {
++                let delay = (wake_when - super::now_sec()).max(0.0);
++                let _ = web_runner.schedule_for(delay);
+             }
+         }) as Box<dyn FnMut(web_sys::Event)>);
+ 
+@@ -237,6 +244,71 @@ impl WebRunner {
+         Ok(())
+     }
+ 
++    /// Returns `true` when `app_runner` is currently mutably borrowed (e.g. inside paint or event dispatch).
++    pub(crate) fn is_locked(&self) -> bool {
++        self.app_runner.try_borrow().is_err()
++    }
++
++    /// Schedules a repaint for `delay_sec` seconds from now without busy-looping when idle.
++    pub(crate) fn schedule_for(&self, delay_sec: f64) -> Result<(), wasm_bindgen::JsValue> {
++        if !delay_sec.is_finite() {
++            return Ok(());
++        }
++        if delay_sec <= 0.016 {
++            let cancel_timeout = matches!(
++                self.frame.borrow().as_ref().map(|f| &f.kind),
++                Some(AnimationFrameKind::Timeout)
++            );
++            if cancel_timeout
++                && let Some(prev) = self.frame.borrow_mut().take()
++                && let Some(window) = web_sys::window()
++            {
++                prev.cancel(&window);
++            }
++            return self.request_animation_frame();
++        }
++
++        let target_sec = super::now_sec() + delay_sec;
++        {
++            let existing = self.frame.borrow();
++            if let Some(frame) = existing.as_ref() {
++                match frame.kind {
++                    AnimationFrameKind::AnimationFrame => return Ok(()),
++                    AnimationFrameKind::Timeout if frame.due_sec <= target_sec + 0.004 => {
++                        return Ok(());
++                    }
++                    AnimationFrameKind::Timeout => {}
++                }
++            }
++        }
++        if let Some(prev) = self.frame.borrow_mut().take()
++            && let Some(window) = web_sys::window()
++        {
++            prev.cancel(&window);
++        }
++
++        let window = web_sys::window().unwrap();
++        let closure = Closure::once({
++            let web_runner = self.clone();
++            move || {
++                let _ = web_runner.frame.take();
++                events::paint_and_schedule(&web_runner)
++            }
++        });
++        let ms = (delay_sec * 1000.0).ceil().clamp(16.0, 60_000.0) as i32;
++        let id = window.set_timeout_with_callback_and_timeout_and_arguments_0(
++            closure.as_ref().unchecked_ref(),
++            ms,
++        )?;
++        self.frame.borrow_mut().replace(AnimationFrameRequest {
++            id,
++            kind: AnimationFrameKind::Timeout,
++            due_sec: target_sec,
++            _closure: closure,
++        });
++        Ok(())
++    }
++
+     /// Request an animation frame from the browser in which we can perform a paint.
+     ///
+     /// It is safe to call `request_animation_frame` multiple times in quick succession,
+@@ -278,6 +350,7 @@ impl WebRunner {
+             AnimationFrameRequest {
+                 id,
+                 kind: AnimationFrameKind::Timeout,
++                due_sec: super::now_sec(),
+                 _closure: closure,
+             }
+         } else {
+@@ -285,6 +358,7 @@ impl WebRunner {
+             AnimationFrameRequest {
+                 id,
+                 kind: AnimationFrameKind::AnimationFrame,
++                due_sec: super::now_sec(),
+                 _closure: closure,
+             }
+         };
+@@ -318,6 +392,9 @@ struct AnimationFrameRequest {
+     /// How the frame was scheduled, so we know how to cancel it.
+     kind: AnimationFrameKind,
+ 
++    /// Target wakeup time in `now_sec` scale (for delayed timeouts).
++    due_sec: f64,
++
+     /// The callback given to `request_animation_frame`, stored here both to prevent it
+     /// from being canceled, and from having to `.forget()` it.
+     _closure: Closure<dyn FnMut() -> Result<(), JsValue>>,
 diff -ruN a/egui/src/containers/tooltip.rs b/egui/src/containers/tooltip.rs
 --- a/egui/src/containers/tooltip.rs
 +++ b/egui/src/containers/tooltip.rs

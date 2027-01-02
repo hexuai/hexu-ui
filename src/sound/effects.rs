@@ -1,9 +1,17 @@
 //! Short samples mixed on a single output stream, independent of the band.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{BLOCK, Player, RATE, play, samples, write_block};
-use crossbeam_channel::{Receiver, Sender};
+#[cfg(target_arch = "wasm32")]
+use super::Player;
+use crossbeam_channel::Sender;
+#[cfg(not(target_arch = "wasm32"))]
+use crossbeam_channel::Receiver;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::time::{Duration, Instant};
 
 pub struct Sample {
@@ -33,6 +41,16 @@ pub struct Effects {
 }
 
 impl Effects {
+    #[cfg(target_arch = "wasm32")]
+    pub fn start() -> Self {
+        let (sender, _receiver) = crossbeam_channel::bounded(16);
+        Self {
+            player: Player::noop(),
+            sender,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start() -> Self {
         let (sender, receiver) = crossbeam_channel::bounded(16);
         let player = Player::spawn("hexu-ui-arena", move |stop| play(stop, |pipe| stream(&receiver, stop, pipe)));
@@ -48,6 +66,7 @@ impl Effects {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn mix(active: &mut Vec<Sample>, frames: &mut [[f32; 2]; BLOCK]) {
     frames.fill([0.0; 2]);
     active.retain_mut(|sample| {
@@ -67,6 +86,7 @@ fn mix(active: &mut Vec<Sample>, frames: &mut [[f32; 2]; BLOCK]) {
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream(receiver: &Receiver<Sample>, stop: &AtomicBool, pipe: &mut dyn Write) -> std::io::Result<()> {
     let mut active = Vec::new();
     let mut frames = [[0.0; 2]; BLOCK];

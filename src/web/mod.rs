@@ -6,7 +6,11 @@
 
 #[cfg(target_arch = "wasm32")]
 pub mod app;
+#[cfg(target_arch = "wasm32")]
+pub mod audio;
+pub mod browser_api;
 pub mod demo;
+pub mod terminal_vt;
 pub mod transport;
 pub mod url_util;
 
@@ -60,7 +64,7 @@ mod boot {
     use super::GraphicsBackend;
     use super::app::{HexuUiWebApp, WebPlugins};
     use super::url_util::{
-        RendererPreference, is_pairing_input, resolve_initial_theme, resolve_initial_ws_url,
+        RendererPreference, is_pairing_input, resolve_explicit_theme, resolve_initial_ws_url,
         resolve_renderer_preference, scrubbed_startup_address, wants_demo,
     };
     use crate::theme::ThemeKind;
@@ -133,6 +137,27 @@ mod boot {
             .filter(|s| !s.trim().is_empty()))
     }
 
+    fn should_prevent_browser_default(event: &egui::Event) -> bool {
+        match event {
+            egui::Event::Key { key, modifiers, .. } if modifiers.command => matches!(
+                key,
+                egui::Key::K
+                    | egui::Key::P
+                    | egui::Key::B
+                    | egui::Key::E
+                    | egui::Key::L
+                    | egui::Key::S
+                    | egui::Key::O
+                    | egui::Key::Comma
+                    | egui::Key::Backslash
+                    | egui::Key::Backtick
+                    | egui::Key::OpenBracket
+                    | egui::Key::CloseBracket
+            ),
+            _ => false,
+        }
+    }
+
     fn make_webgpu_options() -> eframe::WebOptions {
         let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
         setup.instance_descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
@@ -140,6 +165,7 @@ mod boot {
         options.renderer = eframe::Renderer::Wgpu;
         options.dithering = false;
         options.wgpu_options.wgpu_setup = egui_wgpu::WgpuSetup::CreateNew(setup);
+        options.should_prevent_default = Box::new(should_prevent_browser_default);
         options
     }
 
@@ -148,6 +174,7 @@ mod boot {
         options.renderer = eframe::Renderer::Glow;
         options.webgl_context_option = eframe::WebGlContextOption::WebGl2;
         options.dithering = false;
+        options.should_prevent_default = Box::new(should_prevent_browser_default);
         options
     }
 
@@ -159,7 +186,7 @@ mod boot {
         canvas: HtmlCanvasElement,
         initial_url: String,
         demo: bool,
-        theme: ThemeKind,
+        theme: Option<ThemeKind>,
         plugins: WebPlugins,
     ) -> Result<String, JsValue> {
         let runner = eframe::WebRunner::new();
@@ -194,7 +221,7 @@ mod boot {
         canvas: HtmlCanvasElement,
         initial_url: String,
         demo: bool,
-        theme: ThemeKind,
+        theme: Option<ThemeKind>,
         fallback_reason: Option<String>,
         plugins: WebPlugins,
     ) -> Result<String, JsValue> {
@@ -254,7 +281,7 @@ mod boot {
         }
         let preference = resolve_renderer_preference(&search);
         let demo = wants_demo(&search);
-        let initial_theme = resolve_initial_theme(&search);
+        let initial_theme = resolve_explicit_theme(&search);
         let has_webgpu = browser_has_webgpu(&window);
 
         let plugins = WebPlugins::from_assets(plugin_assets)?;

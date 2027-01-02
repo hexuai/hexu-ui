@@ -165,6 +165,8 @@ pub enum DaemonEvent {
     },
     /// The files the user chose in the file dialog, or why there is none.
     FilesPicked(Result<Vec<std::path::PathBuf>, String>),
+    /// Files selected in the browser file picker or pasted via browser clipboard.
+    BrowserFilesPicked(Vec<crate::web::browser_api::PickedBrowserFile>),
     /// The downscaled base64 PNG chosen for the Owner board avatar, or `Ok(None)` if canceled.
     BoardAvatarPicked(Result<Option<String>, String>),
     /// A notification was clicked. `token` lets the window come to the front.

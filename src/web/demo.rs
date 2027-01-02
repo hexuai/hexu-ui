@@ -4,14 +4,15 @@
 use crate::board::{Feed as BoardFeed, Member as BoardMember, Post as BoardPost};
 use crate::client::{
     ArchiveTarget, DaemonEvent, ExplorerPrefetchResult, LiveItem, TimelinePage, TurnOutcome,
-    UiCommand,
+    UiCommand, UploadSource,
 };
 use crate::protocol::{
     AgentMode, AgentModelDefinition, AgentPermissionRequest, AgentSnapshot, AgentUsage,
     CheckoutStatus, DiffCompare, DiffHunk, DiffLine, FileEntry, ParsedDiffFile, PermissionAction,
     PermissionAnswer, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, ServerFeatures,
-    ServerInfo, ThinkingOption, TimelineCursor, TimelineEntryPayload, TimelineItem, TodoItem,
-    ToolCallDetail, WorkspaceDescriptor, WorkspaceDiffStat,
+    ServerInfo, TerminalFrame, TerminalInfo, ThinkingOption, TimelineCursor, TimelineEntryPayload,
+    TimelineItem, TodoItem, ToolCallDetail, UploadedFileAttachment, WorkspaceDescriptor,
+    WorkspaceDiffStat,
 };
 use crossbeam_channel::Sender;
 use serde_json::json;
@@ -28,21 +29,43 @@ pub struct DemoBackend {
     agents: Vec<AgentSnapshot>,
     timelines: HashMap<String, Vec<TimelineEntryPayload>>,
     files: HashMap<(String, String), String>,
+    terminals: Vec<TerminalInfo>,
+    terminal_buffers: HashMap<String, String>,
+    terminal_inputs: HashMap<String, String>,
+    observed_terminal: HashMap<String, u64>,
     next_seq: u64,
     next_agent_num: u64,
+    next_terminal_num: u64,
     board_posts: Vec<BoardPost>,
 }
 
 impl DemoBackend {
     pub fn new() -> Self {
+        let mut terminal_buffers = HashMap::new();
+        terminal_buffers.insert(
+            "term-demo-1".to_owned(),
+            "\x1b[1;32mhexu@browser\x1b[0m:\x1b[1;34m/workspace/hexu\x1b[0m$ git status -sb\r\n## main...origin/main\r\n M src/web/app.rs\r\n\x1b[1;32mhexu@browser\x1b[0m:\x1b[1;34m/workspace/hexu\x1b[0m$ ".to_owned(),
+        );
         let mut demo = Self {
             workspaces: seed_workspaces(),
             projects: seed_projects(),
             agents: seed_agents(),
             timelines: HashMap::new(),
             files: seed_files(),
+            terminals: vec![TerminalInfo {
+                id: "term-demo-1".to_owned(),
+                name: "zsh".to_owned(),
+                cwd: DEMO_REPO_ROOT.to_owned(),
+                title: Some("zsh".to_owned()),
+                is_script: Some(false),
+                handoff: None,
+            }],
+            terminal_buffers,
+            terminal_inputs: HashMap::new(),
+            observed_terminal: HashMap::new(),
             next_seq: 200,
             next_agent_num: 7,
+            next_terminal_num: 2,
             board_posts: seed_board_posts(),
         };
         demo.seed_timelines();
@@ -71,6 +94,9 @@ impl DemoBackend {
                 provider_switching: true,
                 imperative_provider_switch: true,
                 agent_message_queue: true,
+                agent_fork_context: true,
+                terminal_stream_resume: true,
+                uploaded_image_attachments: true,
                 ..Default::default()
             },
             tp3_shm: None,
@@ -465,6 +491,257 @@ impl DemoBackend {
                     ask,
                     output: Ok(json!({ "ok": true, "demo": true })),
                 });
+                ctx.request_repaint();
+            }
+            UiCommand::FetchHostResources { .. } => {
+                let now_ms = (jiff::Timestamp::now().as_millisecond()).max(1_000) as u64;
+                let payload = json!({
+                    "backendId": "demo-browser",
+                    "hostname": "hexu-demo",
+                    "sampledAtMs": now_ms,
+                    "cores": 8,
+                    "totalMemory": 17_179_869_184u64,
+                    "processes": [
+                        {
+                            "pid": 100, "ppid": 1, "started": 10, "name": "hexu-server",
+                            "args": "hexu-server --port 6767",
+                            "ownerKind": "daemon", "ownerId": "hexu-server",
+                            "cpu": 2.4, "memory": 94_371_840u64, "diskRead": 4096, "netTx": 2048
+                        },
+                        {
+                            "pid": 200, "ppid": 100, "started": 20, "name": "claude-code",
+                            "args": "claude --model sonnet",
+                            "ownerKind": "agent", "ownerId": "ag-wasm-renderer",
+                            "cpu": 14.8, "memory": 268_435_456u64, "diskRead": 65_536, "netTx": 12_288
+                        },
+                        {
+                            "pid": 300, "ppid": 200, "started": 30, "name": "cargo",
+                            "args": "cargo build --target wasm32-unknown-unknown",
+                            "ownerKind": "agent", "ownerId": "ag-wasm-renderer",
+                            "cpu": 42.1, "memory": 536_870_912u64, "diskRead": 1_048_576, "netTx": 0
+                        },
+                        {
+                            "pid": 400, "ppid": 300, "started": 35, "name": "rustc",
+                            "args": "rustc --crate-name hexu_ui --target wasm32-unknown-unknown",
+                            "ownerKind": "agent", "ownerId": "ag-wasm-renderer",
+                            "cpu": 88.5, "memory": 1_073_741_824u64, "diskRead": 2_097_152, "netTx": 0
+                        }
+                    ]
+                });
+                let _ = tx.send(DaemonEvent::HostResourcesSnapshot(payload));
+                ctx.request_repaint();
+            }
+            UiCommand::ListTerminals { cwd } => {
+                let list: Vec<_> = self
+                    .terminals
+                    .iter()
+                    .filter(|t| cwd.as_deref().is_none_or(|c| c == t.cwd))
+                    .cloned()
+                    .collect();
+                let _ = tx.send(DaemonEvent::TerminalsListed { cwd, terminals: list });
+                ctx.request_repaint();
+            }
+            UiCommand::WatchTerminals(Some((cwd, _))) => {
+                let list: Vec<_> = self
+                    .terminals
+                    .iter()
+                    .filter(|t| t.cwd == cwd)
+                    .cloned()
+                    .collect();
+                let _ = tx.send(DaemonEvent::TerminalsListed {
+                    cwd: Some(cwd),
+                    terminals: list,
+                });
+                ctx.request_repaint();
+            }
+            UiCommand::CreateTerminal { cwd, quick, .. } => {
+                let id = format!("term-demo-{}", self.next_terminal_num);
+                self.next_terminal_num += 1;
+                let info = TerminalInfo {
+                    id: id.clone(),
+                    name: format!("zsh {}", self.next_terminal_num - 1),
+                    cwd: cwd.clone(),
+                    title: Some(format!("zsh {}", self.next_terminal_num - 1)),
+                    is_script: Some(false),
+                    handoff: None,
+                };
+                self.terminals.push(info.clone());
+                self.terminal_buffers.insert(
+                    id,
+                    format!("\x1b[1;32mhexu@browser\x1b[0m:\x1b[1;34m{cwd}\x1b[0m$ "),
+                );
+                let _ = tx.send(DaemonEvent::TerminalCreated {
+                    cwd,
+                    quick,
+                    installer: None,
+                    result: Ok(info),
+                });
+                ctx.request_repaint();
+            }
+            UiCommand::CloseTerminal { terminal_id } => {
+                self.terminals.retain(|t| t.id != terminal_id);
+                self.observed_terminal.remove(&terminal_id);
+                let _ = tx.send(DaemonEvent::TerminalClosed {
+                    terminal_id,
+                    success: true,
+                });
+                ctx.request_repaint();
+            }
+            UiCommand::ObserveTerminal { terminal_id, generation, .. } => {
+                if let Some(tid) = terminal_id {
+                    self.observed_terminal.insert(tid.clone(), generation);
+                    let content = self
+                        .terminal_buffers
+                        .get(&tid)
+                        .cloned()
+                        .unwrap_or_else(|| "\x1b[1;32mhexu@browser\x1b[0m$ ".to_owned());
+                    let _ = tx.send(DaemonEvent::TerminalFrame {
+                        generation,
+                        frame: TerminalFrame::Restore(content.into_bytes()),
+                    });
+                    ctx.request_repaint();
+                }
+            }
+            UiCommand::SendTerminalInput { terminal_id, data } => {
+                let mut reply = String::new();
+                let line_buf = self.terminal_inputs.entry(terminal_id.clone()).or_default();
+                for ch in data.chars() {
+                    match ch {
+                        '\r' | '\n' => {
+                            let cmd = line_buf.trim().to_owned();
+                            line_buf.clear();
+                            reply.push_str("\r\n");
+                            match cmd.as_str() {
+                                "" => {}
+                                "clear" => reply.push_str("\x1b[2J\x1b[H"),
+                                "help" => reply.push_str("Demo shell commands: help, ls, git status, uname -a, clear\r\n"),
+                                "ls" => reply.push_str("Cargo.toml  Makefile  README.md  src/  web/\r\n"),
+                                "git status" => reply.push_str("On branch main (interactive browser demo)\r\n"),
+                                "uname -a" => reply.push_str("Hexu WebAssembly Browser Terminal (wasm32-unknown-unknown)\r\n"),
+                                other => reply.push_str(&format!("\x1b[36m[demo]\x1b[0m {other}\r\n")),
+                            }
+                            reply.push_str("\x1b[1;32mhexu@browser\x1b[0m:\x1b[1;34m/workspace/hexu\x1b[0m$ ");
+                        }
+                        '\x7f' | '\x08' => {
+                            if line_buf.pop().is_some() {
+                                reply.push_str("\x08 \x08");
+                            }
+                        }
+                        '\x0c' => {
+                            line_buf.clear();
+                            reply.push_str("\x1b[2J\x1b[H\x1b[1;32mhexu@browser\x1b[0m:\x1b[1;34m/workspace/hexu\x1b[0m$ ");
+                        }
+                        '\x03' => {
+                            line_buf.clear();
+                            reply.push_str("^C\r\n\x1b[1;32mhexu@browser\x1b[0m:\x1b[1;34m/workspace/hexu\x1b[0m$ ");
+                        }
+                        c if !c.is_control() => {
+                            line_buf.push(c);
+                            reply.push(c);
+                        }
+                        _ => {}
+                    }
+                }
+                if !reply.is_empty() {
+                    self.terminal_buffers
+                        .entry(terminal_id.clone())
+                        .or_default()
+                        .push_str(&reply);
+                    if let Some(&generation) = self.observed_terminal.get(&terminal_id) {
+                        let _ = tx.send(DaemonEvent::TerminalFrame {
+                            generation,
+                            frame: TerminalFrame::Output(reply.into_bytes()),
+                        });
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            UiCommand::UploadFile { upload_id, target, source } => {
+                let (file_name, mime_type, size_bytes) = match source {
+                    UploadSource::Bytes { file_name, mime_type, bytes } => {
+                        (file_name, mime_type, bytes.len() as u64)
+                    }
+                    UploadSource::Path(path) => (
+                        path.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file.bin")
+                            .to_owned(),
+                        crate::clipboard::infer_mime_type(&path).to_owned(),
+                        0,
+                    ),
+                };
+                let _ = tx.send(DaemonEvent::FileUploadFinished {
+                    upload_id,
+                    target,
+                    result: Ok(UploadedFileAttachment {
+                        id: format!("upload-demo-{upload_id}"),
+                        path: format!("/tmp/hexu-demo-uploads/{file_name}"),
+                        file_name,
+                        mime_type,
+                        size: size_bytes,
+                    }),
+                });
+                ctx.request_repaint();
+            }
+            UiCommand::DownloadArtifact { cwd, path } => {
+                let content = self
+                    .files
+                    .get(&(cwd.clone(), path.clone()))
+                    .or_else(|| self.files.get(&(DEMO_REPO_ROOT.to_owned(), path.clone())))
+                    .cloned()
+                    .unwrap_or_else(|| format!("Demo artifact content for {path}\n"));
+                let file_name =
+                    crate::web::browser_api::sanitize_download_name(&path, "artifact.txt");
+                let mime = crate::clipboard::infer_mime_type(std::path::Path::new(&file_name));
+                #[cfg(target_arch = "wasm32")]
+                let res = crate::web::browser_api::download_bytes(
+                    &file_name,
+                    mime,
+                    content.as_bytes(),
+                )
+                .map(|()| std::path::PathBuf::from(&file_name));
+                #[cfg(not(target_arch = "wasm32"))]
+                let res = {
+                    let _ = (content, mime);
+                    Ok(std::path::PathBuf::from(&file_name))
+                };
+                let _ = tx.send(DaemonEvent::ArtifactDownloaded(res));
+                ctx.request_repaint();
+            }
+            UiCommand::ArenaCreate { request_id, params } => {
+                let id = format!("ag-arena-{}", self.next_agent_num);
+                self.next_agent_num += 1;
+                let ts = now_iso();
+                let snap = AgentSnapshot {
+                    id: id.clone(),
+                    provider: params.provider,
+                    cwd: if params.cwd.is_empty() { DEMO_REPO_ROOT.to_owned() } else { params.cwd },
+                    workspace_id: params.workspace_id,
+                    model: params.model,
+                    status: "idle".to_owned(),
+                    title: params.title.or_else(|| Some("Arena contender".to_owned())),
+                    created_at: Some(ts.clone()),
+                    updated_at: Some(ts),
+                    ..Default::default()
+                };
+                self.agents.push(snap.clone());
+                let _ = tx.send(DaemonEvent::ArenaCreated {
+                    request_id,
+                    agent: Some(snap),
+                    error: None,
+                });
+                ctx.request_repaint();
+            }
+            UiCommand::ArenaRead { request_id, agent_id, .. } => {
+                let page = self.timeline_page(&agent_id);
+                let _ = tx.send(DaemonEvent::ArenaRead {
+                    request_id,
+                    result: Ok(page),
+                });
+                ctx.request_repaint();
+            }
+            UiCommand::ListSchedules => {
+                let _ = tx.send(DaemonEvent::SchedulesListed(Vec::new()));
                 ctx.request_repaint();
             }
             _ => {}

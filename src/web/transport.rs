@@ -2,17 +2,24 @@
 //! `DaemonEvent` for live Paseo daemon connections on `wasm32-unknown-unknown`.
 
 use crate::client::steer_queue::QueueReply;
-use crate::client::{DaemonEvent, LiveItem, TimelinePage, TurnOutcome, UiCommand};
+use crate::client::{
+    ArchiveTarget, DaemonEvent, LiveItem, TerminalSlot, TimelinePage, TurnOutcome, UiCommand,
+    UploadSource, UploadTarget,
+};
 use crate::protocol::{
-    AgentPermissionRequest, AgentSnapshot, CheckoutStatus, DaemonConfig, DiffCompare, FileEntry, ParsedDiffFile,
-    ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, ServerInfo, TimelineCursor, TimelineEntryPayload,
-    WorkspaceDescriptor, build_apply_agent_options_for_provider, build_cancel_agent,
-    build_clear_attention, build_create_agent, build_delete_agent, build_fetch_agents, build_fetch_timeline, build_fetch_workspaces,
-    build_file_explorer_list, build_get_daemon_config, build_get_providers_snapshot,
-    build_set_daemon_config,
-    build_file_explorer_read, build_permission_response, build_plugin_list, build_plugin_rpc_invoke, build_send_message,
+    AgentPermissionRequest, AgentSnapshot, CheckoutStatus, DaemonConfig, DiffCompare, FileEntry,
+    ParsedDiffFile, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, QuickTerminalTarget,
+    ScheduleSummary, ServerInfo, TerminalInfo, TimelineCursor, TimelineEntryPayload,
+    UploadedFileAttachment, WorkspaceDescriptor, build_apply_agent_options_for_provider,
+    build_cancel_agent, build_clear_attention, build_create_agent, build_create_terminal,
+    build_delete_agent, build_fetch_agents, build_fetch_timeline, build_fetch_workspaces,
+    build_file_explorer_list, build_file_explorer_read, build_get_daemon_config,
+    build_get_providers_snapshot, build_list_terminals, build_permission_response, build_plugin_list,
+    build_plugin_rpc_invoke, build_release_subscription, build_resources_snapshot_request,
+    build_send_message, build_set_daemon_config, build_set_event_subscriptions_with_clipboard,
     build_set_mode_for_provider, build_set_model_for_provider, build_set_thinking_for_provider,
-    build_set_workspace_pin, build_subscribe_timeline, build_workspace_create,
+    build_set_workspace_pin, build_subscribe_terminal_with_resume, build_subscribe_timeline,
+    build_workspace_create, decode_terminal_frame,
 };
 use crossbeam_channel::Sender;
 use serde_json::{Value, json};
@@ -252,6 +259,23 @@ enum PendingReq {
     SendMessage(String),
     CreateAgent,
     PluginStorage(String),
+    DownloadArtifact { path: String },
+    UploadFile { upload_id: u64, target: UploadTarget, file_name: String },
+    CreateTerminal { cwd: String, quick: Option<QuickTerminalTarget> },
+    SubscribeTerminal { slot: TerminalSlot, generation: u64 },
+    Archive(ArchiveTarget),
+    ArenaCreate { request_id: String },
+    ArenaRead { request_id: String },
+    Ask(crate::ask::Ask),
+    WatchBoard(u64),
+    PrefetchBoard(String),
+}
+
+struct ObservedWebTerminal {
+    slot: TerminalSlot,
+    generation: u64,
+    wire_slot: Option<u8>,
+    subscription_id: Option<String>,
 }
 
 pub struct LiveWsBackend {
@@ -260,10 +284,15 @@ pub struct LiveWsBackend {
     #[cfg(target_arch = "wasm32")]
     socket: ws_impl::BrowserSocket,
     pending: HashMap<String, PendingReq>,
+    observed_terminals: Vec<ObservedWebTerminal>,
     next_id: u64,
     connected: bool,
     plugin_storage: bool,
     interrupted_sessions: bool,
+    auto_reconnect: bool,
+    reconnect_attempt: u32,
+    #[cfg(target_arch = "wasm32")]
+    reconnect_at_ms: Option<f64>,
 }
 
 impl LiveWsBackend {
@@ -274,18 +303,25 @@ impl LiveWsBackend {
             #[cfg(target_arch = "wasm32")]
             socket: ws_impl::BrowserSocket::default(),
             pending: HashMap::new(),
+            observed_terminals: Vec::new(),
             next_id: 1,
             connected: false,
             plugin_storage: false,
             interrupted_sessions: false,
+            auto_reconnect: true,
+            reconnect_attempt: 0,
+            #[cfg(target_arch = "wasm32")]
+            reconnect_at_ms: None,
         }
     }
 
     pub fn connect(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
         self.connected = false;
         self.pending.clear();
+        self.observed_terminals.clear();
         #[cfg(target_arch = "wasm32")]
         {
+            self.reconnect_at_ms = None;
             self.socket.disconnect();
             let url = crate::client::shown_address(&self.url);
             let _ = tx.send(DaemonEvent::Connecting { url });
@@ -305,6 +341,19 @@ impl LiveWsBackend {
             use crate::relay::WireFrame;
             use ws_impl::SocketEvent;
 
+            if let Some(due) = self.reconnect_at_ms {
+                let now = js_sys::Date::now();
+                if now >= due {
+                    self.reconnect_at_ms = None;
+                    self.connect(tx, ctx);
+                } else {
+                    let wait_ms = ((due - now).ceil() as u64).clamp(50, 8_000);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(wait_ms));
+                }
+                return;
+            }
+
+            let mut dropped_reason = None;
             let result = (|| {
                 for event in self.socket.drain() {
                     match event {
@@ -315,28 +364,69 @@ impl LiveWsBackend {
                             Some(SocketEvent::Frame(WireFrame::Text(text))) => {
                                 self.handle_inbound_json(&text, tx, ctx);
                             }
+                            Some(SocketEvent::Frame(WireFrame::Binary(bytes))) => {
+                                self.handle_inbound_binary(&bytes, tx, ctx);
+                            }
                             _ => {}
                         },
                         SocketEvent::Error(detail) => return Err(detail),
                         SocketEvent::Closed { code, reason } => {
-                            return Err(if reason.trim().is_empty() {
+                            let msg = if reason.trim().is_empty() {
                                 format!("Disconnected (code {code})")
                             } else {
                                 reason
-                            });
+                            };
+                            dropped_reason = Some((code, msg.clone()));
+                            return Err(msg);
                         }
                     }
                 }
                 self.socket.tick_handshake(ctx).map_err(str::to_owned)
             })();
             if let Err(reason) = result {
+                let was_connected = self.connected;
                 self.connected = false;
                 self.socket.disconnect();
                 let _ = tx.send(DaemonEvent::Disconnected { reason });
+                if self.auto_reconnect && was_connected {
+                    let warm_handover = dropped_reason
+                        .as_ref()
+                        .is_some_and(|(code, msg)| *code == 1012 || msg.to_ascii_lowercase().contains("restart"));
+                    let delay_ms = if warm_handover {
+                        self.reconnect_attempt = 0;
+                        200.0
+                    } else {
+                        let exp = self.reconnect_attempt.min(3);
+                        self.reconnect_attempt = self.reconnect_attempt.saturating_add(1);
+                        f64::from(1000u32 << exp)
+                    };
+                    self.reconnect_at_ms = Some(js_sys::Date::now() + delay_ms);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(delay_ms as u64));
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (tx, ctx);
+    }
+
+    pub fn handle_inbound_binary(
+        &mut self,
+        bytes: &[u8],
+        tx: &Sender<DaemonEvent>,
+        ctx: &egui::Context,
+    ) {
+        if let Some((wire_slot, frame)) = decode_terminal_frame(bytes)
+            && let Some(obs) = self
+                .observed_terminals
+                .iter()
+                .find(|t| t.wire_slot == Some(wire_slot))
+        {
+            let _ = tx.send(DaemonEvent::TerminalFrame {
+                generation: obs.generation,
+                frame,
+            });
+            ctx.request_repaint();
+        }
     }
 
     pub fn handle_command(
@@ -349,6 +439,8 @@ impl LiveWsBackend {
             UiCommand::Reconnect { url, password } => {
                 self.url = url;
                 self.password = password;
+                self.auto_reconnect = true;
+                self.reconnect_attempt = 0;
                 self.connect(tx, ctx);
             }
             UiCommand::SteerQueue(request) => self.send_raw(&request.encode()),
@@ -596,7 +688,226 @@ impl LiveWsBackend {
                     self.send_raw(&payload);
                 }
             }
-            _ => {}
+            UiCommand::ListInterruptedAgents | UiCommand::ResolveInterruptedAgents { .. } => {}
+            UiCommand::DownloadArtifact { cwd, path } => {
+                let req_id = self.next_req_id("dl");
+                self.pending
+                    .insert(req_id.clone(), PendingReq::DownloadArtifact { path: path.clone() });
+                self.send_raw(&build_file_explorer_read(&req_id, &cwd, &path));
+            }
+            UiCommand::UploadFile { upload_id, target, source } => {
+                use base64::Engine as _;
+                match source {
+                    UploadSource::Bytes { file_name, mime_type, bytes } => {
+                        let req_id = self.next_req_id("upload");
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        self.pending.insert(
+                            req_id.clone(),
+                            PendingReq::UploadFile {
+                                upload_id,
+                                target,
+                                file_name: file_name.clone(),
+                            },
+                        );
+                        self.send_json(&json!({
+                            "type": "session",
+                            "message": {
+                                "type": "file.upload.request",
+                                "requestId": req_id,
+                                "fileName": file_name,
+                                "mimeType": mime_type,
+                                "dataBase64": b64,
+                            }
+                        }));
+                    }
+                    UploadSource::Path(path) => {
+                        let _ = tx.send(DaemonEvent::FileUploadFinished {
+                            upload_id,
+                            target,
+                            result: Err(format!(
+                                "Local filesystem path {} cannot be read directly in browser",
+                                path.display()
+                            )),
+                        });
+                    }
+                }
+            }
+            UiCommand::WatchTerminals(Some((cwd, _workspace))) => {
+                let req_id = self.next_req_id("terms");
+                self.send_raw(&build_list_terminals(&req_id, Some(&cwd)));
+            }
+            UiCommand::WatchTerminals(None) => {}
+            UiCommand::CreateTerminal { cwd, workspace, rows, cols, colors, quick, .. } => {
+                let req_id = self.next_req_id("term-new");
+                self.pending.insert(
+                    req_id.clone(),
+                    PendingReq::CreateTerminal { cwd: cwd.clone(), quick: quick.clone() },
+                );
+                self.send_raw(&build_create_terminal(
+                    &req_id,
+                    &cwd,
+                    workspace.as_deref(),
+                    (rows, cols),
+                    colors,
+                    quick.as_ref(),
+                    None,
+                ));
+            }
+            UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols, resume } => {
+                // Release any previous subscription for this slot.
+                let mut i = 0;
+                while i < self.observed_terminals.len() {
+                    if self.observed_terminals[i].slot == slot {
+                        let old = self.observed_terminals.swap_remove(i);
+                        if let Some(sub_id) = old.subscription_id {
+                            let rel = self.next_req_id("unsub");
+                            self.send_raw(&build_release_subscription(&rel, &sub_id));
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if let Some(tid) = terminal_id {
+                    let req_id = self.next_req_id("term-sub");
+                    self.pending.insert(
+                        req_id.clone(),
+                        PendingReq::SubscribeTerminal { slot, generation },
+                    );
+                    self.observed_terminals.push(ObservedWebTerminal {
+                        slot,
+                        generation,
+                        wire_slot: None,
+                        subscription_id: None,
+                    });
+                    let resume_ref = resume.as_ref().map(|(e, o)| (e.as_str(), *o));
+                    self.send_raw(&build_subscribe_terminal_with_resume(
+                        &req_id,
+                        &tid,
+                        rows,
+                        cols,
+                        resume_ref,
+                    ));
+                }
+            }
+            UiCommand::FetchHostResources { include_fs } => {
+                let req_id = self.next_req_id("res");
+                self.send_raw(&build_resources_snapshot_request(&req_id, include_fs));
+            }
+            UiCommand::WatchBoard(Some((watch, workspace_id))) => {
+                let req_id = self.next_req_id("board");
+                self.pending.insert(req_id.clone(), PendingReq::WatchBoard(watch));
+                self.send_json(&json!({
+                    "type": "session",
+                    "message": {
+                        "type": "workspace.board.read.request",
+                        "requestId": req_id,
+                        "workspaceId": workspace_id,
+                    }
+                }));
+            }
+            UiCommand::PrefetchBoard(workspace_id) => {
+                let req_id = self.next_req_id("board-pre");
+                self.pending.insert(req_id.clone(), PendingReq::PrefetchBoard(workspace_id.clone()));
+                self.send_json(&json!({
+                    "type": "session",
+                    "message": {
+                        "type": "workspace.board.read.request",
+                        "requestId": req_id,
+                        "workspaceId": workspace_id,
+                    }
+                }));
+            }
+            UiCommand::Archive(target) => {
+                let req_id = self.next_req_id("arch");
+                self.pending.insert(req_id.clone(), PendingReq::Archive(target.clone()));
+                match target {
+                    ArchiveTarget::Agent(agent_id) => {
+                        self.send_json(&json!({
+                            "type": "session",
+                            "message": {
+                                "type": "archive_agent_request",
+                                "requestId": req_id,
+                                "agentId": agent_id,
+                            }
+                        }));
+                    }
+                    ArchiveTarget::ProviderSubagent { parent_agent_id, subagent_id } => {
+                        self.send_json(&json!({
+                            "type": "session",
+                            "message": {
+                                "type": "archive_provider_subagent_request",
+                                "requestId": req_id,
+                                "parentAgentId": parent_agent_id,
+                                "subagentId": subagent_id,
+                            }
+                        }));
+                    }
+                }
+            }
+            UiCommand::UpdateAgentMetadata { agent_id, patch } => {
+                let req_id = self.next_req_id("meta");
+                self.send_json(&json!({
+                    "type": "session",
+                    "message": {
+                        "type": "update_agent_metadata_request",
+                        "requestId": req_id,
+                        "agentId": agent_id,
+                        "patch": patch,
+                    }
+                }));
+            }
+            UiCommand::ArenaCreate { request_id, params } => {
+                self.pending.insert(
+                    request_id.clone(),
+                    PendingReq::ArenaCreate { request_id: request_id.clone() },
+                );
+                self.send_raw(&build_create_agent(&request_id, &params));
+            }
+            UiCommand::ArenaRead { request_id, agent_id, limit } => {
+                self.pending.insert(
+                    request_id.clone(),
+                    PendingReq::ArenaRead { request_id: request_id.clone() },
+                );
+                self.send_raw(&build_fetch_timeline(&request_id, &agent_id, None, limit));
+            }
+            UiCommand::Ask(ask) => {
+                let req_id = self.next_req_id("ask");
+                let frame = ask.message(&req_id);
+                self.pending.insert(req_id, PendingReq::Ask(ask));
+                self.send_raw(&frame);
+            }
+            UiCommand::ListSchedules => {
+                let req_id = self.next_req_id("sched");
+                self.send_json(&json!({
+                    "type": "session",
+                    "message": { "type": "schedule/list/request", "requestId": req_id }
+                }));
+            }
+            UiCommand::SetClipboardSync(enabled) => {
+                let req_id = self.next_req_id("sub-ev");
+                self.send_raw(&build_set_event_subscriptions_with_clipboard(&req_id, false, enabled));
+            }
+            UiCommand::ClipboardSyncPublish {
+                origin_id,
+                origin_label,
+                content_hash,
+                text,
+                sent_at_ms,
+            } => {
+                self.send_raw(&crate::protocol::build_clipboard_sync_publish(
+                    &origin_id,
+                    origin_label.as_deref(),
+                    &content_hash,
+                    &text,
+                    sent_at_ms,
+                ));
+            }
+            other => {
+                let req_id = self.next_req_id("cmd");
+                if let Some(payload) = crate::client::encode_command(other, &req_id) {
+                    self.send_raw(&payload);
+                }
+            }
         }
     }
 
@@ -735,6 +1046,7 @@ impl LiveWsBackend {
                     && let Ok(info) = serde_json::from_value::<ServerInfo>(msg.clone())
                 {
                     self.connected = true;
+                    self.reconnect_attempt = 0;
                     self.plugin_storage = info.features.plugin_storage;
                     self.interrupted_sessions = info.features.interrupted_sessions;
                     let _ = tx.send(DaemonEvent::Connected(info));
@@ -756,6 +1068,7 @@ impl LiveWsBackend {
             "hello.rejected" => {
                 let reason = msg.get("message").or_else(|| msg.get("reason"))
                     .and_then(Value::as_str).unwrap_or("Daemon rejected the connection");
+                self.auto_reconnect = false;
                 let _ = tx.send(DaemonEvent::Disconnected { reason: reason.to_owned() });
                 #[cfg(target_arch = "wasm32")]
                 self.socket.disconnect();
@@ -1043,6 +1356,32 @@ impl LiveWsBackend {
                     .get("requestId")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                if let Some(PendingReq::ArenaRead { request_id }) = self.pending.get(req_id).is_some().then(|| self.pending.remove(req_id)).flatten() {
+                    let result = if let Some(err) = msg.get("error").and_then(Value::as_str) {
+                        Err(err.to_owned())
+                    } else {
+                        let cursor = |key| msg.get(key).and_then(|value| serde_json::from_value(value.clone()).ok());
+                        let entries: Vec<TimelineEntryPayload> = msg
+                            .get("entries")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Ok(TimelinePage {
+                            entries,
+                            is_older: false,
+                            start: cursor("startCursor"),
+                            end: cursor("endCursor"),
+                            has_older: msg.get("hasOlder").and_then(Value::as_bool).unwrap_or(false),
+                        })
+                    };
+                    let _ = tx.send(DaemonEvent::ArenaRead { request_id, result });
+                    ctx.request_repaint();
+                    return;
+                }
                 let agent_id = match self.pending.remove(req_id) {
                     Some(PendingReq::FetchTimeline(id)) => id,
                     _ => msg
@@ -1100,8 +1439,18 @@ impl LiveWsBackend {
                 }
             }
             "create_agent_response" => {
-                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str) {
-                    self.pending.remove(req_id);
+                let req_id = msg
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(PendingReq::ArenaCreate { request_id }) = self.pending.remove(req_id) {
+                    let agent = msg
+                        .get("agent")
+                        .and_then(|v| serde_json::from_value::<AgentSnapshot>(v.clone()).ok());
+                    let error = msg.get("error").and_then(Value::as_str).map(str::to_owned);
+                    let _ = tx.send(DaemonEvent::ArenaCreated { request_id, agent, error });
+                    ctx.request_repaint();
+                    return;
                 }
                 if let Some(agent_val) = msg.get("agent")
                     && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
@@ -1153,6 +1502,34 @@ impl LiveWsBackend {
                             error,
                         });
                     }
+                    Some(PendingReq::DownloadArtifact { path }) => {
+                        if let Some(err) = error {
+                            let _ = tx.send(DaemonEvent::ArtifactDownloaded(Err(err)));
+                        } else {
+                            let content = msg
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let file_name = crate::web::browser_api::sanitize_download_name(
+                                &path,
+                                "artifact.txt",
+                            );
+                            let mime = crate::clipboard::infer_mime_type(std::path::Path::new(&file_name));
+                            #[cfg(target_arch = "wasm32")]
+                            let res = crate::web::browser_api::download_bytes(
+                                &file_name,
+                                mime,
+                                content.as_bytes(),
+                            )
+                            .map(|()| std::path::PathBuf::from(&file_name));
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let res = {
+                                let _ = (content, mime);
+                                Ok(std::path::PathBuf::from(&file_name))
+                            };
+                            let _ = tx.send(DaemonEvent::ArtifactDownloaded(res));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1192,7 +1569,227 @@ impl LiveWsBackend {
                     });
                 }
             }
-            _ => {}
+            "list_terminals_response" | "terminals_changed" => {
+                if let Some(arr) = msg.get("terminals").and_then(Value::as_array) {
+                    let terminals: Vec<TerminalInfo> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    let cwd = msg.get("cwd").and_then(Value::as_str).map(str::to_owned);
+                    let _ = tx.send(DaemonEvent::TerminalsListed { cwd, terminals });
+                }
+            }
+            "create_terminal_response" => {
+                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str)
+                    && let Some(PendingReq::CreateTerminal { cwd, quick }) = self.pending.remove(req_id)
+                {
+                    let result = msg
+                        .get("terminal")
+                        .and_then(|v| serde_json::from_value::<TerminalInfo>(v.clone()).ok())
+                        .ok_or_else(|| {
+                            msg.get("error")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Could not create terminal")
+                                .to_owned()
+                        });
+                    let _ = tx.send(DaemonEvent::TerminalCreated {
+                        cwd,
+                        quick,
+                        installer: None,
+                        result,
+                    });
+                }
+            }
+            "kill_terminal_response" => {
+                if let (Some(id), Some(success)) = (
+                    msg.get("terminalId").and_then(Value::as_str),
+                    msg.get("success").and_then(Value::as_bool),
+                ) {
+                    let _ = tx.send(DaemonEvent::TerminalClosed {
+                        terminal_id: id.to_owned(),
+                        success,
+                    });
+                }
+            }
+            "subscribe_terminal_response" => {
+                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str)
+                    && let Some(PendingReq::SubscribeTerminal { slot, generation }) =
+                        self.pending.remove(req_id)
+                {
+                    let wire_slot = msg
+                        .get("slot")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u8::try_from(n).ok());
+                    let sub_id = msg
+                        .get("subscriptionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if let Some(wire_slot) = wire_slot {
+                        if let Some(obs) = self
+                            .observed_terminals
+                            .iter_mut()
+                            .find(|t| t.slot == slot && t.generation == generation)
+                        {
+                            obs.wire_slot = Some(wire_slot);
+                            obs.subscription_id = sub_id;
+                        }
+                        if msg.get("resumed").and_then(Value::as_bool).unwrap_or(false) {
+                            let _ = tx.send(DaemonEvent::TerminalResumed {
+                                generation,
+                                stream_epoch: msg
+                                    .get("streamEpoch")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                stream_offset: msg.get("streamOffset").and_then(Value::as_u64),
+                            });
+                        }
+                    } else {
+                        self.observed_terminals
+                            .retain(|t| !(t.slot == slot && t.generation == generation));
+                        let error = msg
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Could not open terminal stream");
+                        let _ = tx.send(DaemonEvent::TerminalEnded {
+                            generation,
+                            error: Some(error.to_owned()),
+                        });
+                    }
+                }
+            }
+            "terminal_stream_exit" => {
+                let sub_id = msg.get("subscriptionId").and_then(Value::as_str);
+                if let Some(pos) = self
+                    .observed_terminals
+                    .iter()
+                    .position(|t| sub_id.is_some() && t.subscription_id.as_deref() == sub_id)
+                {
+                    let obs = self.observed_terminals.swap_remove(pos);
+                    let error = msg.get("error").and_then(Value::as_str).map(str::to_owned);
+                    let _ = tx.send(DaemonEvent::TerminalEnded {
+                        generation: obs.generation,
+                        error,
+                    });
+                }
+            }
+            "resources.snapshot.response" | "resources_snapshot_response" => {
+                if let Some(err) = msg.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let _ = tx.send(DaemonEvent::HostResourcesUnsupported(err.to_owned()));
+                } else {
+                    let _ = tx.send(DaemonEvent::HostResourcesSnapshot(msg.clone()));
+                }
+            }
+            "file.upload.response" => {
+                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str)
+                    && let Some(PendingReq::UploadFile { upload_id, target, file_name }) =
+                        self.pending.remove(req_id)
+                {
+                    let result = if let Some(err) =
+                        msg.get("error").and_then(Value::as_str).filter(|s| !s.is_empty())
+                    {
+                        Err(err.to_owned())
+                    } else if let Some(path) = msg.get("path").and_then(Value::as_str) {
+                        Ok(UploadedFileAttachment {
+                            id: msg
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or(req_id)
+                                .to_owned(),
+                            path: path.to_owned(),
+                            file_name: msg
+                                .get("fileName")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&file_name)
+                                .to_owned(),
+                            mime_type: msg
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("application/octet-stream")
+                                .to_owned(),
+                            size: msg
+                                .get("size")
+                                .or_else(|| msg.get("sizeBytes"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                        })
+                    } else {
+                        Err("Upload response was missing remote path".to_owned())
+                    };
+                    let _ = tx.send(DaemonEvent::FileUploadFinished { upload_id, target, result });
+                }
+            }
+            "archive_agent_response" | "archive_provider_subagent_response" => {
+                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str)
+                    && let Some(PendingReq::Archive(target)) = self.pending.remove(req_id)
+                {
+                    let result = msg
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map_or(Ok(()), |e| Err(e.to_owned()));
+                    let _ = tx.send(DaemonEvent::ArchiveAnswered { target, result });
+                }
+            }
+            "workspace.board.read.response" => {
+                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str) {
+                    let parsed = serde_json::from_value::<crate::board::Feed>(msg.clone())
+                        .map_err(|e| format!("Invalid board feed: {e}"));
+                    match self.pending.remove(req_id) {
+                        Some(PendingReq::WatchBoard(watch)) => {
+                            let _ = tx.send(DaemonEvent::BoardFeed { watch, result: parsed });
+                        }
+                        Some(PendingReq::PrefetchBoard(workspace)) => {
+                            let _ = tx.send(DaemonEvent::BoardPrefetched {
+                                workspace,
+                                feed: parsed.ok(),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "schedule/list/response" => {
+                if let Some(arr) = msg.get("schedules").and_then(Value::as_array) {
+                    let list: Vec<ScheduleSummary> = arr
+                        .iter()
+                        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+                        .collect();
+                    let _ = tx.send(DaemonEvent::SchedulesListed(list));
+                }
+            }
+            "clipboard.sync.update" => {
+                if let (Some(origin_id), Some(content_hash), Some(text)) = (
+                    msg.get("originId").and_then(Value::as_str),
+                    msg.get("contentHash").and_then(Value::as_str),
+                    msg.get("text").and_then(Value::as_str),
+                ) {
+                    let byte_length = msg
+                        .get("byteLength")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| usize::try_from(n).ok())
+                        .unwrap_or(text.len());
+                    let _ = tx.send(DaemonEvent::ClipboardSyncReceived {
+                        origin_id: origin_id.to_owned(),
+                        origin_label: msg.get("originLabel").and_then(Value::as_str).map(str::to_owned),
+                        content_hash: content_hash.to_owned(),
+                        text: text.to_owned(),
+                        byte_length,
+                        sent_at_ms: msg.get("sentAtMs").and_then(Value::as_u64).unwrap_or(0),
+                    });
+                }
+            }
+            _ => {
+                if let Some(req_id) = msg.get("requestId").and_then(Value::as_str)
+                    && let Some(PendingReq::Ask(ask)) = self.pending.remove(req_id)
+                {
+                    let output = msg
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| Ok(msg.clone()), |e| Err(e.to_owned()));
+                    let _ = tx.send(DaemonEvent::Answered { ask, output });
+                }
+            }
         }
         ctx.request_repaint();
     }

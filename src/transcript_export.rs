@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) const SUPPORTED: bool = cfg!(all(
-    not(target_arch = "wasm32"),
     not(target_os = "ios"),
     not(target_os = "android")
 ));
@@ -116,6 +115,27 @@ pub(crate) fn advance(state: &mut AppState, ctx: &egui::Context) {
     ctx.request_repaint_after(Duration::from_millis(250));
 }
 
+#[cfg(target_arch = "wasm32")]
+fn save_in_background(ctx: &egui::Context, messages: Vec<Message>) {
+    let mut bytes = Vec::new();
+    let toast = match write_markdown(&mut bytes, &messages) {
+        Ok(()) => {
+            let filename = format!("hexu-transcript-{}.md", crate::browser::new_uuid_v4());
+            match crate::web::browser_api::download_bytes(
+                &filename,
+                "text/markdown;charset=utf-8",
+                &bytes,
+            ) {
+                Ok(()) => Toast::done("Transcript exported").detail(filename),
+                Err(error) => Toast::failed("Transcript export failed").detail(error),
+            }
+        }
+        Err(error) => Toast::failed("Transcript export failed").detail(error),
+    };
+    crate::browser::request_toast(ctx, toast);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn save_in_background(ctx: &egui::Context, messages: Vec<Message>) {
     let worker_ctx = ctx.clone();
     let worker = std::thread::Builder::new()

@@ -65,6 +65,8 @@ pub struct HexuUiWebApp {
     event_tx: Sender<DaemonEvent>,
     backend: WebBackend,
     plugins: WebPlugins,
+    audio_player: Option<crate::sound::Player>,
+    _paste_guard: Option<crate::web::browser_api::PasteListenerGuard>,
     booted: bool,
 }
 
@@ -74,12 +76,21 @@ impl HexuUiWebApp {
         graphics: GraphicsBackend,
         initial_url: String,
         demo: bool,
-        theme_kind: ThemeKind,
+        explicit_theme: Option<ThemeKind>,
         plugins: WebPlugins,
     ) -> Self {
         media::install_fast_image_loaders(&cc.egui_ctx);
         fastframe_icons::install::<Icon>(&cc.egui_ctx);
         fastframe_icons::install::<FileIcon>(&cc.egui_ctx);
+
+        let mut config = AppConfig::load_web();
+        let theme_kind = explicit_theme.unwrap_or_else(|| {
+            if config.theme == ThemeKind::HexuDark && crate::web::browser_api::load_config_json().is_none() {
+                ThemeKind::Light
+            } else {
+                config.theme
+            }
+        });
 
         let text_rendering = fastframe_text::detect();
         let is_classic = theme_kind.has_classic_font();
@@ -97,7 +108,6 @@ impl HexuUiWebApp {
         let (event_tx, event_rx) = unbounded();
         let client = DaemonClientHandle { cmd_tx, event_rx };
 
-        let mut config = AppConfig::default();
         config.daemon_url = crate::client::shown_address(&initial_url);
         config.theme = theme_kind;
         config.titlebar_style = TitlebarStyle::System;
@@ -133,6 +143,12 @@ impl HexuUiWebApp {
         }
         state.frame_stats.gpu = Some(graphics.detail_text());
 
+        let paste_ctx = cc.egui_ctx.clone();
+        let paste_guard = crate::web::browser_api::install_clipboard_paste_listener(move |files| {
+            crate::web::browser_api::enqueue_incoming_files(files);
+            paste_ctx.request_repaint();
+        });
+
         let backend = if demo {
             let demo_backend = DemoBackend::new();
             demo_backend.emit_bootstrap(&event_tx, &cc.egui_ctx);
@@ -150,18 +166,38 @@ impl HexuUiWebApp {
             event_tx,
             backend,
             plugins,
+            audio_player: None,
+            _paste_guard: paste_guard,
             booted: false,
         }
     }
 
     fn pump_backend(&mut self) {
+        let incoming = crate::web::browser_api::drain_incoming_files();
+        if !incoming.is_empty() {
+            let _ = self.event_tx.send(DaemonEvent::BrowserFilesPicked(incoming));
+            self.ctx.request_repaint();
+        }
         if let WebBackend::Live(live) = &mut self.backend {
             live.pump(&self.event_tx, &self.ctx);
         }
         while let Ok(cmd) = self.cmd_rx.try_recv() {
-            match &mut self.backend {
-                WebBackend::Demo(demo) => demo.handle_command(cmd, &self.event_tx, &self.ctx),
-                WebBackend::Live(live) => live.handle_command(cmd, &self.event_tx, &self.ctx),
+            match cmd {
+                UiCommand::PickFiles => crate::file_dialog::open(&self.event_tx, &self.ctx),
+                UiCommand::PickBoardAvatar => {
+                    crate::file_dialog::open_avatar(&self.event_tx, &self.ctx)
+                }
+                UiCommand::PlayFor(band) => {
+                    self.audio_player = band.map(crate::sound::Player::start);
+                }
+                other => match &mut self.backend {
+                    WebBackend::Demo(demo) => {
+                        demo.handle_command(other, &self.event_tx, &self.ctx)
+                    }
+                    WebBackend::Live(live) => {
+                        live.handle_command(other, &self.event_tx, &self.ctx)
+                    }
+                },
             }
         }
     }

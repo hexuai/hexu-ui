@@ -183,6 +183,30 @@ impl ShortcutAction {
 
     /// Built-in default key chord for this action.
     pub fn default_binding(self) -> KeyChord {
+        if cfg!(target_arch = "wasm32") {
+            return self.browser_default_binding();
+        }
+        self.desktop_default_binding()
+    }
+
+    /// Built-in default key chord for browser (`wasm32`) builds, avoiding browser-reserved tab
+    /// and window shortcuts (`Ctrl+W`, `Ctrl+T`, `Ctrl+N`, `Ctrl+Shift+W`) and unbinding
+    /// native-only microphone dictation.
+    pub fn browser_default_binding(self) -> KeyChord {
+        let alt_shift = KeyMods::ALT_SHIFT;
+        let single = |mods, key| KeyChord::single(KeyStroke::new(mods, key));
+        match self {
+            Self::NewWorkspace => single(alt_shift, Key::N),
+            Self::NewAgent => single(alt_shift, Key::T),
+            Self::CloseTab => single(alt_shift, Key::W),
+            Self::CloseSplitPane => single(alt_shift, Key::X),
+            Self::ToggleDictation => KeyChord::unbound(),
+            other => other.desktop_default_binding(),
+        }
+    }
+
+    /// Built-in default key chord for native desktop builds.
+    pub fn desktop_default_binding(self) -> KeyChord {
         let cmd = KeyMods::COMMAND;
         let cmd_shift = KeyMods::COMMAND_SHIFT;
         let cmd_alt = KeyMods::COMMAND_ALT;
@@ -263,6 +287,11 @@ impl KeyMods {
     pub const COMMAND_ALT: Self = Self {
         command: true,
         shift: false,
+        alt: true,
+    };
+    pub const ALT_SHIFT: Self = Self {
+        command: false,
+        shift: true,
         alt: true,
     };
 
@@ -1186,5 +1215,37 @@ mod tests {
                 .to_config_string(),
             "Ctrl+B"
         );
+    }
+
+    #[test]
+    fn browser_default_bindings_avoid_reserved_tab_shortcuts_and_have_no_conflicts() {
+        let reserved = [
+            KeyStroke::new(KeyMods::COMMAND, Key::W),
+            KeyStroke::new(KeyMods::COMMAND, Key::T),
+            KeyStroke::new(KeyMods::COMMAND, Key::N),
+            KeyStroke::new(KeyMods::COMMAND_SHIFT, Key::W),
+        ];
+        let mut seen = Vec::new();
+        for action in ShortcutAction::ALL {
+            let chord = action.browser_default_binding();
+            if chord.is_empty() {
+                assert_eq!(action, ShortcutAction::ToggleDictation);
+                continue;
+            }
+            for &bad in &reserved {
+                assert_ne!(
+                    chord.first(),
+                    Some(bad),
+                    "{action:?} must not use browser-reserved shortcut {bad:?}"
+                );
+            }
+            for (prev_action, prev_chord) in &seen {
+                assert!(
+                    !chords_conflict(&chord, prev_chord),
+                    "browser default conflict between {action:?} and {prev_action:?}"
+                );
+            }
+            seen.push((action, chord));
+        }
     }
 }

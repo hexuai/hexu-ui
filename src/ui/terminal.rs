@@ -276,25 +276,277 @@ impl Look {
 
 #[cfg(not(hexu_ui_ghostty))]
 pub fn show(ui: &mut Ui, state: &mut AppState) {
-    empty_state(
-        ui,
-        &state.palette,
-        Icon::SquareTerminal,
-        "Terminal unavailable",
-        "This build does not include libghostty-vt.",
-        None,
-    );
+    if !crate::state::terminal::TERMINAL_SUPPORTED {
+        empty_state(
+            ui,
+            &state.palette,
+            Icon::SquareTerminal,
+            "Terminal unavailable",
+            "This build does not include libghostty-vt.",
+            None,
+        );
+        return;
+    }
+    let Some(id) = state.terminal_tabs.selected.clone() else {
+        let p = state.palette;
+        let tabs = &state.terminal_tabs;
+        let (title, hint) = match &tabs.error {
+            Some(error) => ("No terminal", error.as_str()),
+            None if tabs.creating => ("Starting a terminal", "The daemon opens a shell in this folder."),
+            None => ("No terminals", "Open one from the + menu in the tab bar."),
+        };
+        empty_state(ui, &p, Icon::SquareTerminal, title, hint, None);
+        return;
+    };
+    show_web_vt(ui, state, crate::client::TerminalSlot::Main, id, true);
 }
 
 #[cfg(not(hexu_ui_ghostty))]
 pub fn show_in_pane(
     ui: &mut Ui,
     state: &mut AppState,
-    _pane_id: u64,
-    _terminal_id: Option<&str>,
-    _is_active: bool,
+    pane_id: u64,
+    terminal_id: Option<&str>,
+    is_active: bool,
 ) {
-    show(ui, state);
+    if !crate::state::terminal::TERMINAL_SUPPORTED {
+        show(ui, state);
+        return;
+    }
+    let Some(id) = terminal_id.map(str::to_owned).or_else(|| state.terminal_tabs.selected.clone()) else {
+        show(ui, state);
+        return;
+    };
+    show_web_vt(ui, state, crate::client::TerminalSlot::SplitPane(pane_id), id, is_active);
+}
+
+#[cfg(not(hexu_ui_ghostty))]
+fn show_web_vt(
+    ui: &mut Ui,
+    state: &mut AppState,
+    slot: crate::client::TerminalSlot,
+    id: String,
+    is_active: bool,
+) {
+    use crate::client::UiCommand;
+    use crate::web::terminal_vt::{encode_key_input, resolve_vt_color};
+    use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+
+    let p = state.palette;
+    let term_pal = state.terminal_palette();
+    let font_size = state.config.terminal_font_size.clamp(10.0, 24.0);
+    let font = FontId::monospace(font_size);
+
+    let (char_w, row_h) = ui.fonts_mut(|fonts| {
+        let g = fonts.layout_no_wrap("M".to_owned(), font.clone(), Color32::WHITE);
+        (fonts.glyph_width(&font, 'M').max(6.0), g.size().y.max(font_size * 1.3))
+    });
+
+    let avail = ui.available_rect_before_wrap();
+    let (rect, resp) = ui.allocate_exact_size(avail.size().max(Vec2::splat(64.0)), Sense::click());
+    let focus_id = resp.id;
+    let inner = rect.shrink2(Vec2::new(10.0, 8.0));
+    let cols = ((inner.width() / char_w).floor() as u16).clamp(20, 240);
+    let rows = ((inner.height() / row_h).floor() as u16).clamp(4, 120);
+
+    // Ensure the daemon stream is observed and sized to the canvas viewport.
+    let needs_observe = {
+        let dock = state.dock_for_slot_mut(slot);
+        dock.focus = Some(focus_id);
+        dock.observing.as_deref() != Some(id.as_str())
+    };
+    if needs_observe {
+        state.observe_terminal_slot(slot, Some(id.clone()), rows, cols);
+    } else {
+        let resized = {
+            let dock = state.dock_for_slot_mut(slot);
+            if dock.size != Some((rows, cols)) {
+                dock.size = Some((rows, cols));
+                if let Some(vt) = dock.web_vt.as_mut() {
+                    vt.resize(rows, cols);
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if resized {
+            state.send_cmd(UiCommand::ResizeTerminal {
+                terminal_id: id.clone(),
+                rows,
+                cols,
+                claim: is_active,
+            });
+        }
+    }
+
+    if resp.clicked() {
+        ui.memory_mut(|m| m.request_focus(focus_id));
+    }
+    let has_focus = ui.memory(|m| m.has_focus(focus_id));
+
+    // Handle scrollback wheel + keyboard input while focused.
+    if resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() >= 1.0 {
+            let lines = (scroll_y / row_h).round() as isize;
+            if let Some(vt) = state.dock_for_slot_mut(slot).web_vt.as_mut() {
+                if lines > 0 {
+                    vt.scroll_offset = (vt.scroll_offset + lines as usize).min(vt.scrollback.len());
+                } else {
+                    vt.scroll_offset = vt.scroll_offset.saturating_sub((-lines) as usize);
+                }
+            }
+        }
+    }
+
+    if has_focus {
+        let mut to_send = String::new();
+        ui.input_mut(|input| {
+            let mut kept = Vec::with_capacity(input.events.len());
+            for ev in std::mem::take(&mut input.events) {
+                match ev {
+                    egui::Event::Text(text) if !text.is_empty() => {
+                        to_send.push_str(&text);
+                    }
+                    egui::Event::Paste(text) if !text.is_empty() => {
+                        to_send.push_str(&text);
+                    }
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                        if let Some(seq) = encode_key_input(key, modifiers) {
+                            to_send.push_str(&seq);
+                        } else {
+                            kept.push(ev);
+                        }
+                    }
+                    other => kept.push(other),
+                }
+            }
+            input.events = kept;
+        });
+        if !to_send.is_empty() {
+            if let Some(vt) = state.dock_for_slot_mut(slot).web_vt.as_mut() {
+                vt.scroll_offset = 0;
+            }
+            state.send_cmd(UiCommand::SendTerminalInput {
+                terminal_id: id.clone(),
+                data: to_send,
+            });
+        }
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, term_pal.background);
+    if has_focus {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            egui::CornerRadius::ZERO,
+            Stroke::new(1.0, p.border_accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let (error_text, plain_for_copy) = {
+        let dock = state.dock_for_slot_mut(slot);
+        let err = dock.error.clone();
+        let copy = dock.web_vt.as_ref().map(|vt| vt.plain_text());
+        if let Some(vt) = dock.web_vt.as_ref() {
+            let lines = vt.visible_lines();
+            for (r_idx, cells) in lines.iter().enumerate() {
+                let y = inner.top() + r_idx as f32 * row_h;
+                let mut col = 0usize;
+                while col < cells.len() {
+                    let style = cells[col].style;
+                    let start = col;
+                    while col < cells.len() && cells[col].style == style {
+                        col += 1;
+                    }
+                    let mut fg = resolve_vt_color(style.fg, &term_pal, term_pal.foreground);
+                    let mut bg = resolve_vt_color(style.bg, &term_pal, Color32::TRANSPARENT);
+                    if style.inverse {
+                        std::mem::swap(&mut fg, &mut bg);
+                        if bg == Color32::TRANSPARENT {
+                            bg = term_pal.foreground;
+                        }
+                        if fg == Color32::TRANSPARENT {
+                            fg = term_pal.background;
+                        }
+                    }
+                    if style.dim {
+                        fg = fg.gamma_multiply(0.65);
+                    }
+                    let run_x = inner.left() + start as f32 * char_w;
+                    let run_w = (col - start) as f32 * char_w;
+                    if bg != Color32::TRANSPARENT {
+                        painter.rect_filled(
+                            Rect::from_min_size(Pos2::new(run_x, y), Vec2::new(run_w, row_h)),
+                            egui::CornerRadius::ZERO,
+                            bg,
+                        );
+                    }
+                    let text: String = cells[start..col].iter().map(|c| c.ch).collect();
+                    if text.bytes().any(|b| b != b' ') {
+                        painter.text(
+                            Pos2::new(run_x, y + row_h * 0.5),
+                            Align2::LEFT_CENTER,
+                            &text,
+                            font.clone(),
+                            fg,
+                        );
+                    }
+                    if style.underline {
+                        painter.line_segment(
+                            [Pos2::new(run_x, y + row_h - 1.5), Pos2::new(run_x + run_w, y + row_h - 1.5)],
+                            Stroke::new(1.0, fg),
+                        );
+                    }
+                }
+            }
+            if vt.scroll_offset == 0 {
+                let cx = inner.left() + vt.cursor_col.min(vt.cols.saturating_sub(1)) as f32 * char_w;
+                let cy = inner.top() + vt.cursor_row.min(vt.rows.saturating_sub(1)) as f32 * row_h;
+                let cursor_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(char_w.max(2.0), row_h));
+                if has_focus {
+                    painter.rect_filled(cursor_rect, egui::CornerRadius::ZERO, term_pal.cursor.gamma_multiply(0.75));
+                } else {
+                    painter.rect_stroke(
+                        cursor_rect,
+                        egui::CornerRadius::ZERO,
+                        Stroke::new(1.0, term_pal.cursor.gamma_multiply(0.6)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+        (err, copy)
+    };
+
+    if let Some(error) = error_text {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            error,
+            crate::theme::ui_font(fastframe_fonts::Weight::Medium, 13.0),
+            p.foreground_muted,
+        );
+    }
+
+    resp.context_menu(|ui| {
+        if let Some(text) = plain_for_copy.as_deref().filter(|t| !t.is_empty())
+            && ui.button("Copy terminal output").clicked()
+        {
+            crate::clipboard::write_clipboard_text(ui.ctx(), text);
+            state.show_toast(Toast::done("Copied terminal output"));
+            ui.close();
+        }
+        if ui.button("Clear screen").clicked() {
+            state.send_cmd(UiCommand::SendTerminalInput {
+                terminal_id: id.clone(),
+                data: "\x0c".to_owned(),
+            });
+            ui.close();
+        }
+    });
 }
 
 #[cfg(hexu_ui_ghostty)]

@@ -428,6 +428,120 @@ impl AppState {
         }
     }
 
+    /// Handles in-memory files dropped, picked, or pasted in the browser (`wasm32`).
+    pub fn handle_browser_files_for_target(
+        &mut self,
+        files: &[crate::web::browser_api::PickedBrowserFile],
+        terminal_target: Option<String>,
+        board_target: Option<crate::board::ComposerTarget>,
+        ctx: &egui::Context,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        if let Some(target) = board_target {
+            let owned = files.to_vec();
+            self.stage_board_attachments(ctx, target, move || {
+                owned
+                    .into_iter()
+                    .map(|file| {
+                        Ok(crate::board::AttachmentSource::Bytes(
+                            file.name,
+                            Arc::from(file.bytes),
+                        ))
+                    })
+                    .collect()
+            });
+            return;
+        }
+
+        let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
+        let in_report = self.active_view == ActiveView::BugReports && self.bug_reports.form.open;
+        let mut attached_images = 0usize;
+        let mut uploaded_files = 0usize;
+
+        for file in files {
+            let is_image = crate::web::browser_api::is_browser_image(&file.name, &file.mime);
+            let is_png = file.mime.eq_ignore_ascii_case("image/png")
+                || file.name.to_ascii_lowercase().ends_with(".png");
+
+            if let Some(terminal_id) = terminal_target.clone() {
+                if self.features().uploaded_image_attachments {
+                    let mime = if file.mime.trim().is_empty() {
+                        crate::clipboard::infer_mime_type(std::path::Path::new(&file.name)).to_owned()
+                    } else {
+                        file.mime.clone()
+                    };
+                    self.enqueue_remote_upload(
+                        crate::client::UploadTarget::Terminal { terminal_id },
+                        crate::client::UploadSource::Bytes {
+                            file_name: file.name.clone(),
+                            mime_type: mime,
+                            bytes: Arc::from(file.bytes.as_slice()),
+                        },
+                        file.name.clone(),
+                    );
+                    uploaded_files += 1;
+                } else {
+                    self.show_toast(Toast::warning(NO_UPLOADS));
+                }
+                continue;
+            }
+
+            if is_image && self.attach_image_bytes(file.bytes.clone(), is_png) {
+                attached_images += 1;
+                continue;
+            }
+
+            if !in_report && self.features().uploaded_image_attachments {
+                let mime = if file.mime.trim().is_empty() {
+                    crate::clipboard::infer_mime_type(std::path::Path::new(&file.name)).to_owned()
+                } else {
+                    file.mime.clone()
+                };
+                self.enqueue_remote_upload(
+                    crate::client::UploadTarget::Composer { in_new_workspace },
+                    crate::client::UploadSource::Bytes {
+                        file_name: file.name.clone(),
+                        mime_type: mime,
+                        bytes: Arc::from(file.bytes.as_slice()),
+                    },
+                    file.name.clone(),
+                );
+                uploaded_files += 1;
+            } else if !in_report {
+                let text = if in_new_workspace {
+                    &mut self.new_workspace.prompt
+                } else {
+                    &mut self.composer_text
+                };
+                if !text.is_empty() && !text.ends_with(' ') {
+                    text.push(' ');
+                }
+                text.push('@');
+                text.push_str(&file.name);
+                text.push(' ');
+                self.focus_composer = true;
+            }
+        }
+
+        if attached_images > 0 {
+            if !in_new_workspace && !in_report {
+                self.active_view = ActiveView::Conversation;
+            }
+            self.focus_composer = true;
+            self.show_toast(Toast::done(format!(
+                "Attached {}",
+                plural(attached_images, "image")
+            )));
+        } else if uploaded_files > 0 {
+            self.show_toast(Toast::working(format!(
+                "Uploading {}",
+                plural(uploaded_files, "file")
+            )));
+        }
+    }
+
     pub(super) fn insert_composer_path(
         &mut self,
         path: &std::path::Path,

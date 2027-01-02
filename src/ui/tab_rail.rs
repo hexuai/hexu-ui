@@ -479,7 +479,7 @@ pub(super) fn show_tab_rail(
     if by != 0.0 {
         motion::shift(ui, from, across(by), ui.clip_rect());
     }
-    let can_create_terminal = cfg!(hexu_ui_ghostty)
+    let can_create_terminal = crate::state::terminal::TERMINAL_SUPPORTED
         && matches!(state.connection, ConnectionState::Connected(_))
         && state.selected_directory().is_some()
         && !state.terminal_tabs.creating;
@@ -505,17 +505,21 @@ pub(super) fn show_tab_rail(
                     ..Default::default()
                 },
             );
-            let browser = ui.add_enabled_ui(state.browser.handle.is_some(), |ui| {
-                widgets::menu_row(
-                    ui,
-                    p,
-                    widgets::MenuRow {
-                        icon: Some(Icon::Globe),
-                        label: "New browser tab",
-                        ..Default::default()
-                    },
-                )
-            });
+            let browser = if cfg!(target_arch = "wasm32") {
+                None
+            } else {
+                Some(ui.add_enabled_ui(state.browser.handle.is_some(), |ui| {
+                    widgets::menu_row(
+                        ui,
+                        p,
+                        widgets::MenuRow {
+                            icon: Some(Icon::Globe),
+                            label: "New browser tab",
+                            ..Default::default()
+                        },
+                    )
+                }))
+            };
             let terminal = ui.add_enabled_ui(can_create_terminal, |ui| {
                 widgets::menu_row(
                     ui,
@@ -542,7 +546,7 @@ pub(super) fn show_tab_rail(
                 ui.close();
                 let ws = state.selected_workspace_id.clone();
                 state.open_new_agent_in_workspace(ws);
-            } else if browser.inner.clicked() {
+            } else if browser.as_ref().is_some_and(|b| b.inner.clicked()) {
                 ui.close();
                 browser::open_blank_tab(state);
             } else if terminal.inner.clicked() {
