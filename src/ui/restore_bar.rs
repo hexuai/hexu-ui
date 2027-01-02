@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::protocol::InterruptedSessionStatus;
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font};
-use crate::ui::widgets::{ButtonKind, TextButton, Tone, badge};
+use crate::ui::widgets::{ButtonKind, TextButton, Tone, badge, paint_icon};
 use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
 
@@ -92,10 +92,7 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    Icon::RotateCcw
-                        .image_on(p.dark, 15.0)
-                        .tint(p.accent)
-                        .paint_at(ui, icon_rect);
+                    paint_icon(ui, Icon::RotateCcw, icon_rect.center(), 15.0, p.accent);
 
                     let msg_color = if state.interrupted_restore.note.is_some() {
                         p.status_warning

@@ -44,12 +44,14 @@ fn click_rect(ctx: &egui::Context, state: &mut AppState, key: &str) {
     }
 }
 
-fn setup_restore_state(theme: ThemeKind) -> (egui::Context, AppState, crossbeam_channel::Receiver<UiCommand>) {
+fn setup_restore_state(
+    theme: ThemeKind,
+) -> (egui::Context, AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
     let (ctx, mut state) = test_ctx_and_state();
     state.config.animate_interface = false;
     state.theme = theme;
     state.sync_theme(&ctx);
-    let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let (_event_tx, event_rx) = crossbeam_channel::unbounded::<DaemonEvent>();
     state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
     let mut info = ServerInfo::default();
@@ -114,7 +116,7 @@ fn sample_batch(count: usize) -> InterruptedSessionsBatch {
 
 #[test]
 fn restore_bar_hidden_when_empty_and_on_stock_paseo() {
-    let (ctx, mut state, cmd_rx) = setup_restore_state(ThemeKind::HexuDark);
+    let (ctx, mut state, mut cmd_rx) = setup_restore_state(ThemeKind::HexuDark);
     let mut stock = ServerInfo::default();
     stock.features.interrupted_sessions = false;
     state.connection = ConnectionState::Connected(stock);
@@ -125,7 +127,7 @@ fn restore_bar_hidden_when_empty_and_on_stock_paseo() {
 
 #[test]
 fn restore_bar_renders_in_light_and_dark_themes_with_singular_and_plural_copy() {
-    for theme in [ThemeKind::HexuDark, ThemeKind::HexuLight] {
+    for theme in [ThemeKind::HexuDark, ThemeKind::Light] {
         let (ctx, mut state, _) = setup_restore_state(theme);
 
         state.interrupted_restore.apply_batch(sample_batch(1));
@@ -147,7 +149,7 @@ fn restore_bar_renders_in_light_and_dark_themes_with_singular_and_plural_copy() 
 
 #[test]
 fn restore_bar_show_selective_restore_open_and_dismiss() {
-    let (ctx, mut state, cmd_rx) = setup_restore_state(ThemeKind::HexuDark);
+    let (ctx, mut state, mut cmd_rx) = setup_restore_state(ThemeKind::HexuDark);
     state.interrupted_restore.apply_batch(sample_batch(2));
     render_texts_in_bar(&ctx, &mut state, vec![]).expect("bar visible");
 

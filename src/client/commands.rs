@@ -682,7 +682,8 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::PickFiles
         | UiCommand::PickBoardAvatar
         | UiCommand::Presence(_)
-        | UiCommand::SetActiveWorkspace(_) => return None,
+        | UiCommand::SetActiveWorkspace(_)
+        | UiCommand::ListInterruptedAgents => return None,
     })
 }
 
