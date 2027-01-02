@@ -14,7 +14,7 @@ Settings, Connection has both sides of a remote connection. The server button in
 
 ## See and switch the computer of a tool
 
-With another saved host, the tab bar of Settings and of every tool names the computer that the page shows. Click the
+With another saved host, the tab bar of Settings and of every tool names the computer that the window is at. Click the
 name to switch. The whole window moves to that computer, and the page stays open.
 
 Agents of Bug reports work only on this computer. While the window is at another one, the name has a warning there.

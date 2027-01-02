@@ -193,30 +193,29 @@ pub(in crate::ui) fn tool_host_popup_id(id: egui::Id) -> egui::Id {
     id.with("menu")
 }
 
+/// Why the open tool cannot do its work on this host. The agents of bug reports need this computer.
+pub(super) fn tool_obstacle(state: &AppState) -> Option<String> {
+    let is_on = matches!(state.connection, ConnectionState::Connected(_));
+    (is_on && state.active_view == ActiveView::BugReports).then(|| crate::bug_reports::obstacle(state)).flatten()
+}
+
 /// Names the host that the open tool shows, and switches the window to another one.
 pub(in crate::ui) fn show_tool_host(ui: &mut Ui, state: &mut AppState, p: &Palette, area: Rect, id: egui::Id) -> Response {
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     let ui = &mut ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(area).layout(layout));
     let (name, status) = tool_host(state);
-    // Every other tool works on the host. The agents of bug reports need this computer.
-    let is_on = matches!(state.connection, ConnectionState::Connected(_));
-    let obstacle = (is_on && state.active_view == ActiveView::BugReports)
-        .then(|| crate::bug_reports::obstacle(state))
-        .flatten();
+    let obstacle = tool_obstacle(state);
     let tip = match &obstacle {
         Some(obstacle) => format!("{name} · {status}. {obstacle}."),
-        None => format!("Host of this page: {name} · {status}"),
+        None => format!("This window is on {name} · {status}"),
     };
-    let rows: Vec<String> = if egui::Popup::is_id_open(ui.ctx(), tool_host_popup_id(id)) {
-        let latency = state.rtt.filter(|_| is_on).map(crate::display::format_latency);
-        let detail = |host| match (host_status(state, p, host), &latency) {
-            ((true, _, detail), Some(latency)) => format!("{detail} · {latency}"),
-            ((_, _, detail), _) => detail,
-        };
-        state.config.hosts.iter().map(detail).collect()
-    } else {
-        Vec::new()
+    let is_on = matches!(state.connection, ConnectionState::Connected(_));
+    let latency = state.rtt.filter(|_| is_on).map(crate::display::format_latency);
+    let detail = |host| match (host_status(state, p, host), &latency) {
+        ((true, _, detail), Some(latency)) => format!("{detail} · {latency}"),
+        ((_, _, detail), _) => detail,
     };
+    let rows: Vec<String> = state.config.hosts.iter().map(detail).collect();
     let texts = state.config.hosts.iter().zip(&rows).map(|(host, detail)| (&*host.label, &**detail));
     let style = SelectStyle {
         icon: Some(if obstacle.is_some() { Icon::TriangleAlert } else { Icon::Monitor }),

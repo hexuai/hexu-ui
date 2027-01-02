@@ -7027,6 +7027,19 @@ mod tests {
     }
 
     #[test]
+    fn only_bug_reports_warn_about_another_computer() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        connect(&mut state, &crate::redact::host_name());
+        state.active_view = ActiveView::BugReports;
+        assert_eq!(footer::tool_obstacle(&state), None, "this computer");
+        state.daemon_url = "ws://basement.test:6767/ws".into();
+        connect(&mut state, "basement");
+        assert!(footer::tool_obstacle(&state).is_some());
+        state.active_view = ActiveView::Schedules;
+        assert_eq!(footer::tool_obstacle(&state), None);
+    }
+
+    #[test]
     fn the_tab_bar_repaints_when_the_host_of_the_tool_changes() {
         let (_, mut state) = crate::ui::tests::test_ctx_and_state();
         save_hosts(&mut state);
