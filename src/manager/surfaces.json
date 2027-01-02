@@ -162,7 +162,6 @@
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
       "manager_plugin_actions.open": "AotPlugin",
-      "manager_views_action.stroll": "Office",
       "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
