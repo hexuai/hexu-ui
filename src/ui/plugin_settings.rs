@@ -277,6 +277,7 @@ struct Open {
     logs: Option<String>,
     /// The plugin whose removal waits for a second click.
     removing: Option<String>,
+    reveal_removal: bool,
     preview: preview::Slide,
     storage: storage::ViewState,
 }
@@ -1305,18 +1306,25 @@ fn show_details(
         if open.removing.as_deref() == Some(entry.id)
             && entry.plugin.is_some_and(|plugin| plugin.required != Some(true))
         {
-            if retains_settings {
-                ui.label(muted(p, format!("Remove {} from the daemon?", entry.title)));
-                ui.label(muted(p, "Saved settings stay in place. Reinstall this plugin to use them again."));
-                if let Some(remove) = ui.horizontal(|ui| confirm_removal(ui, p, "Remove")).inner {
-                    open.removing = None;
-                    action.plugin_action = remove.then(|| PluginAction::Remove(entry.id.to_owned()));
+            let confirmation = ui.scope(|ui| {
+                if retains_settings {
+                    ui.label(muted(p, format!("Remove {} from the daemon?", entry.title)));
+                    ui.label(muted(p, "Saved settings stay in place. Reinstall this plugin to use them again."));
+                    ui.horizontal(|ui| confirm_removal(ui, p, "Remove")).inner
+                } else {
+                    ui.label(muted(p, crate::protocol::plugin_storage::REMOVE_REQUIRES_STORAGE));
+                    TextButton::new(ButtonKind::Secondary, "Keep")
+                        .show(ui, p)
+                        .clicked()
+                        .then_some(false)
                 }
-            } else {
-                ui.label(muted(p, crate::protocol::plugin_storage::REMOVE_REQUIRES_STORAGE));
-                if TextButton::new(ButtonKind::Secondary, "Keep").show(ui, p).clicked() {
-                    open.removing = None;
-                }
+            });
+            if std::mem::take(&mut open.reveal_removal) {
+                super::widgets::scroll_into_view(ui, confirmation.response.rect);
+            }
+            if let Some(remove) = confirmation.inner {
+                open.removing = None;
+                action.plugin_action = remove.then(|| PluginAction::Remove(entry.id.to_owned()));
             }
         } else {
             show_buttons(ui, config, p, entry, shown, page, failed, open, action);
@@ -1572,6 +1580,7 @@ fn show_buttons(
             let remove = TextButton::new(kind(), "Remove").icon(Icon::Trash);
             if remove.show(ui, p).clicked() {
                 open.removing = Some(entry.id.to_owned());
+                open.reveal_removal = true;
             }
         }
     });
