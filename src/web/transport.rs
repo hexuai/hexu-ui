@@ -263,6 +263,7 @@ pub struct LiveWsBackend {
     next_id: u64,
     connected: bool,
     plugin_storage: bool,
+    interrupted_sessions: bool,
 }
 
 impl LiveWsBackend {
@@ -276,6 +277,7 @@ impl LiveWsBackend {
             next_id: 1,
             connected: false,
             plugin_storage: false,
+            interrupted_sessions: false,
         }
     }
 
@@ -580,6 +582,27 @@ impl LiveWsBackend {
                 let request = self.next_req_id("set-config");
                 self.send_raw(&build_set_daemon_config(&request, &patch));
             }
+            UiCommand::ListInterruptedAgents if self.connected && self.interrupted_sessions => {
+                let request = self.next_req_id("intrlist");
+                self.send_raw(&crate::protocol::build_list_interrupted_agents(&request));
+            }
+            UiCommand::ResolveInterruptedAgents {
+                batch_id,
+                restore_ids,
+                dismiss_ids,
+                dismiss_all,
+                prompt,
+            } if self.connected && self.interrupted_sessions => {
+                let request = self.next_req_id("intrres");
+                self.send_raw(&crate::protocol::build_resolve_interrupted_agents(
+                    &request,
+                    batch_id.as_deref(),
+                    &restore_ids,
+                    &dismiss_ids,
+                    dismiss_all,
+                    prompt.as_deref(),
+                ));
+            }
             _ => {}
         }
     }
@@ -611,7 +634,7 @@ impl LiveWsBackend {
             "clientType": "browser",
             "clientInfo": { "name": "hexu-ui", "platform": "web" },
             "protocolVersion": 1,
-            "capabilities": { "hello_rejection": true },
+            "capabilities": { "hello_rejection": true, "resume_on_startup_modes": true },
             "appVersion": env!("CARGO_PKG_VERSION"),
         });
         let target = crate::connection::Connection::parse(&self.url).ok();
@@ -720,10 +743,22 @@ impl LiveWsBackend {
                 {
                     self.connected = true;
                     self.plugin_storage = info.features.plugin_storage;
+                    self.interrupted_sessions = info.features.interrupted_sessions;
                     let _ = tx.send(DaemonEvent::Connected(info));
                     self.request_snapshots();
                     let request = self.next_req_id("get-config");
                     self.send_raw(&build_get_daemon_config(&request));
+                    if self.interrupted_sessions {
+                        let sub_req = self.next_req_id("subev");
+                        self.send_raw(&crate::protocol::build_set_event_subscriptions_with_options(
+                            &sub_req,
+                            true,
+                            false,
+                            true,
+                        ));
+                        let intr_req = self.next_req_id("intrlist");
+                        self.send_raw(&crate::protocol::build_list_interrupted_agents(&intr_req));
+                    }
                 }
             }
             "hello.rejected" => {
@@ -754,6 +789,25 @@ impl LiveWsBackend {
                 if let Ok(reply) = serde_json::from_value::<crate::protocol::plugin_storage::Reply>(msg.clone()) {
                     self.pending.remove(&reply.request_id);
                     let _ = tx.send(DaemonEvent::PluginStorage(reply));
+                }
+            }
+            "agents.listInterrupted.response" | "agents.interrupted.changed" => {
+                if let Ok(batch) = serde_json::from_value::<crate::protocol::InterruptedSessionsBatch>(msg.clone()) {
+                    let _ = tx.send(DaemonEvent::InterruptedSessionsUpdated(batch));
+                }
+            }
+            "agents.resolveInterrupted.response" => {
+                if let Ok(res) = serde_json::from_value::<crate::protocol::ResolveInterruptedResult>(msg.clone()) {
+                    let _ = tx.send(DaemonEvent::InterruptedSessionsResolved {
+                        batch: crate::protocol::InterruptedSessionsBatch {
+                            batch_id: res.batch_id,
+                            interrupted_at: res.interrupted_at,
+                            sessions: res.sessions,
+                        },
+                        restored_ids: res.restored_ids,
+                        dismissed_ids: res.dismissed_ids,
+                        failed: res.failed,
+                    });
                 }
             }
             "rpc_error" => {

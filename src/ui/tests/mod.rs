@@ -10,6 +10,7 @@ mod motion_and_replay;
 mod navigation;
 mod palette;
 mod preferences;
+mod restore_bar;
 mod sidebar_drop;
 mod split_panes;
 mod tab_actions;

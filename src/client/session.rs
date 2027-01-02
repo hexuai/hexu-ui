@@ -25,9 +25,9 @@ use crate::protocol::{
     TimelineItem, UploadedFileAttachment, WorkspaceDescriptor, build_browser_automation_response,
     build_browser_host_register, build_fetch_agents, build_fetch_archived_agents,
     build_fetch_workspaces, build_get_daemon_config, build_get_providers_snapshot,
-    build_lan_discovery_list, build_lan_pairing_pending_list, build_plugin_list,
-    build_project_icon_get, build_project_list, build_release_subscription,
-    build_set_event_subscriptions_with_clipboard, build_speech_local_models_list,
+    build_lan_discovery_list, build_lan_pairing_pending_list, build_list_interrupted_agents,
+    build_plugin_list, build_project_icon_get, build_project_list, build_release_subscription,
+    build_set_event_subscriptions_with_options, build_speech_local_models_list,
     controls_from_features, options_from_features, wrap_session,
 };
 use base64::Engine as _;
@@ -315,6 +315,7 @@ pub(super) fn handle_inbound_session_value(
                 let server_id = info.server_id.clone();
                 requests.handshake_accepted = true;
                 requests.plugin_storage = info.features.plugin_storage;
+                requests.interrupted_sessions = info.features.interrupted_sessions;
                 requests.connected_server_id = Some(server_id.clone());
                 let force_full = std::mem::take(&mut requests.needs_full_refresh_on_reconnect);
                 if force_full {
@@ -359,19 +360,24 @@ pub(super) fn handle_inbound_session_value(
                 requests.clipboard_sync_supported = info.features.clipboard_sync;
                 let sub_clipboard =
                     requests.clipboard_sync_wanted && requests.clipboard_sync_supported;
+                let interrupted_sessions = requests.interrupted_sessions;
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 if delta_resumed {
                     emit(tx, ctx, DaemonEvent::SessionResumed);
                     // The TP3 resume journal replays agent and workspace updates, not project
                     // metadata, custom project icons, or non-journaled initial snapshots.
                     let mut resume_reqs = vec![
-                        build_set_event_subscriptions_with_clipboard(
+                        build_set_event_subscriptions_with_options(
                             &next_req_id("subev"),
                             !requests.no_alerts,
                             sub_clipboard,
+                            interrupted_sessions,
                         ),
                         build_project_list(&next_req_id("projlist")),
                     ];
+                    if interrupted_sessions {
+                        resume_reqs.push(build_list_interrupted_agents(&next_req_id("intrlist")));
+                    }
                     append_missing_aux_bootstrap(requests, &mut resume_reqs, false);
                     if lan_pairing {
                         resume_reqs.push(build_lan_discovery_list(&next_req_id("landisc"), true, false));
@@ -389,15 +395,19 @@ pub(super) fn handle_inbound_session_value(
                     return Some(resume_reqs);
                 }
                 let mut initial = vec![
-                    build_set_event_subscriptions_with_clipboard(
+                    build_set_event_subscriptions_with_options(
                         &next_req_id("subev"),
                         !requests.no_alerts,
                         sub_clipboard,
+                        interrupted_sessions,
                     ),
                     build_fetch_workspaces(&next_req_id("workspaces")),
                     build_fetch_agents(&next_req_id("agents")),
                     build_project_list(&next_req_id("projlist")),
                 ];
+                if interrupted_sessions {
+                    initial.push(build_list_interrupted_agents(&next_req_id("intrlist")));
+                }
                 append_missing_aux_bootstrap(requests, &mut initial, true);
                 if lan_pairing {
                     initial.push(build_lan_discovery_list(&next_req_id("landisc"), true, true));
@@ -701,6 +711,33 @@ pub(super) fn handle_inbound_session_value(
         "plugin.storage.manage.response" => {
             if let Ok(reply) = serde_json::from_value(payload.clone()) {
                 emit(tx, ctx, DaemonEvent::PluginStorage(reply));
+            }
+        }
+        "agents.listInterrupted.response" | "agents.interrupted.changed" => {
+            if let Ok(batch) =
+                serde_json::from_value::<crate::protocol::InterruptedSessionsBatch>(payload.clone())
+            {
+                emit(tx, ctx, DaemonEvent::InterruptedSessionsUpdated(batch));
+            }
+        }
+        "agents.resolveInterrupted.response" => {
+            if let Ok(res) =
+                serde_json::from_value::<crate::protocol::ResolveInterruptedResult>(payload.clone())
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::InterruptedSessionsResolved {
+                        batch: crate::protocol::InterruptedSessionsBatch {
+                            batch_id: res.batch_id,
+                            interrupted_at: res.interrupted_at,
+                            sessions: res.sessions,
+                        },
+                        restored_ids: res.restored_ids,
+                        dismissed_ids: res.dismissed_ids,
+                        failed: res.failed,
+                    },
+                );
             }
         }
         "plugin.list.response" => {
@@ -2498,6 +2535,10 @@ pub(super) fn handle_inbound_session_value(
                         DaemonEvent::ProjectAddFailed(reason)
                     }
                     (Some("diff"), _) => return None,
+                    (Some("intrlist"), _) | (_, Some("agents.listInterrupted")) => return None,
+                    (Some("intrres"), _) | (_, Some("agents.resolveInterrupted")) => {
+                        DaemonEvent::InterruptedSessionsResolveFailed(reason)
+                    }
                     _ if req_id.is_some_and(|id| permission_already_answered(id, &reason)) => return None,
                     _ => DaemonEvent::ErrorBanner(reason),
                 };
