@@ -38,11 +38,23 @@ pub struct Finding {
     pub detail: String,
     pub count: u32,
     pub latest: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    daemon_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    daemon_log: bool,
     warning: u64,
     error: u64,
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 impl Finding {
+    pub fn is_daemon_log(&self) -> bool {
+        self.daemon_log
+    }
+
     pub fn severity(&self) -> Severity {
         if self.error > 0 {
             Severity::Error
@@ -114,6 +126,7 @@ pub struct Snapshot {
     pub findings: Vec<Finding>,
     pub badge: Badge,
     pub seen: u64,
+    pub restart_pending: bool,
     serial: u64,
 }
 
@@ -217,17 +230,57 @@ struct Scan {
     tails: BTreeMap<PathBuf, Cursor>,
     crashes: BTreeMap<String, (i64, u32)>,
     journal_time: i64,
+    schema: u8,
+    daemon: Option<DaemonRun>,
+    #[serde(skip)]
+    restart_pending: bool,
 }
 
 impl Scan {
+    fn migrate(&mut self) {
+        if self.schema != 0 {
+            return;
+        }
+        self.findings.retain_mut(|finding| {
+            finding.daemon_log = matches!(finding.component, Component::HexuPaseo | Component::HexuServer);
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&finding.detail) {
+                if external_mcp_startup(&value, &finding.message) {
+                    return false;
+                }
+                finding.daemon_log |= value["daemonVersion"].is_string();
+                finding.daemon_pid = log_pid(&value).filter(|_| finding.daemon_log);
+            }
+            true
+        });
+        self.schema = 1;
+    }
+
+    fn set_daemon(&mut self, daemon: DaemonRun) {
+        self.findings
+            .retain(|finding| !finding.daemon_log || daemon.includes(finding.daemon_pid, finding.latest));
+        self.daemon = Some(daemon);
+    }
+
     fn record(&mut self, entry: Entry, count: u32, now: i64) {
         if entry.at < now - RECENT || entry.message.is_empty() || count == 0 {
+            return;
+        }
+        if entry.daemon_log
+            && self
+                .daemon
+                .as_ref()
+                .is_some_and(|daemon| !daemon.includes(entry.daemon_pid, entry.at))
+        {
             return;
         }
         self.serial += 1;
         let serial = self.serial;
         let mut finding = self.findings.iter_mut().find(|group| {
-            group.component == entry.component && group.plugin == entry.plugin && group.message == entry.message
+            group.component == entry.component
+                && group.plugin == entry.plugin
+                && group.message == entry.message
+                && group.daemon_log == entry.daemon_log
+                && group.daemon_pid == entry.daemon_pid
         });
         if finding.is_none() {
             self.findings.push(Finding {
@@ -237,6 +290,8 @@ impl Scan {
                 detail: String::new(),
                 count: 0,
                 latest: 0,
+                daemon_pid: entry.daemon_pid,
+                daemon_log: entry.daemon_log,
                 warning: 0,
                 error: 0,
             });
@@ -280,6 +335,7 @@ impl Scan {
             findings,
             badge,
             seen: self.seen,
+            restart_pending: self.restart_pending,
             serial: self.serial,
         }
     }
@@ -384,6 +440,8 @@ struct Entry {
     plugin: String,
     message: String,
     detail: String,
+    daemon_pid: Option<u32>,
+    daemon_log: bool,
 }
 
 fn time(value: &serde_json::Value) -> Option<i64> {
@@ -433,12 +491,35 @@ fn component(label: &str) -> Option<Component> {
     }
 }
 
+fn external_mcp_startup(value: &serde_json::Value, message: &str) -> bool {
+    let Some(name) = value["serverName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    let bundled = matches!(name, "hexu" | "paseo")
+        || ["hexu-", "hexu_", "paseo-", "paseo_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+    !bundled && matches!(message, "Codex MCP server startup failed" | "MCP handshake failed")
+}
+
+fn log_pid(value: &serde_json::Value) -> Option<u32> {
+    value["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid != 0)
+}
+
 fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
     let line = line.trim();
     if line.len() > 32 * 1024 {
         return None;
     }
-    let (severity, message, plugin, origin, at) = if line.starts_with('{') {
+    let daemon_log = fallback == Component::HexuPaseo;
+    let (severity, message, plugin, origin, at, pid) = if line.starts_with('{') {
         // Most structured lines are informational. The parsed level still decides eligibility.
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
         let level = value["level"].as_i64().unwrap_or_default();
@@ -449,6 +530,9 @@ fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
         let stderr = !plugin.is_empty() && value["stream"].as_str() == Some("stderr");
         let message = if stderr { &value["message"] } else { &value["msg"] };
         let message = message.as_str().or_else(|| value["message"].as_str())?;
+        if daemon_log && external_mcp_startup(&value, message.trim()) {
+            return None;
+        }
         if stderr
             && level < 40
             && matches!(
@@ -481,6 +565,7 @@ fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
             plugin.to_owned(),
             origin,
             time(&value["time"]).or_else(|| time(&value["timestamp"])).unwrap_or(at),
+            log_pid(&value),
         )
     } else {
         let (severity, message) = plain_level(line)?;
@@ -497,7 +582,7 @@ fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
             .next()
             .and_then(|time| time.trim_end_matches(']').parse::<jiff::Timestamp>().ok())
             .map_or(at, |time| time.as_second());
-        (severity, message.to_owned(), String::new(), origin, at)
+        (severity, message.to_owned(), String::new(), origin, at, None)
     };
     let origin = if plugin.is_empty() { origin } else { Component::Plugin };
     let message = crate::display::single_line_summary(&message, 220);
@@ -509,6 +594,8 @@ fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
         plugin: super::tools::clip(&plugin, 96).to_owned(),
         message,
         detail,
+        daemon_pid: pid.filter(|_| daemon_log),
+        daemon_log,
     })
 }
 
@@ -529,7 +616,97 @@ fn crash_entry(log: &CrashLog) -> Option<Entry> {
         plugin: log.plugin().to_owned(),
         message: log.title(),
         detail: super::tools::clip(&log.report(), 700).to_owned(),
+        daemon_pid: None,
+        daemon_log: false,
     })
+}
+
+#[derive(Serialize, Deserialize)]
+struct DaemonRun {
+    pid: Option<u32>,
+    worker_pid: Option<u32>,
+    started: Option<i64>,
+    worker_started: Option<i64>,
+}
+
+impl DaemonRun {
+    fn from_status(status: &crate::hexu_cli::DaemonStatus) -> Option<Self> {
+        if !status.running || status.pid.or(status.worker_pid).is_none() {
+            return None;
+        }
+        Some(Self {
+            pid: status.pid,
+            worker_pid: status.worker_pid,
+            started: unix_timestamp(status.started_at.as_deref()),
+            worker_started: unix_timestamp(status.worker.as_ref().and_then(|worker| worker.started_at.as_deref())),
+        })
+    }
+
+    fn includes(&self, pid: Option<u32>, at: i64) -> bool {
+        let started = match pid {
+            Some(pid) if Some(pid) == self.worker_pid => self.worker_started.or(self.started),
+            Some(pid) if Some(pid) == self.pid => self.started,
+            Some(_) => return false,
+            None => self.worker_started.or(self.started),
+        };
+        started.is_none_or(|started| at >= started)
+    }
+}
+
+fn unix_timestamp(value: Option<&str>) -> Option<i64> {
+    value?.parse::<jiff::Timestamp>().ok().map(|time| time.as_second())
+}
+
+fn server_release(tag: &str) -> Option<semver::Version> {
+    tag.trim().strip_prefix("hexu-server-v")?.parse().ok()
+}
+
+fn release_tag(dir: &Path) -> Option<String> {
+    String::from_utf8(read_record(&dir.join(".hexu-tag"), 256)?).ok()
+}
+
+fn installed_restart_pending(
+    installed: &Path,
+    installed_tag: Option<&str>,
+    daemon: &crate::hexu_cli::DaemonStatus,
+) -> bool {
+    if !daemon.running {
+        return false;
+    }
+    let tag = release_tag(installed);
+    let Some(new) = tag.as_deref().or(installed_tag).and_then(server_release) else {
+        return false;
+    };
+    let running_dir = daemon.executable.as_deref().and_then(|exe| Path::new(exe).parent());
+    let running_tag = running_dir.and_then(release_tag);
+    if let Some(old) = daemon
+        .hexu_tag
+        .as_deref()
+        .and_then(server_release)
+        .or_else(|| running_tag.as_deref().and_then(server_release))
+    {
+        return new.cmp_precedence(&old).is_gt();
+    }
+
+    // Older daemons may have no release tag. A later install in a different
+    // managed release directory is evidence that the service missed that update.
+    let Some(root) = installed.parent().and_then(|path| path.canonicalize().ok()) else {
+        return false;
+    };
+    let Some(running) = running_dir.and_then(|path| path.canonicalize().ok()) else {
+        return false;
+    };
+    if !running.starts_with(root) || installed.canonicalize().is_ok_and(|path| path == running) {
+        return false;
+    }
+    let modified = fs::metadata(installed.join(".hexu-tag"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+    match (modified, unix_timestamp(daemon.started_at.as_deref())) {
+        (Some(modified), Some(started)) => modified.as_secs() as i64 > started,
+        _ => false,
+    }
 }
 
 struct Sources {
@@ -537,7 +714,6 @@ struct Sources {
     home: PathBuf,
     daemon: Option<PathBuf>,
     status_path: Option<PathBuf>,
-    next_status: i64,
     crash_files: BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
 }
 
@@ -549,15 +725,33 @@ impl Sources {
             ui,
             daemon: crate::places::paseo_home(),
             status_path: None,
-            next_status: 0,
             crash_files: BTreeMap::new(),
         }
     }
 
     fn scan(&mut self, scan: &mut Scan, now: i64) {
-        if now >= self.next_status {
-            self.next_status = now + 300;
-            self.status_path = crate::hexu_cli::local_log_path();
+        scan.migrate();
+        if let Some(status) = crate::hexu_cli::local_service_status() {
+            self.status_path = status.daemon.as_ref().and_then(|daemon| {
+                daemon
+                    .log_path
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+            });
+            let current = crate::hexu_cli::releases_folder().join("current");
+            let installed = if current.is_dir() {
+                current
+            } else {
+                status.path.as_deref().map_or(current, PathBuf::from)
+            };
+            scan.restart_pending = status
+                .daemon
+                .as_ref()
+                .is_some_and(|daemon| installed_restart_pending(&installed, status.tag.as_deref(), daemon));
+            if let Some(daemon) = status.daemon.as_ref().and_then(DaemonRun::from_status) {
+                scan.set_daemon(daemon);
+            }
         }
         scan.findings.retain(|entry| entry.latest >= now - RECENT);
         let root = self.ui.parent().unwrap_or(&self.ui);
@@ -793,6 +987,147 @@ mod tests {
         assert!(json("INFO ignored ERROR in message").is_none());
         assert!(json(r#"{"level":30,"msg":"WARN","pluginId":"subscriptions","stream":"stdout"}"#).is_none());
         assert!(json(r#"{"level":30,"msg":"stderr from unrelated process","stream":"stderr"}"#).is_none());
+    }
+
+    #[test]
+    fn external_mcp_startup_failures_never_enter_the_badge() {
+        let mut scan = Scan::default();
+        for (name, message, level) in [
+            ("figcraft", "Codex MCP server startup failed", 40),
+            ("node_repl", "Codex MCP server startup failed", 50),
+            ("third_party", "MCP handshake failed", 40),
+            ("hexu", "Codex MCP server startup failed", 40),
+            ("paseo-tools", "MCP handshake failed", 50),
+            ("figcraft", "Session error", 50),
+            ("", "Codex MCP server startup failed", 40),
+        ] {
+            let line = serde_json::json!({
+                "level": level,
+                "msg": message,
+                "serverName": name,
+                "error": "MCP handshake failed",
+                "pid": 22
+            });
+            if let Some(entry) = parse(&line.to_string(), Component::HexuPaseo, NOW) {
+                scan.record(entry, 1, NOW);
+            }
+        }
+        assert_eq!(scan.snapshot().badge, Badge { errors: 2, warnings: 1 });
+        assert_eq!(scan.findings.iter().map(|finding| finding.count).sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn migrates_persisted_daemon_findings_and_clears_only_previous_runs() {
+        let mut scan: Scan = serde_json::from_value(serde_json::json!({
+            "serial": 2,
+            "seen": 1,
+            "findings": [
+                {
+                    "component": "hexu-paseo",
+                    "plugin": "",
+                    "message": "Codex MCP server startup failed",
+                    "detail": r#"{"serverName":"figcraft","pid":20}"#,
+                    "count": 4, "latest": NOW - 1, "warning": 1, "error": 0
+                },
+                {
+                    "component": "hexu-paseo",
+                    "plugin": "",
+                    "message": "Client error",
+                    "detail": r#"{"daemonVersion":"0.23.3","pid":20}"#,
+                    "count": 3, "latest": NOW - 1, "warning": 0, "error": 2
+                }
+            ]
+        }))
+        .unwrap();
+        scan.migrate();
+        assert_eq!(scan.snapshot().badge, Badge { errors: 1, warnings: 0 });
+        assert_eq!(scan.findings[0].daemon_pid, Some(20));
+
+        let record = |scan: &mut Scan, pid, at| {
+            let line = serde_json::json!({
+                "level": 50, "msg": "Client error", "pid": pid, "time": at
+            });
+            scan.record(parse(&line.to_string(), Component::HexuPaseo, at).unwrap(), 1, NOW);
+        };
+        let ui = parse("WARN disk usage", Component::HexuUi, NOW - 10).unwrap();
+        scan.record(ui, 1, NOW);
+        scan.set_daemon(DaemonRun {
+            pid: Some(10),
+            worker_pid: Some(20),
+            started: Some(NOW - 100),
+            worker_started: Some(NOW - 80),
+        });
+        record(&mut scan, 10, NOW - 60);
+        record(&mut scan, 20, NOW);
+        assert_eq!(scan.findings.len(), 3);
+
+        let mut scan: Scan = serde_json::from_slice(&serde_json::to_vec(&scan).unwrap()).unwrap();
+        scan.set_daemon(DaemonRun {
+            pid: Some(10),
+            worker_pid: Some(21),
+            started: Some(NOW - 100),
+            worker_started: Some(NOW),
+        });
+        record(&mut scan, 20, NOW + 1);
+        record(&mut scan, 21, NOW - 1);
+        record(&mut scan, 21, NOW);
+        assert_eq!(scan.findings.len(), 3);
+        assert_eq!(
+            scan.findings
+                .iter()
+                .find(|finding| finding.daemon_pid == Some(21))
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(scan.snapshot().badge, Badge { errors: 2, warnings: 1 });
+
+        // A full restart can even reuse a PID.
+        scan.set_daemon(DaemonRun {
+            pid: Some(10),
+            worker_pid: Some(21),
+            started: Some(NOW + 1),
+            worker_started: Some(NOW + 2),
+        });
+        assert_eq!(scan.findings.len(), 1);
+        assert_eq!(scan.findings[0].component, Component::HexuUi);
+        assert_eq!(scan.snapshot().badge.text().as_deref(), Some("! 1"));
+        assert_eq!(scan.seen, 1);
+    }
+
+    #[test]
+    fn detects_a_pending_restart_from_release_tags_and_older_untagged_processes() {
+        let root = std::env::temp_dir().join(format!("hexu-restart-{}", crate::browser::new_uuid_v4()));
+        let installed = root.join("current");
+        let running = root.join("previous");
+        fs::create_dir_all(&installed).unwrap();
+        fs::create_dir_all(&running).unwrap();
+        fs::write(installed.join(".hexu-tag"), "hexu-server-v1.0.10\n").unwrap();
+        fs::write(running.join(".hexu-tag"), "hexu-server-v1.0.9").unwrap();
+        let mut daemon = crate::hexu_cli::DaemonStatus {
+            running: true,
+            executable: Some(running.join("hexu-server").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert!(installed_restart_pending(&installed, None, &daemon));
+        for tag in ["hexu-server-v1.0.10", "hexu-server-v1.1.0"] {
+            daemon.hexu_tag = Some(tag.into());
+            assert!(!installed_restart_pending(&installed, None, &daemon));
+        }
+        daemon.hexu_tag = None;
+        daemon.running = false;
+        assert!(!installed_restart_pending(&installed, None, &daemon));
+        daemon.running = true;
+        fs::remove_file(running.join(".hexu-tag")).unwrap();
+        assert!(!installed_restart_pending(&installed, None, &daemon));
+        daemon.started_at = Some("2000-01-01T00:00:00Z".into());
+        assert!(installed_restart_pending(&installed, None, &daemon));
+        daemon.started_at = Some("9999-01-01T00:00:00Z".into());
+        assert!(!installed_restart_pending(&installed, None, &daemon));
+        daemon.started_at = Some("2000-01-01T00:00:00Z".into());
+        daemon.executable = Some(installed.join("hexu-server").to_string_lossy().into_owned());
+        assert!(!installed_restart_pending(&installed, None, &daemon));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
