@@ -111,6 +111,7 @@ mod page;
 mod settings_view;
 mod shortcuts;
 mod tab_rail;
+mod file_tabs;
 mod window_titles;
 #[cfg(test)]
 pub(crate) mod tests;

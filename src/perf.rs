@@ -256,13 +256,112 @@ pub struct DaemonTarget {
     pub daemon_url: String,
 }
 
+/// The daemon's latest complete runtime metrics window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DaemonHealth {
+    pub window_ms: u64,
+    pub requests_per_second: Option<f64>,
+    pub request_rate_capped: bool,
+    pub slow: u64,
+    pub errors: u64,
+    pub counts_partial: bool,
+    pub sessions: Option<u64>,
+    pub connections: Option<u64>,
+    pub loop_p50_ms: Option<f64>,
+    pub loop_p99_ms: Option<f64>,
+    pub rss: Option<u64>,
+    pub heap_used: Option<u64>,
+    pub heap_total: Option<u64>,
+}
+
+fn read_daemon_health(target: &DaemonTarget) -> Option<DaemonHealth> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const TAIL: u64 = 512 * 1024;
+    let home = crate::places::paseo_home()?;
+    let pid_json = std::fs::read_to_string(home.join("paseo.pid")).ok()?;
+    resolve_pid_from_pidfile(&pid_json, target)?;
+    let mut file = std::fs::File::open(home.join("daemon.log")).ok()?;
+    let size = file.metadata().ok()?.len();
+    let start = size.saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if start == 0 { &text } else { text.split_once('\n')?.1 };
+    parse_daemon_health(text, jiff::Timestamp::now().as_millisecond(), start != 0)
+}
+
+fn parse_daemon_health(text: &str, now_ms: i64, tail_only: bool) -> Option<DaemonHealth> {
+    use serde_json::Value;
+
+    let (offset, snapshot) = text.rmatch_indices("ws_runtime_metrics").find_map(|(offset, _)| {
+        let start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
+        let line = text[start..].lines().next()?;
+        let value: Value = serde_json::from_str(line).ok()?;
+        (value["msg"].as_str()? == "ws_runtime_metrics").then_some((start, value))
+    })?;
+    let end = snapshot["time"].as_i64()?;
+    let window_ms = snapshot["windowMs"].as_u64().filter(|ms| *ms > 0)?;
+    let age = now_ms.checked_sub(end)?;
+    if snapshot["final"].as_bool() == Some(true) || age < 0 || age as u64 > window_ms.saturating_mul(3) {
+        return None;
+    }
+    let start = end.saturating_sub(i64::try_from(window_ms).ok()?);
+    let request_types = snapshot["inboundSessionRequestTypesTop"].as_array();
+    let requests_per_second = request_types.and_then(|types| {
+        let count = types.iter().try_fold(0u64, |sum, entry| sum.checked_add(entry[1].as_u64()?))?;
+        Some(count as f64 * 1000.0 / window_ms as f64)
+    });
+    let mut slow = 0;
+    let mut errors = 0;
+    let mut covered = !tail_only;
+    for line in text[..offset].lines().rev() {
+        let is_slow = line.contains("ws_slow_request");
+        let is_error = line.contains("Failed to parse/handle message");
+        if !is_slow && !is_error && !line.contains("ws_runtime_metrics") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(at) = record["time"].as_i64() else { continue };
+        if at <= start {
+            covered = true;
+            break;
+        }
+        if at > end || record["pid"] != snapshot["pid"] {
+            continue;
+        }
+        match record["msg"].as_str() {
+            Some("ws_slow_request") => slow += 1,
+            Some("Failed to parse/handle message") => errors += 1,
+            _ => {}
+        }
+    }
+    Some(DaemonHealth {
+        window_ms,
+        requests_per_second,
+        request_rate_capped: request_types.is_some_and(|types| types.len() >= 20),
+        slow,
+        errors,
+        counts_partial: !covered,
+        sessions: snapshot["sessions"]["activeConnections"].as_u64(),
+        connections: snapshot["sockets"]["activeSockets"].as_u64(),
+        loop_p50_ms: snapshot["eventLoopDelay"]["p50Ms"].as_f64(),
+        loop_p99_ms: snapshot["eventLoopDelay"]["p99Ms"].as_f64(),
+        rss: snapshot["memory"]["rss"].as_u64(),
+        heap_used: snapshot["memory"]["heapUsed"].as_u64(),
+        heap_total: snapshot["memory"]["heapTotal"].as_u64(),
+    })
+}
+
 /// Cached hexu-ui and local daemon usage sampled off the UI thread for the perf popup.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopupUsageSnapshot {
     pub sampled: bool,
     pub hexu_ui: Option<ProcessUsage>,
     pub daemon_sampled: bool,
     pub daemon: Option<DaemonMemory>,
+    pub health: Option<DaemonHealth>,
 }
 
 /// What this process holds, where the system has `/proc`.
@@ -497,6 +596,7 @@ struct CachedPopupUsage {
     daemon_target: Option<DaemonTarget>,
     daemon_sampled: bool,
     daemon: Option<DaemonMemory>,
+    health: Option<DaemonHealth>,
 }
 
 #[derive(Default)]
@@ -527,6 +627,9 @@ fn popup_usage_sampler() -> &'static std::sync::Arc<PopupUsageSampler> {
             .name("hexu-perf-mem".into())
             .spawn(move || {
                 lower_worker_thread_priority();
+                let mut health_target = None;
+                let mut health_at: Option<crate::time::Instant> = None;
+                let mut health = None;
                 loop {
                     let (target, ctx) = {
                         let mut req = worker
@@ -544,6 +647,11 @@ fn popup_usage_sampler() -> &'static std::sync::Arc<PopupUsageSampler> {
                     };
                     let hexu_ui = process_usage();
                     let daemon = target.as_ref().and_then(sample_daemon_memory);
+                    if health_target != target || health_at.is_none_or(|at| at.elapsed().as_secs() >= 5) {
+                        health = target.as_ref().and_then(read_daemon_health);
+                        health_target = target.clone();
+                        health_at = Some(crate::time::Instant::now());
+                    }
                     {
                         let mut cached = worker
                             .cached
@@ -555,6 +663,7 @@ fn popup_usage_sampler() -> &'static std::sync::Arc<PopupUsageSampler> {
                         cached.daemon_target = target;
                         cached.daemon_sampled = true;
                         cached.daemon = daemon;
+                        cached.health = health.clone();
                     }
                     if let Some(ctx) = ctx {
                         ctx.request_repaint();
@@ -590,6 +699,7 @@ pub fn popup_usage_snapshot(
             hexu_ui: cached.hexu_ui,
             daemon_sampled: cached.daemon_sampled && target_matches,
             daemon: if target_matches { cached.daemon } else { None },
+            health: target_matches.then(|| cached.health.clone()).flatten(),
         };
         (snap, stale)
     };
@@ -611,6 +721,24 @@ pub fn popup_usage_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_health_reads_only_the_current_metrics_window() {
+        let text = r#"{"time":1000,"pid":4,"msg":"ws_slow_request"}
+{"time":27000,"pid":19,"msg":"ws_slow_request"}
+{"time":28000,"pid":4,"msg":"ws_slow_request"}
+{"time":29000,"pid":4,"msg":"Failed to parse/handle message"}
+{"time":31000,"pid":4,"msg":"ws_runtime_metrics","windowMs":30000,"inboundSessionRequestTypesTop":[["ping",30],["fetch",60]],"sessions":{"activeConnections":2},"sockets":{"activeSockets":3},"eventLoopDelay":{"p50Ms":0.5,"p99Ms":12.5},"memory":{"rss":1024,"heapUsed":200,"heapTotal":400}}
+{"time":32000,"pid":4,"msg":"ws_slow_request"}"#;
+        let health = parse_daemon_health(text, 31_123, true).unwrap();
+        assert_eq!(health.requests_per_second, Some(3.0));
+        assert_eq!((health.slow, health.errors), (1, 1));
+        assert!(!health.counts_partial);
+        assert_eq!((health.sessions, health.connections), (Some(2), Some(3)));
+        assert_eq!((health.loop_p50_ms, health.loop_p99_ms), (Some(0.5), Some(12.5)));
+        assert_eq!((health.rss, health.heap_used, health.heap_total), (Some(1024), Some(200), Some(400)));
+        assert!(parse_daemon_health(text, 200_000, false).is_none());
+    }
 
     #[test]
     fn usage_is_read_from_the_status_file() {

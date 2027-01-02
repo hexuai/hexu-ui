@@ -7,6 +7,7 @@ impl AppState {
     /// Returns the `PaneContent` currently shown in the single-pane main area.
     pub fn current_view_content(&self) -> Option<PaneContent> {
         match self.active_view {
+            ActiveView::FilePreview => self.file_tabs.selected.clone().map(PaneContent::file),
             ActiveView::Terminal => Some(PaneContent::terminal(
                 self.terminal_tabs.selected.clone(),
                 self.terminal_tabs.workspace.clone().or_else(|| self.selected_workspace_id.clone()),
@@ -35,6 +36,7 @@ impl AppState {
             PaneContent::Agent { id } => self.agents.contains_key(id),
             PaneContent::Terminal { .. } => true,
             PaneContent::Browser { .. } => true,
+            PaneContent::File { id } => self.file_tabs.entries.iter().any(|tab| tab.id == *id),
             PaneContent::Cua { .. } => self.cua_available(),
             PaneContent::Unknown => false,
         }
@@ -50,7 +52,7 @@ impl AppState {
                 }
             }
             PaneContent::Cua { .. } => self.sync_cua(self.show_right_explorer && !self.focus_mode),
-            PaneContent::Unknown => {}
+            PaneContent::File { .. } | PaneContent::Unknown => {}
         }
     }
 
@@ -80,6 +82,10 @@ impl AppState {
             }
             PaneContent::Cua { .. } => {
                 self.open_cua_tab();
+            }
+            PaneContent::File { id } => {
+                self.file_tabs.selected = Some(id);
+                self.active_view = ActiveView::FilePreview;
             }
             PaneContent::Unknown => {}
         }
@@ -367,7 +373,9 @@ impl AppState {
             }
         }
 
-        None
+        self.file_tabs.entries.iter()
+            .map(|tab| PaneContent::file(&tab.id))
+            .find(|content| !is_shown(content))
     }
 
     fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {

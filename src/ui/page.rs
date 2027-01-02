@@ -574,6 +574,11 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
             toast_anchor.y = pane::show_with_key(ui, Pane::Page, key, ui.max_rect(), |ui| {
                 match view {
                     ActiveView::Browser => browser::show_browser_tab(ui, state),
+                    ActiveView::FilePreview => {
+                        if let Some(id) = state.file_tabs.selected.clone() {
+                            super::file_tabs::show(ui, state, p, &id);
+                        }
+                    }
                     ActiveView::Cua => cua::show_tab(ui, state),
                     ActiveView::Tasks => super::work_cards::show_tasks(ui, state),
                     ActiveView::Schedules => schedules::show_schedules_screen(ui, state),

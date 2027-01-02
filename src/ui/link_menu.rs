@@ -994,7 +994,7 @@ mod tests {
             muted: false,
         };
 
-        // 1. Normal left-click on file:// PNG opens in-app lightbox, NOT external browser.
+        // 1. Normal left-click on file:// PNG opens a file tab.
         {
             let ctx = egui::Context::default();
             let _ = browser::take_test_opened_external();
@@ -1029,7 +1029,7 @@ mod tests {
                 md.render(ui, &p, style, None);
             });
             crate::media::wait_for_tab_image_worker();
-            assert!(crate::media::is_lightbox_open(&ctx));
+            assert!(crate::markdown::is_file_preview_open(&ctx));
             assert!(browser::take_test_opened_external().is_empty());
         }
 
@@ -1071,15 +1071,25 @@ mod tests {
                     end: Some(20),
                 }),
             );
+            let mut tab = crate::state::FileTab {
+                id: "notes".into(),
+                path: opened_path.clone(),
+                cwd: String::new(),
+                source: true,
+                pinned: false,
+            };
+            let mut preview = crate::markdown::FilePreviewState::new(anchor);
+            preview.load_local(&ctx, opened_path);
+            crate::markdown::wait_for_file_preview_worker();
             let out = run_frame(&ctx, &mut time, vec![], |ui| {
-                crate::markdown::show_file_preview(ui.ctx(), &p, style);
+                crate::markdown::show_file_preview(ui, &p, style, &mut tab, &mut preview, false, 0, None, None);
             });
             assert!(
                 find_text_containing(&out, "Line number 10 content").is_some(),
                 "file preview should display line 10 in source view on the opening frame",
             );
             let out = run_frame(&ctx, &mut time, vec![], |ui| {
-                crate::markdown::show_file_preview(ui.ctx(), &p, style);
+                crate::markdown::show_file_preview(ui, &p, style, &mut tab, &mut preview, false, 0, None, None);
             });
             assert!(
                 find_text_containing(&out, "Line number 10 content").is_some(),
@@ -1123,7 +1133,7 @@ mod tests {
                 md.render(ui, &p, style, None);
             });
             crate::media::wait_for_tab_image_worker();
-            assert!(crate::media::is_lightbox_open(&ctx));
+            assert!(crate::markdown::is_file_preview_open(&ctx));
             assert!(browser::take_test_opened_external().is_empty());
         }
 

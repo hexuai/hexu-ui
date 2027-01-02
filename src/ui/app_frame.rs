@@ -295,6 +295,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         had_events = true;
     }
 
+    for (path, anchor) in crate::markdown::take_file_preview_requests(&ctx) {
+        had_events = true;
+        let cwd = path.parent().and_then(std::path::Path::to_str).unwrap_or_default().to_owned();
+        let name = path.file_name().map(std::path::PathBuf::from);
+        if let Some(name) = name {
+            state.open_file_tab(cwd, name, anchor);
+        } else {
+            state.open_file_tab(String::new(), path, anchor);
+        }
+    }
+
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     let poll_plugins = state.config.experimental_aot_plugins || state.aot_plugins.compiling() > 0;
     if !phone
@@ -405,6 +416,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     quick_terminal::handle_shortcut(&ctx, state);
     handle_clipboard_events(&ctx, state);
     handle_shortcuts(&ctx, state);
+
     navigate_frame(&ctx, state);
 
     let shown = (
@@ -638,15 +650,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     bug_reports::show_stop_question(&ctx, state, is_covered);
     show_remove_host_confirm_modal(&ctx, state);
     show_lan_pairing_incoming(&ctx, state);
-    crate::markdown::show_file_preview(
-        &ctx,
-        &p,
-        crate::markdown::MdStyle {
-            font_size: state.config.ui_font_size,
-            code_font_size: state.config.code_font_size,
-            muted: false,
-        },
-    );
     if let Some(wheel) = held_preview_wheel {
         restore_preview_wheel(&ctx, wheel);
     }

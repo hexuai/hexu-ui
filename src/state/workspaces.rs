@@ -287,6 +287,10 @@ impl AppState {
     }
 
     pub fn select_workspace(&mut self, workspace_id: String) {
+        self.observe_prefetch_action(
+            crate::prefetch::ActionId::SelectWorkspaceRecent,
+            Some(&workspace_id),
+        );
         self.selected_workspace_id = Some(workspace_id.clone());
         self.sweep_version = self.sweep_version.wrapping_add(1);
         self.active_view = ActiveView::Conversation;

@@ -1,4 +1,9 @@
 {
+  "LOCAL_CONTROLS": {
+    "Composer local shell command": "Direct composer submission runs with the user's local permissions. Manager uses manager_terminal_action for its own terminal work.",
+    "Local command output disclosure": "Only the desktop transcript contains the output from the user's local shell.",
+    "Compaction notice disclosure": "Expands metadata for the displayed checkpoint in the desktop transcript."
+  },
   "reachable": {
     "ask::Ask": {
       "manager_agent_manage.rename": "Rename",
@@ -154,7 +159,8 @@
     },
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
-      "manager_plugin_actions.open": "AotPlugin"
+      "manager_plugin_actions.open": "AotPlugin",
+      "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
       "manager_agent_manage.archive": "ArchiveAgent",
@@ -370,7 +376,8 @@
       "remote_devices": "Lists and revokes devices that hold access credentials.",
       "restart": "Restarts the window that Manager acts through.",
       "clipboard_sync_push_now": "Sends the private clipboard to other devices.",
-      "mcp_command": "Reads MCP configuration that can hold tokens, or runs the command of a server."
+      "mcp_command": "Reads MCP configuration that can hold tokens, or runs the command of a server.",
+      "reset_prefetch_model": "Clears the user's locally learned adaptive prefetch history and model file; requires explicit user action."
     },
     "ui/settings::LanSettingsAction": {
       "StartPairing": "Needs a PIN, password or other credential of the user.",
@@ -436,6 +443,7 @@
   "PAGE_CONTROLS": {
     "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed selection and details stay in the local window.",
     "ui/activity_inspector::JobAction": "manager_builtin_action lists and stops background jobs.",
+    "ui/arena/blind::ViewAction": "manager_views_action arena_launch uses the Arena mode and selected models, arena_inspect masks blind responses, and arena_stop and arena_reset control rounds. The user chooses the mode, edits the model list, reveals identities, votes, requests synthesis and manages local ratings.",
     "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",
     "ui/command_center::Menu": "Groups of Command, which is checked.",
     "ui/command_center::Page": "Each page is an ActiveView, which is checked.",
@@ -455,6 +463,7 @@
     "ui/explorer/tasks::TasksAction": "manager_agent_manage and manager_views_action open_view.",
     "ui/explorer::ChangeTreeAction": "Folds and selects files. FileAction is checked.",
     "ui/explorer::TabAction": "manager_views_action explorer and manager_layout_action.",
+    "ui/file_tabs::FileMenuAction": "File tab placement is controlled in the tab bar. Manager opens files with manager_views_action open_file.",
     "ui/manager_dictation::ContextAction": "Attachments of a spoken request to Manager itself.",
     "ui/overview::Action": "manager_builtin_action clears progress, controls goals, and reads and stops background jobs. The Activity inspector shortcut opens a local feed.",
     "ui/plugins::AccountAction": "manager_subscriptions_action. Signing in needs the user.",

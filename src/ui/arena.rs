@@ -1,6 +1,7 @@
 mod anime;
 mod antics;
 mod art;
+mod blind;
 mod canvas;
 mod comparison;
 mod stage;
@@ -121,21 +122,20 @@ pub fn release(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Show>(show_id()));
 }
 
-/// Art-pixel screen scale and visible stage crop.
+/// Art-pixel screen scale and horizontally centered stage view.
 fn frame_stage(width: f32, height: f32, ppp: f32) -> (f32, stage::View) {
     const LEAST_WIDTH: f32 = 400.0;
-    const LEAST_ROWS: f32 = 160.0;
-    let (across, down) = (width * ppp, height * ppp);
-    let zoom = (across / LEAST_WIDTH).min(down / LEAST_ROWS).floor().max(1.0);
-    let width = (across / zoom / 2.0).floor() * 2.0;
-    let width = width.min(art::STAGE.x);
-    let height = (down / zoom).floor().clamp(LEAST_ROWS, art::STAGE.y);
+    let (across, down) = ((width * ppp).max(1.0), (height * ppp).max(1.0));
+    // Keep every art row and enough room for the fighters and HUD. Use fractional
+    // scaling only when the pane cannot fit that view at one physical pixel per art pixel.
+    let fit = (across / LEAST_WIDTH).min(down / art::STAGE.y);
+    let zoom = if fit >= 1.0 { fit.floor() } else { fit };
+    let width = ((across / zoom / 2.0).floor() * 2.0).clamp(LEAST_WIDTH, art::STAGE.x);
     let view = stage::View {
         left: (art::STAGE.x - width) * 0.5,
-        // The sky goes first.
-        top: art::STAGE.y - height,
+        top: 0.0,
         width,
-        height,
+        height: art::STAGE.y,
     };
     (zoom, view)
 }
@@ -293,7 +293,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let mut idle = [Activity::default(), Activity::default()];
     let [a, b] = match &mut session.round {
         Some(round) => {
-            let [a, b, _] = &mut round.roles;
+            let [a, b, ..] = round.roles.as_mut_slice() else { unreachable!() };
             [&mut a.activity, &mut b.activity]
         }
         None => idle.each_mut(),
@@ -383,6 +383,13 @@ fn role_title(ui: &mut Ui, p: &Palette, index: usize, title: &str) {
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
+    let session = state.arena.session(state.selected_workspace_id.as_deref());
+    if session.blind_mode || session.show_leaderboard {
+        release(ui.ctx());
+        blind::show(ui, state);
+        return;
+    }
+
     /// What a page takes above and below the picture before a round.
     const BESIDES: f32 = 356.;
     let p = state.palette;
@@ -409,6 +416,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             "Compare two answers to the same question."
         };
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
+        in_column(ui, inset, |ui| blind::navigation(ui, state));
+        let session = state.arena.session(state.selected_workspace_id.as_deref());
+        if session.blind_mode || session.show_leaderboard {
+            ui.ctx().request_repaint();
+            return;
+        }
         let seen = if state.config.show_arena_visualizations() {
             let seen = show_stage(ui, state, stage_height);
             ui.add_space(16.);
@@ -536,6 +549,9 @@ pub(crate) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
             d.insert_temp(show_id(), show);
         }
     });
+    for command in state.arena.stop_for(workspace.as_deref()) {
+        state.send_cmd(command);
+    }
     let session = state.arena.session_mut(workspace.as_deref());
     session.round = None;
     session.fight = None;
@@ -1137,6 +1153,48 @@ mod tests {
     }
 
     #[test]
+    fn blind_compare_renders_masked_replies_then_reveals_the_pick() {
+        let (ctx, mut state) = arena_with_a_question();
+        state.providers = ["lumen", "ember"].into_iter().map(|provider| ProviderSnapshotEntry {
+            provider: provider.into(),
+            ..Default::default()
+        }).collect();
+        let session = state.arena.session_mut(Some("ws"));
+        session.blind_mode = true;
+        session.blind_choices = state.providers.iter().map(|entry| ModelChoice {
+            provider: entry.provider.clone(),
+            ..Default::default()
+        }).collect();
+        let mut clock = 0.;
+        let setup = watch(&ctx, &mut state, &mut clock, 0.1);
+        assert!(setup.iter().any(|text| text == "Start comparison"));
+        arena::start_blind(&mut state);
+        let round = state.arena.session_mut(Some("ws")).round.as_mut().unwrap();
+        for (index, text) in ["Use a queue.", "Use a log."].into_iter().enumerate() {
+            round.blind.as_mut().unwrap().remember_answer(index, text);
+            round.roles[index].stage = Stage::Answer(text.into());
+        }
+        let hidden = watch(&ctx, &mut state, &mut clock, 0.1);
+        for expected in ["Response A", "Response B", "Pick winner", "Use a queue.", "Use a log."] {
+            assert!(hidden.iter().any(|text| text == expected), "{expected} in {hidden:?}");
+        }
+        assert!(!hidden.iter().any(|text| {
+            let lower = text.to_ascii_lowercase();
+            lower.contains("lumen") || lower.contains("ember")
+        }));
+        assert!(state.arena.vote(Some("ws"), arena::blind::Vote::Winner(0)));
+        let revealed = watch(&ctx, &mut state, &mut clock, 0.1);
+        assert!(revealed.iter().any(|text| text == "Winner"));
+        assert!(revealed.iter().any(|text| text == "Synthesize"));
+        assert!(revealed.iter().any(|text| text.to_ascii_lowercase().contains("lumen")));
+        assert!(revealed.iter().any(|text| text.to_ascii_lowercase().contains("ember")));
+        state.arena.session_mut(Some("ws")).show_leaderboard = true;
+        let leaderboard = watch(&ctx, &mut state, &mut clock, 0.1);
+        assert!(leaderboard.iter().any(|text| text == "1516"));
+        assert!(leaderboard.iter().any(|text| text == "1484"));
+    }
+
+    #[test]
     fn a_picked_provider_is_there_in_the_next_arena() {
         let (ctx, mut state) = arena_with_a_question();
         state.providers.push(ProviderSnapshotEntry { provider: "codex".into(), ..Default::default() });
@@ -1399,14 +1457,44 @@ mod tests {
     }
 
     #[test]
-    fn the_stage_takes_whole_pixels_and_keeps_its_floor() {
-        for (width, height, ppp) in [(308., 500., 1.), (944., 340., 1.), (952., 530., 1.), (952., 530., 2.), (1880., 860., 1.), (700., 200., 1.5)] {
+    fn the_stage_keeps_every_row_at_desktop_sizes() {
+        // Representative stage budgets for desktop windows and split panes, in logical points.
+        for (width, height) in [
+            (700., 340.),   // 1280 x 800
+            (1200., 560.),  // 1920 x 1080
+            (1880., 860.),  // 2560 x 1440
+            (2600., 1100.), // 4K
+            (1280., 650.),  // Wide monitor with a short window
+            (308., 500.),   // Split pane
+        ] {
+            for ppp in [1., 1.25, 1.5, 2.] {
+                let (zoom, view) = frame_stage(width, height, ppp);
+                assert_eq!(view.top, 0.);
+                assert_eq!(view.height, art::STAGE.y);
+                assert_eq!(view.bottom(), art::STAGE.y);
+                assert!(view.width <= art::STAGE.x);
+                assert!(view.width * zoom <= width * ppp + 0.001, "{width} {height} {ppp}");
+                assert!(view.height * zoom <= height * ppp + 0.001, "{width} {height} {ppp}");
+                if width * ppp >= 400. {
+                    assert_eq!(zoom, zoom.round());
+                    let next = zoom + 1.;
+                    assert!(400. * next > width * ppp || art::STAGE.y * next > height * ppp);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_stage_scales_down_in_short_or_narrow_panes() {
+        for (width, height, ppp) in [(952., 160., 1.25), (250., 560., 1.5), (200., 100., 2.)] {
             let (zoom, view) = frame_stage(width, height, ppp);
-            assert_eq!(zoom, zoom.round());
-            assert!(view.width * zoom <= width * ppp && view.width <= art::STAGE.x);
-            assert!(view.height * zoom <= (height * ppp).max(160.), "{width} {height} {ppp}");
-            assert!(view.top >= 0.);
-            assert_eq!(view.bottom(), art::STAGE.y, "the pit is cut off at {width} {height} {ppp}");
+            assert_eq!(view.top, 0.);
+            assert_eq!(view.height, art::STAGE.y);
+            assert!(zoom > 0. && zoom < 1.);
+            let unused_width = width * ppp - view.width * zoom;
+            let unused_height = height * ppp - view.height * zoom;
+            assert!(unused_width >= -0.001 && unused_height >= -0.001);
+            assert!(unused_width < 0.001 || unused_height < 0.001);
         }
     }
 

@@ -1626,21 +1626,9 @@ fn apply_files_action(
             state.refresh_explorer_tree_dir(&path);
             ui.ctx().request_repaint();
         }
-        Some(FilesAction::Preview(path)) if is_raster_image_path(&path) => {
-            state.explorer.preview_request = None;
-            state.explorer.preview_path = Some(path);
-            state.explorer.preview_error = None;
-            state.explorer.preview_content.clear();
-            state.changes.pane(crate::pane::Pane::Explorer);
-            ui.ctx().request_discard("opening the image preview");
-        }
-        Some(FilesAction::Preview(path)) if state.explorer.open_prefetched_file(&path) => {
-            state.changes.pane(crate::pane::Pane::Explorer);
-            ui.ctx().request_discard("showing the prefetched file");
-        }
         Some(FilesAction::Preview(path)) => {
-            state.explorer.preview_error = None;
-            state.request_explorer_preview(cwd.to_owned(), path);
+            state.open_file_tab(cwd.to_owned(), path.into(), None);
+            ui.ctx().request_repaint();
         }
         Some(FilesAction::CopyRelative(path)) => {
             write_clipboard_text(ui.ctx(), &path);
@@ -1672,6 +1660,33 @@ mod tests {
         MAX_GITIGNORE_CACHED_DIRS, normalize_explorer_dir_path,
     };
     use crate::ui::explorer::show_right_explorer;
+
+    #[test]
+    fn explorer_preview_opens_files_as_tabs_with_markdown_rendered_by_default() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let mut names = Vec::new();
+        for (path, source) in [
+            ("README.md", false), ("Guide.markdown", false), ("Notes.mdx", false),
+            ("main.rs", true), ("data.json", true), ("photo.png", true),
+        ] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                apply_files_action(ui, &mut state, "/repo", Some(FilesAction::Preview(path.into())));
+            });
+            out.textures_delta.clear();
+            let tab = state.file_tabs.entries.last().unwrap();
+            assert_eq!(state.active_file_tab(), Some(tab.id.as_str()));
+            assert_eq!(tab.title(), path);
+            assert_eq!(tab.source, source);
+            names.push(tab.id.clone());
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            apply_files_action(ui, &mut state, "/repo", Some(FilesAction::Preview("./README.md".into())));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.active_file_tab(), Some(names[0].as_str()));
+        assert_eq!(state.file_tabs.entries.len(), names.len());
+        assert!(state.explorer.preview_path.is_none());
+    }
 
     fn dir_entry(path: &str) -> FileEntry {
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();

@@ -615,6 +615,7 @@ fn render_leaf(
             Some(PaneContent::Cua { .. }) => {
                 crate::ui::cua::show_in_pane(&mut body_ui, state, &p, Some(pane_id));
             }
+            Some(PaneContent::File { id }) => super::file_tabs::show(&mut body_ui, state, &p, id),
             _ => {
                 render_empty_pane(&mut body_ui, state, &p, pane_id, actions);
             }
@@ -644,6 +645,8 @@ fn pane_header_title(state: &AppState, content: Option<&PaneContent>) -> (String
             (title, true)
         }
         Some(PaneContent::Cua { .. }) => (crate::ui::cua::cua_pane_title(state), true),
+        Some(PaneContent::File { id }) => state.file_tabs.entries.iter().find(|tab| tab.id == *id)
+            .map_or((NO_TAB.into(), false), |tab| (tab.title().into(), true)),
         Some(PaneContent::Unknown) | None => (NO_TAB.to_owned(), false),
     }
 }

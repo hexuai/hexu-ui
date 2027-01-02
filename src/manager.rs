@@ -718,6 +718,7 @@ pub const fn active_view_key(view: ActiveView) -> &'static str {
         ActiveView::Spydr => "hive",
         ActiveView::Terminal => "terminal",
         ActiveView::Browser => "browser",
+        ActiveView::FilePreview => "file_preview",
         ActiveView::Cua => "cua",
         ActiveView::Statistics => "statistics",
         ActiveView::Map => "map",
@@ -6743,11 +6744,10 @@ mod tests {
             )["ok"],
             true
         );
-        assert_eq!(
-            state.explorer.preview_highlight_line,
-            Some(("src/lib.rs".into(), 27))
-        );
-        assert_eq!(state.explorer.active_tab, ExplorerTab::Files);
+        let tab = &state.file_tabs.entries[0];
+        assert_eq!(tab.path, std::path::Path::new("/repo/src/lib.rs"));
+        assert!(tab.source);
+        assert_eq!(state.file_tabs.loads[&tab.id].anchor.map(|line| line.start), Some(27));
         assert_eq!(
             crate::ui::ping::active_target(&ctx).as_deref(),
             Some("workspace.home")

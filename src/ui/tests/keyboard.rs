@@ -77,16 +77,17 @@ fn escape_answers_the_question_of_a_page_and_keeps_the_page() {
 }
 
 #[test]
-fn escape_closes_a_linked_document_and_nothing_behind_it() {
+fn close_shortcut_closes_a_linked_file_tab() {
     let (ctx, mut state) = test_ctx_and_state();
     state.active_view = ActiveView::Tasks;
     let missing = std::env::temp_dir().join("hexu-ui-no-such-document.md");
     crate::markdown::request_file_preview(&ctx, missing);
     run_pass(&ctx, &mut state, Vec::new());
-    assert!(crate::markdown::is_file_preview_open(&ctx), "a missing file says so in the document");
+    assert_eq!(state.active_view, ActiveView::FilePreview);
+    assert_eq!(state.file_tabs.entries.len(), 1);
 
-    run_pass(&ctx, &mut state, key_press(Key::Escape));
-    assert!(!crate::markdown::is_file_preview_open(&ctx));
+    run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
+    assert!(state.file_tabs.entries.is_empty());
     assert_eq!(state.active_view, ActiveView::Tasks);
 }
 

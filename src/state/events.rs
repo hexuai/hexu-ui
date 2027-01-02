@@ -607,6 +607,8 @@ impl AppState {
                 }
                 DaemonEvent::Rtt(rtt) => {
                     self.rtt = Some(rtt);
+                    self.adaptive_prefetch
+                        .note_rtt_ms(rtt.as_secs_f64() * 1_000.0);
                     self.changes.pane(crate::pane::Pane::Sidebar);
                     if self.rtt_history.len() >= RTT_HISTORY {
                         self.rtt_history.pop_front();
@@ -1856,9 +1858,12 @@ impl AppState {
                     request_id,
                     cwd,
                     path,
-                    content,
-                    error,
+                    mut content,
+                    mut error,
                 } => {
+                    if self.receive_file_tab(request_id.as_deref(), &mut content, &mut error) {
+                        continue;
+                    }
                     if !self.explorer.takes_answer_for(&cwd)
                         || request_id.is_none()
                         || request_id != self.explorer.preview_request

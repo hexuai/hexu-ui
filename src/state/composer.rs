@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests;
+pub(super) mod shell;
 
 use super::{
     ActiveView, AgentTimeline, AppState, ConnectionState, TimelineRowKind, UserImage,
@@ -185,6 +186,14 @@ impl AppState {
     }
 
     /// Sends composer contents (`behavior` controls active-turn handling).
+    pub(crate) fn submit_chat_composer(&mut self, ctx: &egui::Context, behavior: SendBehavior) {
+        if let Some(command) = self.composer_text.trim_start().strip_prefix('!') {
+            self.send_local_command(ctx, command.trim().to_owned());
+        } else {
+            self.send_composer_message_as(behavior);
+        }
+    }
+
     pub fn send_composer_message_as(&mut self, behavior: SendBehavior) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             self.show_toast(Toast::warning(NOT_CONNECTED).detail("Your message is kept as a draft"));
@@ -628,6 +637,10 @@ impl AppState {
     /// Keeps the first message until the daemon has made the agent.
     pub fn create_new_agent(&mut self, ctx: &egui::Context) {
         if self.creating {
+            return;
+        }
+        if self.new_workspace.prompt.trim_start().starts_with('!') {
+            self.show_toast(Toast::note("Open a workspace conversation to run a local shell command"));
             return;
         }
         if let Some(lack) = self.new_workspace_lacks() {

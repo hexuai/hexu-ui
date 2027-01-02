@@ -37,6 +37,13 @@ pub(super) fn chrome_rail_key(
     let mut h = widgets::FxHasher::default();
     std::mem::discriminant(&state.active_view).hash(&mut h);
     state.selected_agent_id.hash(&mut h);
+    state.file_tabs.entries.hash(&mut h);
+    for group in &state.file_tabs.groups.groups {
+        group.id.hash(&mut h);
+        group.name.hash(&mut h);
+        group.members.hash(&mut h);
+    }
+    state.active_file_tab().hash(&mut h);
     state.selected_workspace_id.hash(&mut h);
     state.show_left_sidebar.hash(&mut h);
     state.show_right_explorer.hash(&mut h);
@@ -289,7 +296,7 @@ pub(super) fn show_tab_rail(
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
     let can_split = (state.active_view == ActiveView::Conversation
         && (state.selected_agent_id.is_some() || state.is_split()))
-        || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser)
+        || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser | ActiveView::FilePreview)
         || (state.active_view == ActiveView::Cua && state.cua_available());
     // A narrow bar has room for these or for the tabs of terminals.
     if can_split && bar.width() >= ui_row(470.0) {
@@ -403,21 +410,26 @@ pub(super) fn show_tab_rail(
     let tools_width = arenas.width + spydrs.width;
     let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
     let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
+    let file_room = (room - tools_width).max(0.0);
+    let files = super::file_tabs::rail(ui, state, file_room, || {
+        let occupied = agents_and_terminals() + browser::rail(ui, state, f32::INFINITY, || 0.0).width;
+        occupied.min((file_room - 96.0).max(0.0))
+    });
     let cuas = if tabs_on_left {
         Default::default()
     } else {
-        cua::rail(ui, state, room - tools_width, || {
+        cua::rail(ui, state, room - tools_width - files.width, || {
             agents_and_terminals() + browser::rail(ui, state, f32::INFINITY, || 0.0).width
         })
     };
-    let browsers = browser::rail(ui, state, room - tools_width - cuas.width, agents_and_terminals);
+    let browsers = browser::rail(ui, state, room - tools_width - files.width - cuas.width, agents_and_terminals);
     let terminals = terminal::rail(
         ui,
         state,
-        room - tools_width - cuas.width - browsers.width,
+        room - tools_width - cuas.width - browsers.width - files.width,
         agents,
     );
-    let reserve = terminals.width + browsers.width + cuas.width;
+    let reserve = terminals.width + browsers.width + cuas.width + files.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
     spydr::show_rail(ui, state, p, arena_right, &spydrs, cy);
     let tools_right = arena_right + spydrs.width;
@@ -434,7 +446,8 @@ pub(super) fn show_tab_rail(
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
     let browser_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
-    let tabs_right = cua::show_rail(ui, state, p, browser_right, &cuas, cy);
+    let cua_right = cua::show_rail(ui, state, p, browser_right, &cuas, cy);
+    let tabs_right = super::file_tabs::show_rail(ui, state, p, cua_right, &files, cy);
     let (agent_icon, agent_label, agent_action) = if state.selected_workspace_id.is_some() {
         (Icon::Bot, "New agent", ShortcutAction::NewAgent)
     } else {

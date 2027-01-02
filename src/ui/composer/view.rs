@@ -276,6 +276,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     });
                     trigger_send = trigger_send.or(keys);
                     text_field = ui.min_rect();
+                    let local_command = state.composer_text.trim_start().starts_with('!');
+                    if local_command {
+                        ui.colored_label(p.foreground_muted, egui::RichText::new(
+                            "Local shell command · runs without sending to model",
+                        ).small());
+                    }
                     ui.add_space(8.0);
 
                     let bar_size =
@@ -291,7 +297,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         trigger_cancel = stop_disc(ui, &p, disc_at, composer_id);
                     } else {
                         let keys = state.config.send_shortcut.label();
-                        let (icon, label) = if state.broadcast.active && broadcast_count > 1 {
+                        let (icon, label) = if local_command {
+                            (Icon::SquareTerminal, "Run local command".to_owned())
+                        } else if state.broadcast.active && broadcast_count > 1 {
                             (Icon::ArrowUp, format!("Send to {}", plural(broadcast_count, "tab")))
                         } else {
                             match (&target_provider_label, is_running && can_send) {
@@ -543,7 +551,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         if state.dictation.is_transcribing() && !dictation_other {
             if clicked_send {
                 state.cancel_dictation(ui.ctx());
-                state.send_composer_message_as(behavior);
+                state.submit_chat_composer(ui.ctx(), behavior);
             } else if !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty() {
                 state.show_toast(
                     Toast::note("Waiting for transcription")
@@ -551,8 +559,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 );
             }
         } else {
-            let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
-            state.send_composer_message_as(behavior);
+            let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with(['/', '!']);
+            state.submit_chat_composer(ui.ctx(), behavior);
             if advance && has_text && state.composer_text.is_empty() {
                 crate::ui::sidebar::next_attention(state);
             }

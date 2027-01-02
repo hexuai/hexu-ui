@@ -2875,13 +2875,16 @@ fn write_page_binary(page: &TimelinePage, out: &mut Vec<u8>, lossless: bool) -> 
                 w.write_str(level);
                 w.write_str(message);
             }
-            TimelineItem::Compaction { status, trigger, pre_tokens } => {
+            TimelineItem::Compaction { status, trigger, pre_tokens, post_tokens } => {
                 if lossless {
-                    w.write_u8(11);
+                    w.write_u8(if post_tokens.is_some() { 12 } else { 11 });
                     w.write_str(status);
                     w.write_opt_str(trigger.as_deref());
                     w.write_u8(u8::from(pre_tokens.is_some()));
                     if let Some(tokens) = pre_tokens {
+                        w.write_varuint(*tokens);
+                    }
+                    if let Some(tokens) = post_tokens {
                         w.write_varuint(*tokens);
                     }
                 } else {
@@ -2949,7 +2952,8 @@ fn read_page_binary(raw: &[u8]) -> Option<TimelinePage> {
                 tone: r.read_opt_str()?,
             });
         }
-        let item = match r.read_u8()? {
+        let tag = r.read_u8()?;
+        let item = match tag {
             0 => {
                 let text = r.read_str()?;
                 let message_id = r.read_opt_str()?;
@@ -3091,6 +3095,7 @@ fn read_page_binary(raw: &[u8]) -> Option<TimelinePage> {
                 status: r.read_str()?,
                 trigger: None,
                 pre_tokens: None,
+                post_tokens: None,
             },
             8 => TimelineItem::ProviderSwitch {
                 from_provider: r.read_str()?,
@@ -3103,7 +3108,7 @@ fn read_page_binary(raw: &[u8]) -> Option<TimelinePage> {
                 data: r.read_json_value()?,
             },
             10 => TimelineItem::Other,
-            11 => TimelineItem::Compaction {
+            11 | 12 => TimelineItem::Compaction {
                 status: r.read_str()?,
                 trigger: r.read_opt_str()?,
                 pre_tokens: match r.read_u8()? {
@@ -3111,6 +3116,7 @@ fn read_page_binary(raw: &[u8]) -> Option<TimelinePage> {
                     1 => Some(r.read_varuint()?),
                     _ => return None,
                 },
+                post_tokens: if tag == 12 { Some(r.read_varuint()?) } else { None },
             },
             _ => return None,
         };
@@ -4166,7 +4172,7 @@ mod tests {
                          'status', 'completed', 'detail',
                          json_object('kind', 'shell', 'output', printf('%020000d', 1)))));
              INSERT INTO timeline_rows VALUES (1, 7, 7, NULL, 'compaction',
-                 '{\"seqStart\":7,\"seqEnd\":7,\"item\":{\"type\":\"compaction\",\"status\":\"done\",\"trigger\":\"auto\",\"preTokens\":10}}');",
+                 '{\"seqStart\":7,\"seqEnd\":7,\"item\":{\"type\":\"compaction\",\"status\":\"done\",\"trigger\":\"auto\",\"preTokens\":10,\"postTokens\":3}}');",
         ).unwrap();
         let plan = daemon.prepare(&format!("EXPLAIN QUERY PLAN {DAEMON_SCOPE_VERSION_SQL}")).unwrap()
             .query_row(["agent-a"], |row| row.get::<_, String>(3)).unwrap();
@@ -4206,7 +4212,7 @@ mod tests {
         ));
         assert!(matches!(
             &cached.entries[3].item,
-            TimelineItem::Compaction { trigger: Some(trigger), pre_tokens: Some(10), .. } if trigger == "auto"
+            TimelineItem::Compaction { trigger: Some(trigger), pre_tokens: Some(10), post_tokens: Some(3), .. } if trigger == "auto"
         ));
 
         let narrow = LoadRequest { limit: 1, ..req.clone() };

@@ -405,7 +405,18 @@ impl Tab<'_> {
         } else if self.command_status != TerminalCommandStatus::Idle {
             paint_terminal_status_mark(ui, palette, mark, self.command_status, self.icon, color);
         } else {
-            paint_icon(ui, self.icon, mark, 14.0, color);
+            if let Some(file) = self.split_content.as_ref().and_then(PaneContent::file_id)
+                .and_then(|id| state.file_tabs.entries.iter().find(|tab| tab.id == id))
+            {
+                let icon = if crate::markdown::is_markdown_file_path(&file.path) {
+                    crate::icons::FileIcon::Markdown
+                } else {
+                    crate::icons::FileIcon::for_name(file.title())
+                };
+                super::widgets::paint_file_icon(ui, icon, mark, 14.0);
+            } else {
+                paint_icon(ui, self.icon, mark, 14.0, color);
+            }
         }
         let trailing = CLOSE_W + if self.pinned { PIN_W } else { 0.0 };
         let left = rect.left() + MARK_W;
@@ -455,6 +466,9 @@ impl Tab<'_> {
             action = Some(Action::Close);
         }
         context_menu(&tab, |ui| {
+            if self.split_content.as_ref().and_then(PaneContent::file_id).is_some() {
+                super::file_tabs::menu(ui, state, palette, self.id, place);
+            }
             if let Some(name) = self.name {
                 ui.set_width(260.0);
                 let target = RenameTarget::Terminal(self.id.to_owned());
