@@ -370,7 +370,8 @@
       "remote_devices": "Lists and revokes devices that hold access credentials.",
       "restart": "Restarts the window that Manager acts through.",
       "clipboard_sync_push_now": "Sends the private clipboard to other devices.",
-      "mcp_command": "Reads MCP configuration that can hold tokens, or runs the command of a server."
+      "mcp_command": "Reads MCP configuration that can hold tokens, or runs the command of a server.",
+      "reset_prefetch_model": "Clears the user's locally learned adaptive prefetch history and model file; requires explicit user action."
     },
     "ui/settings::LanSettingsAction": {
       "StartPairing": "Needs a PIN, password or other credential of the user.",
