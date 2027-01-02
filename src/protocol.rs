@@ -2361,7 +2361,7 @@ fn is_quota_reset_notice(message: &str) -> bool {
 }
 
 /// What the mark of an agent shows, in the order lists sort by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AgentStatus {
     /// Waits for an answer to a permission request.
     NeedsInput,

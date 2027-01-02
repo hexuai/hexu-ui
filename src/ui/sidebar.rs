@@ -89,6 +89,8 @@ const INDENT_STEP: f32 = 16.0;
 struct ListActions {
     rename: Option<(RenameTarget, String)>,
     open_workspace: Option<String>,
+    /// The IDs of a saved host and of a workspace there.
+    open_host_workspace: Option<(String, String)>,
     open_agent: Option<String>,
     open_provider_subagent: Option<(String, String)>,
     archive_provider_subagent: Option<(String, String)>,
@@ -147,7 +149,6 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         state.project_icons_version.hash(&mut h);
         state.command_center.open.hash(&mut h);
         state.directories.revision.hash(&mut h);
-        state.directories.all.hash(&mut h);
         state.config.hosts.len().hash(&mut h);
         state.inbox_open.hash(&mut h);
         state.working_open.hash(&mut h);
@@ -313,11 +314,13 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         if state.config.hosts.len() > 1 {
             hosts::selector(ui, state, &p);
         }
-        if !state.directories.all {
-            pane::row(ui, part("list_header"), |ui| {
-                show_list_header(ui, state, tree, &p, full_width);
-                0.0
-            });
+        pane::row(ui, part("list_header"), |ui| {
+            show_list_header(ui, state, tree, &p, full_width);
+            0.0
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if state.combines_hosts() {
+            hosts::notices(ui, state, &p);
         }
         ui.add_space(list_gap);
 
@@ -352,11 +355,6 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list.intersect(ui.clip_rect()));
-            #[cfg(not(target_arch = "wasm32"))]
-            if state.directories.all {
-                hosts::list(ui, state, &p);
-                return;
-            }
             if tree.rows().is_empty() {
                 show_empty_list(ui, state, &p);
             } else {
@@ -366,7 +364,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         pill.paint_styled(ui, &p, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
         let hovered = actions.hovered.take().filter(|_| !ui.input(|input| input.pointer.any_down()));
         state.prefetch_hovered_sidebar(ui.ctx(), hovered);
-        let open = actions.open_agent.is_some() || actions.open_workspace.is_some() || actions.beside.is_some();
+        let open = actions.open_host_workspace.is_some() || actions.open_agent.is_some() || actions.open_workspace.is_some() || actions.beside.is_some();
         apply_actions(ui.ctx(), state, tree, actions);
 
         let footer = Rect::from_min_max(
@@ -2592,6 +2590,18 @@ fn row_action_button<'a>(icon: Icon, tooltip: &'a str, compact: bool) -> IconBut
     if compact { button.tiny() } else { button.small() }
 }
 
+/// The name of a row's host in the combined list. Returns the room that it takes.
+fn paint_host_tag(ui: &Ui, p: &Palette, right: f32, cy: f32, tag: &str) -> f32 {
+    if tag.is_empty() {
+        return 0.0;
+    }
+    let font = ui_font(Weight::Regular, 11.0);
+    let galley = truncated_galley(ui.painter(), tag, font, p.foreground_extra_muted, 72.0);
+    let width = galley.size().x;
+    ui.painter().galley(Pos2::new(right - width, row_galley_top(ui.painter(), cy, &galley)), galley, p.foreground_extra_muted);
+    width + 8.0
+}
+
 /// Paints a small figure at the right edge of a row. Returns its width.
 fn paint_trailing_text(ui: &Ui, p: &Palette, slot: Rect, cy: f32, text: &str) -> f32 {
     paint_cached_text(
@@ -2624,7 +2634,9 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     let count = match focus.filter(|_| state.sidebar_filter.trim().is_empty()) {
         Some(set) => {
             let matching = state.workspaces.values()
-                .filter(|ws| !state.is_internal_manager_workspace(&ws.id) && set.holds(ws))
+                .filter(|ws| state.lists_current_host() && !state.is_internal_manager_workspace(&ws.id))
+                .chain(state.host_workspaces().map(|row| row.ws))
+                .filter(|ws| set.holds(ws))
                 .count();
             format!("{matching} of {total}")
         }
@@ -2886,7 +2898,7 @@ fn focus_set_rows(ui: &mut Ui, state: &AppState, p: &Palette, name: &str, member
 
 fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     ui.add_space(28.0);
-    let has_rows = !state.workspaces.is_empty() || !state.listed_agent_ids.is_empty();
+    let has_rows = !state.workspaces.is_empty() || !state.listed_agent_ids.is_empty() || state.host_workspaces().next().is_some();
     let filtered = has_rows && !state.sidebar_filter.trim().is_empty();
     ui.vertical_centered(|ui| {
         if filtered {
@@ -2902,6 +2914,9 @@ fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             return;
         }
         match &state.connection {
+            _ if !state.lists_current_host() => {
+                ui.label(muted(p, "No workspaces on these hosts"));
+            }
             ConnectionState::Connecting(_) => {
                 ui.label(muted(p, "Connecting"));
             }
@@ -2937,7 +2952,7 @@ pub(super) fn filter_field(ctx: &egui::Context) -> Option<egui::Id> {
 /// Whether a row stands for the open conversation or its workspace.
 fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     match &row.kind {
-        SidebarRowKind::GroupHeader { .. } => false,
+        SidebarRowKind::GroupHeader { .. } | SidebarRowKind::HostWorkspace { .. } => false,
         SidebarRowKind::Workspace { workspace_id, .. } => {
             state.selected_workspace_id.as_deref() == Some(workspace_id)
         }
@@ -3198,6 +3213,7 @@ fn show_list(
                         | SidebarRowKind::ProviderSubagent { parent_agent_id: id, .. } => {
                             pane::is_listed_changed(id)
                         }
+                        SidebarRowKind::HostWorkspace { .. } => false,
                         SidebarRowKind::Bundle { members, .. } => {
                             for id in members {
                                 (state.workspace_status(id) as u8).hash(&mut look);
@@ -3272,6 +3288,9 @@ fn row_key(row: &SidebarRow) -> egui::Id {
         SidebarRowKind::ProviderSubagent { parent_agent_id, subagent_id, .. } => {
             egui::Id::unique(("sidebar_row", 4u8, parent_agent_id, subagent_id))
         }
+        SidebarRowKind::HostWorkspace { host_id, workspace_id, .. } => {
+            egui::Id::unique(("sidebar_row", 5u8, host_id, workspace_id))
+        }
     }
 }
 
@@ -3286,6 +3305,9 @@ fn apply_actions(
     }
     if let Some(id) = actions.open_workspace {
         state.select_workspace(id);
+    }
+    if let Some((host, workspace_id)) = actions.open_host_workspace {
+        state.handle_deep_link(crate::deep_link::DeepLink::Workspace { host: Some(host), workspace_id }, ctx);
     }
     if let Some((parent_id, sub_id)) = actions.open_provider_subagent {
         state.open_provider_subagent(parent_id, sub_id);
@@ -3377,6 +3399,7 @@ fn row_depth(row: &SidebarRow) -> u16 {
     match &row.kind {
         SidebarRowKind::GroupHeader { depth, .. } => *depth,
         SidebarRowKind::Workspace { guide_depth, .. }
+        | SidebarRowKind::HostWorkspace { guide_depth, .. }
         | SidebarRowKind::Bundle { guide_depth, .. }
         | SidebarRowKind::Agent { guide_depth, .. }
         | SidebarRowKind::ProviderSubagent { guide_depth, .. } => *guide_depth,
@@ -3429,7 +3452,8 @@ fn draw_row(
                 left = slot.left() + TEXT_COLUMN_X + indent;
             } else if let Some(identity) = identity {
                 let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
-                let image = state.project_icon_for_collapse_key(collapse_key);
+                let image = state.project_icon_for_collapse_key(collapse_key)
+                    .or_else(|| state.project_icon_for_cwd(project_root.as_deref().filter(|_| state.combines_hosts())?));
                 let icon_size = if compact { 14.0 } else { 16.0 };
                 paint_project_icon(ui, center, icon_size, image, *identity);
                 left = slot.left() + TEXT_COLUMN_X + indent;
@@ -3525,6 +3549,10 @@ fn draw_row(
             draw_provider_subagent_row(ui, state, row, slot, p, pill, lines, actions);
         }
         SidebarRowKind::Bundle { .. } => draw_bundle_row(ui, state, row, slot, p, pill, lines, actions),
+        #[cfg(not(target_arch = "wasm32"))]
+        SidebarRowKind::HostWorkspace { .. } => hosts::draw_row(ui, state, row, slot, p, pill, lines, actions),
+        #[cfg(target_arch = "wasm32")]
+        SidebarRowKind::HostWorkspace { .. } => {}
     }
 }
 
@@ -3658,6 +3686,7 @@ fn draw_workspace_row(
         collapsed,
         agent_count,
         project_root,
+        host_tag,
         ..
     } = &row.kind
     else {
@@ -3899,6 +3928,7 @@ fn draw_workspace_row(
             paint_sidebar_mark(ui, p, pull, Pos2::new(right - 6.0, title_y), 12.0, behind);
             right -= 20.0;
         }
+        right -= paint_host_tag(ui, p, right, title_y, host_tag);
     }
 
     let left = slot.left() + TEXT_COLUMN_X + indent;

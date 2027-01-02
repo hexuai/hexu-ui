@@ -1162,7 +1162,8 @@ pub fn compute_frame_key(
         | (u64::from(state.config.timeline_tasks.use_sidebar_tasks_card()) << 13)
         | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14)
         | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15)
-        | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16);
+        | (u64::from(state.config.builtin_plugin_uis.visual_ask) << 16)
+        | (u64::from(state.config.show_all_usage_limits) << 17);
     h = hash_u64(h, sections);
     let sidebar = {
         use std::hash::{Hash, Hasher};

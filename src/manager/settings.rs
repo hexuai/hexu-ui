@@ -30,7 +30,7 @@ const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
         ),
         ("Keyboard shortcuts", Some(Standard), "keybindings.overrides"),
         ("Chat", Some(Simple), "sendShortcut spellcheck linkOpenTarget"),
-        ("Chat", Some(Standard), "sendBehavior chatDisplay showOverview autoExpandReasoning"),
+        ("Chat", Some(Standard), "sendBehavior showAllUsageLimits chatDisplay showOverview autoExpandReasoning"),
         ("Notifications", Some(Simple), "alertMode desktopAlerts alerts.hidePreviews alerts.sound"),
         ("Notifications", Some(Standard), "alerts.permission alerts.error alerts.finished alerts.plugins"),
         ("Timeline & tasks", Some(Standard), "timelineTasks.*"),
@@ -1417,6 +1417,8 @@ esac
         const EXCLUDED_APP_CONFIG_KEYS: &[(&str, &str)] = &[
             ("hosts", "Contains saved host passwords/endpoints; use manager_system_action hosts/switch_host"),
             ("daemonUrl", "Active transport endpoint; switch via saved hosts"),
+            ("sidebar.allHosts", "The user chooses which computers the sidebar lists"),
+            ("sidebar.hiddenHosts", "The user chooses which computers the sidebar lists"),
             ("interfacePresetCustom", "Internal state of the Interface preset selector"),
             ("setupPending", "Internal first-run wizard state"),
             ("setupCalm", "Internal first-run wizard choice"),

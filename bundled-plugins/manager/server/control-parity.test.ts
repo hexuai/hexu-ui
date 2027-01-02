@@ -42,7 +42,8 @@ test("every view and settings section has a Manager navigation route", () => {
     ...views.matchAll(/Some\(ActiveView::(\w+)\)/g),
   ].map((m) => m[1]!).concat("AotPlugin", "FilePreview").sort());
   expect(pluginActions.input.shape.action.options).toContain("open");
-  // A page opens by its label or another name of it, and the settings guide has an entry for every page.
+  // A page opens by its label or another name of it. The settings guide has an entry for every page that does not
+  // stay with the user.
   const settings = src("ui/settings").split("impl SettingsSection {")[1]!.split("\n}")[0]!;
   const pages = new Map<string, string>();
   for (const [, page, label] of settings.matchAll(/Self::(\w+) => "([^"]+)",/g))
@@ -50,7 +51,8 @@ test("every view and settings section has a Manager navigation route", () => {
   for (const [, names, page] of settings.matchAll(/^ +(".+") => Self::(\w+),$/gm))
     for (const name of names!.split(" | ")) pages.set(JSON.parse(name), page!);
   const guided = SETTINGS_GUIDE_CATALOG.flatMap((entry) => entry.settingsSection ? [pages.get(entry.settingsSection)] : []);
-  expect([...new Set(guided)].sort()).toEqual(members("ui/settings", "SettingsSection").sort());
+  const userOnly = Object.keys(coverage.USER_ONLY_SURFACES["ui/settings::SettingsSection"] ?? {});
+  expect([...new Set([...guided, ...userOnly])].sort()).toEqual(members("ui/settings", "SettingsSection").sort());
 });
 
 test("every control of hexu-ui names a real Manager action or a reason to stay with the user", () => {
@@ -78,8 +80,8 @@ test("every control of hexu-ui names a real Manager action or a reason to stay w
   for (const surface of surfaces) {
     const routes = coverage.reachable[surface] ?? {};
     for (const route of Object.keys(routes)) expect(available.has(route), surface + " " + route).toBe(true);
-    // The view test checks these. The manifest lists only the views that open in another way.
-    if (surface === "state::ActiveView") continue;
+    // The view test checks these. The manifest lists only the views and pages that open in another way or not at all.
+    if (surface === "state::ActiveView" || surface === "ui/settings::SettingsSection") continue;
     const [file, type] = surface.split("::") as [string, string];
     expect([
       ...Object.values(routes).flatMap((names) => names.split(" ")), ...Object.keys(coverage.USER_ONLY_SURFACES[surface] ?? {}),

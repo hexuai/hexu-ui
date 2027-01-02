@@ -162,7 +162,6 @@
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
       "manager_plugin_actions.open": "AotPlugin",
-      "manager_views_action.stroll": "Office",
       "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
@@ -435,6 +434,7 @@
       "copy_id": "Copies to the clipboard. Manager reads the value itself.",
       "copy_branch": "Copies to the clipboard. Manager reads the value itself.",
       "open_dir": "Starts another program on this computer.",
+      "open_host_workspace": "The user chooses which computer the window is at.",
       "hovered": "Changes only what this list or menu shows."
     },
     "ui/sidebar::ToolMenuAction": {
