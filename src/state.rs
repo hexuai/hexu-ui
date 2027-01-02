@@ -500,6 +500,8 @@ pub struct AppState {
     pub show_right_explorer: bool,
     /// Uses the compact single-pane phone shell (always enabled on iOS; selectable for phone testing).
     pub phone_mode: bool,
+    /// Vertical fold occlusion in viewport points: left edge and width.
+    pub(crate) fold_hinge: Option<[f32; 2]>,
     /// Whether the overview card has no room beside the conversation on screen, and whether it was
     /// opened over it.
     pub overview_floats: bool,
@@ -957,6 +959,7 @@ impl AppState {
             sidebar_navigation_height: None,
             show_right_explorer: false,
             phone_mode: cfg!(target_os = "ios"),
+            fold_hinge: None,
             overview_floats: false,
             overview_over: false,
             right_explorer_width: 340.0,

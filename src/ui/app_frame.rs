@@ -36,7 +36,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     crate::browser::set_link_open_target(&ctx, state.config.link_open_target);
     crate::browser::set_remote_host(&ctx, state.is_remote_host());
-    let phone = cfg!(target_os = "ios") || state.phone_mode;
+    let mobile = cfg!(target_os = "ios") || state.phone_mode;
+    let area = ui.available_rect_before_wrap();
+    let form = mobile.then(|| phone::FormFactor::for_width(area.width()));
+    let phone = form == Some(phone::FormFactor::PhoneCompact);
+    let expanded = mobile && !phone;
+    let (navigation_width, hinge_gap) = phone::navigation_widths(area, state.fold_hinge);
+    if mobile {
+        ui.spacing_mut().interact_size.y = phone::TOUCH;
+    }
     if super::spelling::configure(&ctx, state.config.spellcheck) {
         state.show_toast(Toast::failed("Could not save the personal dictionary"));
     }
@@ -464,8 +472,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let shell_right = ui.available_rect_before_wrap().right();
     let chrome = state.zen_panels.visibility();
     state.sidebar_drop_rect = None;
-    let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
-    let sidebar_open = sidebar_available && chrome > 0.0;
+    let sidebar_available = expanded || (!mobile && state.show_left_sidebar && !state.focus_mode);
+    let sidebar_open = sidebar_available && (expanded || chrome > 0.0);
     if !sidebar_open && !(phone && state.show_left_sidebar) {
         state.clear_sidebar_hover();
     }
@@ -474,13 +482,29 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     let left_tabs_available = !phone && !sidebar_available && !state.focus_mode && state.config.tabs_on_left;
     let tabs_on_left = left_tabs_available && chrome > 0.0;
-    let explorer_available = !phone && state.show_right_explorer && !state.focus_mode;
-    let explorer_open = explorer_available && chrome > 0.0;
+    let explorer_available = (form == Some(phone::FormFactor::TabletExpanded) && hinge_gap == 0.0)
+        || (!mobile && state.show_right_explorer && !state.focus_mode);
+    let explorer_open = explorer_available && (expanded || chrome > 0.0);
     let sidebar_from = motion::mark(ui);
     let mut paint_sides = |ui: &mut Ui| {
         if sidebar_open {
             let mut tree = std::mem::take(&mut state.sidebar_tree);
-            sidebar::show_left_sidebar(ui, state, &mut tree);
+            if expanded {
+                egui::Panel::left("mobile_navigation")
+                    .resizable(false)
+                    .exact_size(navigation_width)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| sidebar::show_sidebar(ui, state, &mut tree, true));
+                if hinge_gap > 0.0 {
+                    egui::Panel::left("mobile_hinge")
+                        .resizable(false)
+                        .exact_size(hinge_gap)
+                        .frame(egui::Frame::new().fill(state.palette.surface_sidebar))
+                        .show(ui, |_| {});
+                }
+            } else {
+                sidebar::show_left_sidebar(ui, state, &mut tree);
+            }
             state.sidebar_tree = tree;
         } else if tabs_on_left {
             tabs::show_left_tabs(ui, state);
@@ -499,6 +523,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     let explorer_from = paint_sides(ui);
     let explorer_to = motion::mark(ui);
+
+    #[cfg(test)]
+    if expanded {
+        ctx.data_mut(|data| data.insert_temp(
+            egui::Id::unique("mobile_main_rect"), ui.available_rect_before_wrap()
+        ));
+    }
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
