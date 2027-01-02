@@ -9,10 +9,32 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use crate::time::Instant;
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextStats {
+    pub system_prompt_bytes: u64,
+    pub system_prompt_tokens: u64,
+    pub tool_count: u64,
+    pub tool_schema_bytes: u64,
+    pub tool_schema_tokens: u64,
+    pub total_bytes: u64,
+    pub total_tokens: u64,
+    pub tools: Vec<ToolContextStats>,
+    pub measured_agents: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ToolContextStats {
+    pub name: String,
+    pub bytes: u64,
+    pub tokens: u64,
+}
+
 /// Plugin entry returned by `plugin.list.response`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginListItem {
+    pub context_stats: Option<ContextStats>,
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -190,6 +212,7 @@ pub struct Gallery {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCatalogEntry {
+    pub context_stats: Option<ContextStats>,
     #[serde(default)]
     pub id: String,
     #[serde(default)]
@@ -1048,5 +1071,27 @@ mod tests {
         };
         assert_eq!(label("Weekly · Gemini Models"), "Weekly · Gemini models");
         assert_eq!(label("Weekly · Claude and GPT models"), "Weekly · Claude and GPT models");
+    }
+}
+
+#[cfg(test)]
+mod context_stats_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn list_and_catalog_accept_stats_or_an_older_daemon_response() {
+        let context = json!({
+            "systemPromptBytes": 5, "systemPromptTokens": 2,
+            "toolCount": 1, "toolSchemaBytes": 100, "toolSchemaTokens": 25,
+            "totalBytes": 105, "totalTokens": 27, "tools": [{"name": "search", "bytes": 100, "tokens": 25}],
+            "measuredAgents": 1
+        });
+        let list: PluginListItem = serde_json::from_value(json!({"id":"test","contextStats":context})).unwrap();
+        let catalog: PluginCatalogEntry = serde_json::from_value(json!({"id":"test","contextStats":context})).unwrap();
+        assert_eq!(list.context_stats.unwrap().total_bytes, 105);
+        assert_eq!(catalog.context_stats.unwrap().tools[0].name, "search");
+        assert!(serde_json::from_value::<PluginListItem>(json!({"id":"test"})).unwrap().context_stats.is_none());
+        assert!(serde_json::from_value::<PluginCatalogEntry>(json!({"id":"test"})).unwrap().context_stats.is_none());
     }
 }

@@ -329,6 +329,8 @@
     }
   },
   "USER_ONLY_SURFACES": {
+    "ui/plugin_settings::Browse": "Context sorting is a local display preference.",
+    "skills::Sort": "Context sorting is a local display preference.",
     "ask::Ask": {
       "SetRelay": "Changes whether the local host is accessible through a relay.",
       "CheckRelay": "Polls relay status during interactive pairing.",

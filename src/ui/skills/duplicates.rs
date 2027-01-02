@@ -331,6 +331,7 @@ mod tests {
                 version: String::new(),
                 file: directory.join("SKILL.md"),
                 directory,
+                instruction_bytes: None,
                 instruction_tokens: None,
                 locations: vec![],
                 source: None,
