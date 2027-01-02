@@ -49,7 +49,100 @@ struct Draft {
     id: Id,
     check: Arc<Check>,
     layout: Weak<Galley>,
+    words: Arc<Vec<Word>>,
     marks: Arc<Vec<Mark>>,
+    // Caret position at the last edit, cleared when the caret leaves.
+    active: Option<usize>,
+    resolved: bool,
+}
+
+/// Map unchanged prefix and suffix words through a contiguous edit.
+fn retain_words(old: &str, new: &str, words: &[Word]) -> Vec<Word> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    let old_chars = old[prefix..old_end].chars().count();
+    let new_chars = new[prefix..new_end].chars().count();
+    let mut candidates = words
+        .iter()
+        .filter_map(|word| {
+            if word.bytes.end <= prefix {
+                Some(word.clone())
+            } else if word.bytes.start >= old_end {
+                Some(Word {
+                    bytes: word.bytes.start - old_end + new_end..word.bytes.end - old_end + new_end,
+                    chars: word.chars.start - old_chars + new_chars
+                        ..word.chars.end - old_chars + new_chars,
+                })
+            } else {
+                None
+            }
+        })
+        .peekable();
+
+    // An unchanged substring can still become part of a different token or a code span.
+    let mut retained = Vec::new();
+    dictionary::tokens(new, |bytes| {
+        while candidates
+            .peek()
+            .is_some_and(|word| word.bytes.start < bytes.start)
+        {
+            candidates.next();
+        }
+        if candidates.peek().is_some_and(|word| word.bytes == bytes) {
+            retained.extend(candidates.next());
+        }
+    });
+    retained
+}
+
+impl Draft {
+    fn update_words(&mut self, caret: Option<usize>) -> bool {
+        let active = self.active.filter(|&at| Some(at) == caret);
+        let errors = self.check.errors.get();
+        let changed = self.active != active || (!self.resolved && errors.is_some());
+        if changed && let Some(errors) = errors {
+            let mut visible = errors.clone();
+            if let Some(at) = active {
+                // Keep any underline that was already visible at this position.
+                visible.retain(|word| {
+                    !(word.chars.start < at && at <= word.chars.end)
+                        || self
+                            .words
+                            .binary_search_by_key(&word.bytes.start, |w| w.bytes.start)
+                            .is_ok()
+                });
+            }
+            self.words = Arc::new(visible);
+            self.resolved = true;
+        }
+        self.active = active;
+        changed
+    }
+
+    fn update(&mut self, galley: &Arc<Galley>, caret: Option<usize>) {
+        let changed = self.update_words(caret);
+        let layout = Arc::downgrade(galley);
+        if changed || !self.layout.ptr_eq(&layout) {
+            self.marks = Arc::new(marks(galley, &self.words));
+            self.layout = layout;
+        }
+    }
 }
 
 impl Spelling {
@@ -80,38 +173,48 @@ impl Spelling {
         }
     }
 
-    fn draft(&mut self, ctx: &Context, id: Id, galley: &Arc<Galley>) -> Option<Draft> {
-        // Cache only recent editors, with at most one snapshot per editor.
-        if let Some(i) = self.drafts.iter().position(|d| d.id == id) {
-            let draft = &mut self.drafts[i];
-            if draft.layout.ptr_eq(&Arc::downgrade(galley)) {
-                return Some(draft.clone());
+    fn draft(
+        &mut self,
+        ctx: &Context,
+        id: Id,
+        galley: &Arc<Galley>,
+        caret: Option<usize>,
+        edited: bool,
+    ) -> Option<Draft> {
+        let previous = self.drafts.iter().position(|d| d.id == id);
+        let text = galley.text();
+        if text.is_empty() || text.len() > MAX_DRAFT_BYTES {
+            if let Some(i) = previous {
+                self.drafts.remove(i);
             }
-            if draft.check.text == galley.text() {
-                let errors = draft.check.errors.get()?;
-                draft.marks = Arc::new(marks(galley, errors));
-                draft.layout = Arc::downgrade(galley);
-                return Some(draft.clone());
-            }
-            self.drafts.remove(i);
-        }
-        if galley.is_empty() || galley.text().len() > MAX_DRAFT_BYTES {
             return None;
+        }
+        let mut words = Vec::new();
+        if let Some(i) = previous {
+            let draft = &mut self.drafts[i];
+            if draft.layout.ptr_eq(&Arc::downgrade(galley)) || draft.check.text == text {
+                draft.update(galley, caret);
+                return Some(draft.clone());
+            }
+            let mut draft = self.drafts.remove(i);
+            draft.update_words(draft.active);
+            words = retain_words(&draft.check.text, text, &draft.words);
         }
         if self.drafts.len() == MAX_DRAFTS {
             self.drafts.remove(0);
         }
         let check = Arc::new(Check {
-            text: galley.text().to_owned(),
+            text: text.to_owned(),
             errors: OnceLock::new(),
         });
         let pending = Arc::downgrade(&check);
         let ctx = ctx.clone();
+        let words = Arc::new(words);
+        let retained = Arc::downgrade(&words);
         self.submit(move |dict| {
             if let Some(check) = pending.upgrade() {
                 let errors = dict.check(&check.text);
-                // The edit frame already cleared old marks. A clean draft needs no extra frame.
-                let repaint = !errors.is_empty();
+                let repaint = retained.upgrade().is_some_and(|words| errors != *words);
                 let _ = check.errors.set(errors);
                 if repaint && id == super::composer::composer_id() {
                     crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Composer]);
@@ -120,13 +223,17 @@ impl Spelling {
                 }
             }
         });
-        self.drafts.push(Draft {
+        let draft = Draft {
             id,
             check,
-            layout: Weak::new(),
-            marks: Arc::default(),
-        });
-        None
+            layout: Arc::downgrade(galley),
+            marks: Arc::new(marks(galley, &words)),
+            words,
+            active: caret.filter(|_| edited),
+            resolved: false,
+        };
+        self.drafts.push(draft.clone());
+        Some(draft)
     }
 }
 
@@ -175,7 +282,7 @@ fn wave(rect: Rect) -> Vec<Pos2> {
 
 pub(super) struct Menu {
     check: Weak<Check>,
-    index: usize,
+    word: Word,
     choices: OnceLock<Vec<String>>,
 }
 
@@ -189,7 +296,11 @@ pub(super) fn paint(ui: &Ui, p: &Palette, out: &TextEditOutput) -> Option<Arc<Me
         if s.disabled {
             return None;
         }
-        s.draft(ctx, resp.id, &out.galley)
+        let caret = out
+            .cursor_range
+            .filter(|range| resp.has_focus() && range.is_empty())
+            .map(|range| range.primary.index.0);
+        s.draft(ctx, resp.id, &out.galley, caret, resp.changed())
     })?;
     let clip = ui.clip_rect().intersect(out.text_clip_rect);
     let painter = ui.painter().with_clip_rect(clip);
@@ -224,7 +335,7 @@ pub(super) fn paint(ui: &Ui, p: &Palette, out: &TextEditOutput) -> Option<Arc<Me
             let index = hit?;
             let menu = Arc::new(Menu {
                 check,
-                index,
+                word: draft.words[index].clone(),
                 choices: OnceLock::new(),
             });
             let pending = Arc::downgrade(&menu);
@@ -233,10 +344,9 @@ pub(super) fn paint(ui: &Ui, p: &Palette, out: &TextEditOutput) -> Option<Arc<Me
                 if let Some(menu) = pending.upgrade()
                     && let Some(check) = menu.check.upgrade()
                 {
-                    let word = &check.errors.get().unwrap()[menu.index];
-                    let _ = menu
-                        .choices
-                        .set(dictionary::suggestions(&check.text[word.bytes.clone()]));
+                    let _ = menu.choices.set(dictionary::suggestions(
+                        &check.text[menu.word.bytes.clone()],
+                    ));
                     ctx.request_repaint();
                 }
             });
@@ -260,7 +370,7 @@ impl Menu {
         if text != check.text {
             return None;
         }
-        let word = check.errors.get()?.get(self.index)?;
+        let word = &self.word;
         let row = |ui: &mut Ui, label: &str| {
             menu_row(
                 ui,
@@ -320,6 +430,161 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edits_keep_untouched_squiggles_aligned_before_and_after_worker_results() {
+        let ctx = Context::default();
+        let id = Id::unique("typing");
+        let (worker, jobs) = mpsc::channel();
+        let mut state = Spelling {
+            worker: Some(worker),
+            ..Default::default()
+        };
+        let mut dictionary = Dictionary::load(None);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut frame = |text: &str, caret, edited, reveal, expected: &[&str]| {
+                let galley = ui.painter().layout_no_wrap(
+                    text.to_owned(),
+                    egui::FontId::proportional(15.0),
+                    ui.visuals().text_color(),
+                );
+                let draft = state.draft(&ctx, id, &galley, caret, edited).unwrap();
+                if reveal {
+                    for job in jobs.try_iter() {
+                        job(&mut dictionary);
+                    }
+                }
+                let draft = if reveal {
+                    let ready = state.draft(&ctx, id, &galley, caret, false).unwrap();
+                    assert_eq!(ready.words, draft.words);
+                    ready
+                } else {
+                    draft
+                };
+                assert_eq!(draft.marks.len(), expected.len());
+                assert_eq!(draft.words.len(), expected.len());
+                let row = &galley.rows[0];
+                for ((word, mark), expected) in
+                    draft.words.iter().zip(draft.marks.iter()).zip(expected)
+                {
+                    let byte = text.find(expected).unwrap();
+                    let start = text[..byte].chars().count();
+                    let end = start + expected.chars().count();
+                    assert_eq!(word.bytes, byte..byte + expected.len());
+                    assert_eq!(word.chars, start..end);
+                    assert_eq!(mark.rect.left(), row.pos.x + row.x_offset(CharIndex(start)));
+                    assert_eq!(mark.rect.right(), row.pos.x + row.x_offset(CharIndex(end)));
+                }
+            };
+            // Seed the first completed check before typing.
+            frame("speling wrold", None, false, false, &[]);
+            jobs.try_recv().unwrap()(&mut Dictionary::load(None));
+            frame("speling wrold", None, false, false, &["speling", "wrold"]);
+            frame(
+                "🌍 speling wrold",
+                Some(2),
+                true,
+                false,
+                &["speling", "wrold"],
+            );
+            frame(
+                "🌍 a speling wrold",
+                Some(3),
+                true,
+                true,
+                &["speling", "wrold"],
+            );
+            frame(
+                "🌍 speling wrold",
+                Some(2),
+                true,
+                true,
+                &["speling", "wrold"],
+            );
+            frame("🌍 spexling wrold", Some(6), true, true, &["wrold"]);
+            frame("🌍 spexzling wrold", Some(7), true, true, &["wrold"]);
+            frame(
+                "🌍 spexzling wrold",
+                Some(12),
+                false,
+                false,
+                &["spexzling", "wrold"],
+            );
+            frame(
+                "🌍 spexzling wrold z",
+                Some(19),
+                true,
+                true,
+                &["spexzling", "wrold"],
+            );
+            frame(
+                "🌍 spexzling wrold zz",
+                Some(20),
+                true,
+                true,
+                &["spexzling", "wrold"],
+            );
+        });
+        drop(output);
+    }
+
+    #[test]
+    fn text_edit_paints_retained_waves_on_keystroke_frames() {
+        let ctx = Context::default();
+        let id = Id::unique("typing editor");
+        let palette = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let (worker, jobs) = mpsc::channel();
+        with_state(&ctx, |state| state.worker = Some(worker));
+        let mut text = "speling wrold".to_owned();
+        let mut frame = |input: Option<(usize, &str)>, expected, waves| {
+            let mut raw = egui::RawInput::default();
+            if let Some((caret, typed)) = input {
+                let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(caret),
+                    )));
+                state.store(&ctx, id);
+                raw.events.push(egui::Event::Text(typed.to_owned()));
+            }
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            let output = ctx.run_ui(raw, |ui| {
+                let edit = egui::TextEdit::singleline(&mut text).id(id).show(ui);
+                paint(ui, &palette, &edit);
+            });
+            assert_eq!(text, expected);
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|shape| matches!(
+                        &shape.shape,
+                        Shape::Path(path) if path.stroke.color
+                            == egui::epaint::color::ColorMode::Solid(palette.status_danger)
+                    ))
+                    .count(),
+                waves,
+            );
+        };
+        frame(None, "speling wrold", 0);
+        jobs.try_recv().unwrap()(&mut Dictionary::load(None));
+        frame(None, "speling wrold", 2);
+        frame(Some((0, "🌍 ")), "🌍 speling wrold", 2);
+        frame(Some((5, "x")), "🌍 spexling wrold", 1);
+        frame(Some((16, " z")), "🌍 spexling wrold z", 1);
+        frame(Some((18, "z")), "🌍 spexling wrold zz", 1);
+    }
+
+    #[test]
+    fn retention_checks_token_boundaries_and_code_spans() {
+        let old = "speling wrold";
+        let words = Dictionary::load(None).check(old);
+        assert_eq!(retain_words(old, "spelingwrold", &words), []);
+        assert_eq!(retain_words(old, "`speling wrold", &words), []);
+        assert_eq!(retain_words(old, "speling wrold/", &words), words[..1]);
+        assert_eq!(retain_words(old, "speling, wrold", &words).len(), 2);
+    }
+
+    #[test]
     fn wrapped_squiggles_use_glyph_bounds_and_cache_only_matching_layouts() {
         let ctx = Context::default();
         let id = Id::unique("check");
@@ -343,9 +608,12 @@ mod tests {
                 id,
                 check: check.clone(),
                 layout: Weak::new(),
+                words: Arc::default(),
                 marks: Arc::default(),
+                active: None,
+                resolved: false,
             });
-            let first = state.draft(&ctx, id, &galley).unwrap();
+            let first = state.draft(&ctx, id, &galley, None, false).unwrap();
             assert!(first.marks.len() >= 2);
             assert_eq!(first.marks.len(), galley.rows.len() - 1);
             for (mark, row) in first.marks.iter().zip(&galley.rows[1..]) {
@@ -357,12 +625,20 @@ mod tests {
                 assert!(points.iter().all(|p| mark.rect.contains(*p)));
                 assert!(points.windows(2).all(|pair| pair[0].y != pair[1].y));
             }
-            let hit = state.draft(&ctx, id, &galley).unwrap();
+            let hit = state.draft(&ctx, id, &galley, None, false).unwrap();
             assert!(Arc::ptr_eq(&first.marks, &hit.marks));
-            let wide = state.draft(&ctx, id, &layout(text, 400.0)).unwrap();
+            let wide = state
+                .draft(&ctx, id, &layout(text, 400.0), None, false)
+                .unwrap();
             assert!(Arc::ptr_eq(&wide.check, &check));
             assert_eq!(wide.marks.len(), 1);
-            assert!(state.draft(&ctx, id, &layout("fixed", 400.0)).is_none());
+            assert!(
+                state
+                    .draft(&ctx, id, &layout("fixed", 400.0), None, false)
+                    .unwrap()
+                    .marks
+                    .is_empty()
+            );
         });
         output.textures_delta.clear();
     }
