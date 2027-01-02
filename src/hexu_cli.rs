@@ -383,6 +383,10 @@ pub struct DaemonStatus {
     pub executable: Option<String>,
     #[serde(default)]
     pub worker_pid: Option<u32>,
+    #[serde(default)]
+    pub worker: Option<DaemonWorkerStatus>,
+    #[serde(default, alias = "hexuTag")]
+    pub hexu_tag: Option<String>,
     #[serde(default, alias = "logPath")]
     pub log_path: Option<String>,
     #[serde(default, alias = "uptimeSeconds")]
@@ -403,6 +407,16 @@ pub struct DaemonStatus {
     pub health_latency_ms: Option<u64>,
     #[serde(default)]
     pub health_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DaemonWorkerStatus {
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default, alias = "hexuTag")]
+    pub hexu_tag: Option<String>,
+    #[serde(default, alias = "startedAt")]
+    pub started_at: Option<String>,
 }
 
 /// Output of `hexu status --json`.
@@ -1559,14 +1573,13 @@ pub fn status() -> Result<StatusReport, Trouble> {
     HexuCli::default().status()
 }
 
-/// Where the local service writes logs, using a short timeout for background discovery.
-pub fn local_log_path() -> Option<PathBuf> {
+/// Reads the local service status with a short timeout for background discovery.
+pub fn local_service_status() -> Option<StatusReport> {
     let cli = HexuCli::default();
     let mut args = vec!["status".to_owned(), "--json".to_owned()];
     cli.push_home_arg(&mut args);
     let text = cli.run_raw(&args, Duration::from_secs(2), false).ok()?;
-    let status: StatusReport = parse_json(&text, "hexu status").ok()?;
-    status.daemon?.log_path.map(PathBuf::from).filter(|path| path.is_absolute())
+    parse_json(&text, "hexu status").ok()
 }
 
 /// Runs `hexu start --json`.

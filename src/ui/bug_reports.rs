@@ -241,6 +241,13 @@ fn show_overview(
             todo.push(PageAction::Settings);
         }
     });
+    if reports.log_health.snapshot.restart_pending {
+        notice(
+            ui, p, Icon::Info, Tone::Warning,
+            "A newer daemon release is installed. Restart the service to clear fixed issues.",
+        );
+        ui.add_space(16.0);
+    }
     show_log_issues(ui, p, state, todo);
     if reports.is_elsewhere() {
         notice(ui, p, Icon::Info, Tone::Info, "Another hexu window takes care of the bug reports. This one only shows them.");
@@ -326,7 +333,9 @@ fn show_log_issues(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Pa
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let report = TextButton::new(ButtonKind::Ghost, "Report");
-                                    if ui.add_enabled_ui(!reports.form.open && !reports.is_elsewhere(), |ui| report.show(ui, p)).inner.clicked() {
+                                    let can_report = !reports.form.open && !reports.is_elsewhere()
+                                        && !(snapshot.restart_pending && finding.is_daemon_log());
+                                    if ui.add_enabled_ui(can_report, |ui| report.show(ui, p)).inner.clicked() {
                                         todo.push(PageAction::ReportLog(finding.clone()));
                                     }
                                 });
