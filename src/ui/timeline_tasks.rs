@@ -2033,9 +2033,7 @@ fn task_card(
         return (rect, None);
     }
     let card_id = ui.scope_id().with(("timeline_tasks_card", card.id));
-    let resp = ui.interact(rect, card_id, Sense::click());
-    crate::render_cache::record_widget(&resp);
-    let hovered = kanban::paint_card(ui, p, rect, &resp, selected);
+    let (resp, hovered) = kanban::card_surface(ui, p, rect, card_id, &card, selected, false);
     let faint = card_faint(p);
     if !archived
         && let Some(accent) = card_accent_color(status, p, state.anim_time())
@@ -2046,7 +2044,6 @@ fn task_card(
         );
         ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, card.title));
     let mut action = None;
     if resp.double_clicked() && !archived {
         action = Some(KanbanAction::OpenAgent(id.to_owned()));

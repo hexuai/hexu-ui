@@ -249,6 +249,7 @@ pub(crate) struct WorkCards {
     workspaces: Vec<Workspace>,
     workspace_query: String,
     workspace: String,
+    workspace_name: String,
     loaded_workspaces: bool,
     cards: HashMap<String, WorkCard>,
     order: Vec<String>,
@@ -307,6 +308,12 @@ impl WorkCards {
 
     fn set_workspace(&mut self, id: String) {
         if self.workspace != id {
+            self.workspace_name = self
+                .workspaces
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| item.name.clone())
+                .unwrap_or_else(|| id.clone());
             self.workspace = id;
             self.cards.clear();
             self.revision = None;
@@ -606,7 +613,7 @@ fn render(
         }
     }
     if !board.closed && board.selected.is_some() {
-        let mut detail = |ui: &mut Ui| {
+        let detail = |ui: &mut Ui| {
             egui::ScrollArea::vertical()
                 .id_salt("work_card_detail")
                 .show(ui, |ui| {
@@ -618,7 +625,7 @@ fn render(
         } else {
             egui::Panel::bottom("work_cards_compact_inspector")
                 .max_size(ui.available_height() * 0.45)
-                .show_inside(ui, &mut detail);
+                .show(ui, detail);
         }
     }
     egui::Frame::new()
@@ -642,11 +649,11 @@ fn render(
             let mut workspace = board.workspace.clone();
             ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let current = board
-                        .workspaces
-                        .iter()
-                        .find(|w| w.id == workspace)
-                        .map_or("Select workspace", |w| w.name.as_str());
+                    let current = if board.workspace_name.is_empty() {
+                        "Select workspace"
+                    } else {
+                        &board.workspace_name
+                    };
                     egui::ComboBox::from_id_salt("work_cards_workspace")
                         .selected_text(current)
                         .show_ui(ui, |ui| {
@@ -835,20 +842,12 @@ fn cards(
         for index in rows {
             let id = &ids[index];
             let card = board.cards[id].projection();
-            let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), 62.0),
-                if busy {
-                    Sense::click()
-                } else {
-                    Sense::click_and_drag()
-                },
-            );
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 62.0), Sense::hover());
             let selected = board.selected.as_ref() == Some(id);
-            crate::render_cache::record_widget(&response);
-            kanban::paint_card(ui, p, rect, &response, selected);
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, selected, card.title)
-            });
+            let widget_id = ui.scope_id().with(("work_card", id));
+            let (response, _) =
+                kanban::card_surface(ui, p, rect, widget_id, &card, selected, !busy);
             if response.clicked() {
                 *picked = Some(id.clone());
             }
@@ -1378,8 +1377,72 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_native_card_emits_the_revision_checked_move() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut board = board();
+        let card = board.cards.get_mut("card-1").unwrap();
+        card.assignee = None;
+        let mut action = None;
+        let mut draw = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1460.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(picked) = render(ui, &state.palette, &mut board, |_| None) {
+                        action = Some(picked);
+                    }
+                },
+            )
+        };
+        let first = draw(vec![]);
+        let position = |label| {
+            first
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let source = position("Ship native UI");
+        let destination = position("Done") + Vec2::new(60.0, 75.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = draw(vec![
+            egui::Event::PointerMoved(source),
+            button(source, true),
+        ]);
+        let _ = draw(vec![egui::Event::PointerMoved(destination)]);
+        let _ = draw(vec![button(destination, false)]);
+        let Some(Action::Request("kanban_move", input)) = action else {
+            panic!("expected drag to move the card")
+        };
+        assert_eq!(
+            input,
+            json!({
+                "workspaceId": "workspace-1", "id": "card-1", "revision": 7, "status": "done",
+            })
+        );
+        assert_eq!(board.cards["card-1"].status.lane(), KanbanLane::Review);
+    }
+
+    #[test]
     fn unavailable_plugin_clears_board_without_sending_requests() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
         state.work_cards = board();
         state.work_cards.work_view = true;
         let _ = ctx.run_ui(Default::default(), |ui| show_tasks(ui, &mut state));

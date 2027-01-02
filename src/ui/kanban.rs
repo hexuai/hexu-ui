@@ -194,13 +194,30 @@ pub(super) fn inspector(ui: &mut Ui, p: &Palette, id: &'static str, content: imp
     .show(ui, content);
 }
 
-pub(super) fn paint_card(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn card_surface(
     ui: &Ui,
     p: &Palette,
     rect: Rect,
-    response: &egui::Response,
+    id: egui::Id,
+    card: &BoardCard<'_>,
     selected: bool,
-) -> bool {
+    draggable: bool,
+) -> (egui::Response, bool) {
+    let sense = if draggable {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let response = ui.interact(rect, id, sense);
+    crate::render_cache::record_widget(&response);
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, card.title));
+    let hovered = paint_card(ui, p, rect, &response, selected);
+    (response, hovered)
+}
+
+fn paint_card(ui: &Ui, p: &Palette, rect: Rect, response: &egui::Response, selected: bool) -> bool {
     let hovered = response.has_focus() || pointer_in(ui, rect);
     let border = match (selected, hovered) {
         (true, _) => p.accent_bright,
