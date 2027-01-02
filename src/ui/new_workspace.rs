@@ -142,11 +142,15 @@ pub fn known_projects<'a>(state: &'a AppState) -> Vec<KnownProject<'a>> {
             });
         }
     };
-    for project in state.projects.values().chain(&state.empty_projects) {
+    for project in state.projects.values().chain(&state.empty_projects)
+        .filter(|project| !state.is_internal_manager_project(project))
+    {
         let id = Some(project.project_id.as_str()).filter(|id| !id.is_empty());
         add(id, &project.project_root_path, project.effective_name());
     }
-    for workspace in state.workspaces.values() {
+    for workspace in state.workspaces.values()
+        .filter(|ws| !state.is_internal_manager_workspace(&ws.id))
+    {
         let root = workspace.project_root_path.as_deref().unwrap_or_default();
         let names = [&workspace.project_custom_name, &workspace.project_display_name];
         let mut names = names.into_iter().flatten().filter(|name| !name.is_empty());

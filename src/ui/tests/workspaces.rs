@@ -117,7 +117,14 @@ fn keys_and_mouse_buttons_go_through_the_visited_workspaces() {
 #[test]
 fn letting_go_of_alt_opens_the_chosen_card() {
     let (ctx, mut state) = state_with_workspaces();
-    for id in ["w0", "w1", "w2"] {
+    state.workspaces.insert("manager".into(), crate::protocol::WorkspaceDescriptor {
+        id: "manager".into(),
+        name: "Manager".into(),
+        workspace_directory: Some("/daemon/plugin-data/manager/manager".into()),
+        ..Default::default()
+    });
+    state.rebuild_sorted_workspaces();
+    for id in ["w0", "manager", "w1", "w2"] {
         state.select_workspace(id.into());
         run_pass(&ctx, &mut state, Vec::new());
     }

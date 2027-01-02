@@ -325,7 +325,7 @@ impl WorkCards {
             self.delete = None;
             self.quick_add.clear();
             self.error = None;
-            self.reload = true;
+            self.reload = !self.workspace.is_empty();
             self.filter();
         }
     }
@@ -541,6 +541,14 @@ fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             });
         return;
     }
+    if state.is_internal_manager_workspace(&state.work_cards.workspace) {
+        let first = state.work_cards.workspaces.iter()
+            .find(|workspace| !state.is_internal_manager_workspace(&workspace.id))
+            .map(|workspace| workspace.id.clone())
+            .unwrap_or_default();
+        state.work_cards.request = None;
+        state.work_cards.set_workspace(first);
+    }
     if state.work_cards.request.is_none() {
         if !state.work_cards.loaded_workspaces {
             send(state, "kanban.workspaces", json!({}));
@@ -553,12 +561,11 @@ fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             );
         }
     }
-    let command = render(ui, p, &mut state.work_cards, |id| {
-        state
-            .agents
-            .get(id)
-            .map(|agent| agent.snapshot.display_title().to_owned())
-    });
+    let mut board = std::mem::take(&mut state.work_cards);
+    let command = render(ui, p, &mut board, |id| {
+        state.agents.get(id).map(|agent| agent.snapshot.display_title().to_owned())
+    }, |id| !state.is_internal_manager_workspace(id));
+    state.work_cards = board;
     match command {
         Some(Action::Request(method, input)) => {
             state.work_cards.error = None;
@@ -601,6 +608,7 @@ fn render(
     p: &Palette,
     board: &mut WorkCards,
     agent_name: impl Fn(&str) -> Option<String>,
+    workspace_visible: impl Fn(&str) -> bool,
 ) -> Option<Action> {
     let busy = board.request.is_some() || board.reload;
     let mut action = None;
@@ -670,7 +678,7 @@ fn render(
                     egui::ComboBox::from_id_salt("work_cards_workspace")
                         .selected_text(current)
                         .show_ui(ui, |ui| {
-                            for item in &board.workspaces {
+                            for item in board.workspaces.iter().filter(|item| workspace_visible(&item.id)) {
                                 ui.selectable_value(&mut workspace, item.id.clone(), &item.name);
                             }
                         });
@@ -1388,7 +1396,7 @@ mod tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            assert!(render(ui, &palette, &mut board, |_| Some("Reviewer".into())).is_none());
+            assert!(render(ui, &palette, &mut board, |_| Some("Reviewer".into()), |_| true).is_none());
         })
         .textures_delta
         .clear();
@@ -1414,7 +1422,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if let Some(picked) = render(ui, &state.palette, &mut board, |_| None) {
+                    if let Some(picked) = render(ui, &state.palette, &mut board, |_| None, |_| true) {
                         action = Some(picked);
                     }
                 },

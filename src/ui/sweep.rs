@@ -68,7 +68,7 @@ struct Decision {
 
 #[derive(Default)]
 pub struct Sweep {
-    key: Option<(u64, u64, i64, u64, Filter)>,
+    key: Option<(u64, u64, i64, u64, Filter, u64)>,
     filter: Filter,
     left: usize,
     queue: Vec<(String, Option<i64>)>,
@@ -126,7 +126,9 @@ fn refresh(state: &mut AppState) {
     let filter = state.sweep.filter;
     let minute = state.frame_now_secs.div_euclid(60);
     pane::changes_in(60 - state.frame_now_secs.rem_euclid(60));
-    let key = (state.agents_version, state.workspaces_version, minute, state.sweep_version, filter);
+    let key = (
+        state.agents_version, state.workspaces_version, minute, state.sweep_version, filter, state.manager_workspace_key(),
+    );
     let rebuild = state.sweep.key != Some(key);
     if rebuild {
         let mut queue = state.quiet_workspaces();

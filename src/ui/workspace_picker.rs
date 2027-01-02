@@ -86,7 +86,7 @@ fn rows(state: &AppState, mode: Mode, query: &str) -> Vec<Row> {
         words.iter().all(|word| text.contains(word))
     };
     let eligible = |id: &str| {
-        state.workspaces.get(id).is_some_and(|ws| {
+        !state.is_internal_manager_workspace(id) && state.workspaces.get(id).is_some_and(|ws| {
             !ws.directory().is_empty()
                 && matches(&[
                     workspace_project_name(state, ws),
@@ -135,7 +135,8 @@ fn rows(state: &AppState, mode: Mode, query: &str) -> Vec<Row> {
             .values()
             .filter(|p| {
                 let root = p.project_root_path.as_str();
-                !root.is_empty() && !known.contains(root) && matches(&[p.effective_name(), root])
+                !root.is_empty() && !state.is_internal_manager_project(p)
+                    && !known.contains(root) && matches(&[p.effective_name(), root])
             })
             .collect();
         roots.sort_by_cached_key(|p| p.effective_name().to_lowercase());
@@ -150,7 +151,7 @@ fn rows(state: &AppState, mode: Mode, query: &str) -> Vec<Row> {
 #[derive(Clone, Default)]
 struct List {
     query: String,
-    key: Option<(u64, bool, Mode)>,
+    key: Option<(u64, u64, bool, Mode)>,
     rows: Vec<Row>,
     cursor: usize,
     offset: f32,
@@ -159,7 +160,9 @@ struct List {
 
 impl List {
     fn refresh(&mut self, state: &AppState, mode: Mode, current: Option<&Row>, changed: bool) -> bool {
-        let key = (state.workspaces_version, state.use_builtin_nested_workspaces(), mode);
+        let key = (
+            state.workspaces_version, state.manager_workspace_key(), state.use_builtin_nested_workspaces(), mode,
+        );
         if !changed && self.key == Some(key) {
             return false;
         }
@@ -608,6 +611,28 @@ mod tests {
 
     fn ws(id: &str) -> Row {
         Row::Workspace(id.into())
+    }
+
+    #[test]
+    fn manager_workspace_and_project_are_omitted_from_destination_pickers() {
+        let mut state = sample();
+        add(&mut state, "manager-user", "Manager", "Manager", "main");
+        add(&mut state, "internal", "internal-project", "Office", "main");
+        state.workspaces.get_mut("internal").unwrap().workspace_directory =
+            Some("/daemon/plugin-data/manager/manager".into());
+        state.pinned_ids.insert("internal".into());
+        state.projects.insert("internal-project".into(), crate::protocol::ProjectDescriptor {
+            project_id: "internal-project".into(),
+            project_root_path: "/daemon/plugin-data/paseo-manager/manager".into(),
+            ..Default::default()
+        });
+        state.rebuild_sorted_workspaces();
+        for mode in [MODE, Mode::Directory] {
+            let found = rows(&state, mode, "");
+            assert!(found.contains(&ws("manager-user")));
+            assert!(!found.contains(&ws("internal")));
+            assert!(!found.contains(&Row::Root("internal-project".into())));
+        }
     }
 
     #[test]

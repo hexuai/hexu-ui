@@ -25,6 +25,45 @@ fn atomicity_harness() -> (
     (state, cmd_rx, event_tx)
 }
 
+#[test]
+fn manager_workspace_identity_uses_rpc_ids_and_reserved_directory_components() {
+    let (mut state, _, _) = atomicity_harness();
+    for (id, path, internal) in [
+        ("canonical", "/daemon/plugin-data/manager/manager", true),
+        ("legacy", r"C:\daemon\plugin-data\paseo-manager\manager\", true),
+        ("user", "/repos/manager", false),
+        ("nested", "/repos/manager/manager", false),
+        ("child", "/daemon/plugin-data/manager/manager/checkout", false),
+        ("other-plugin", "/daemon/plugin-data/other/manager", false),
+    ] {
+        let project = crate::protocol::ProjectDescriptor {
+            project_id: id.into(),
+            project_display_name: "Manager".into(),
+            project_root_path: path.into(),
+            ..Default::default()
+        };
+        state.workspaces.insert(id.into(), WorkspaceDescriptor {
+            id: id.into(),
+            name: "Manager".into(),
+            project_root_path: Some(path.into()),
+            ..Default::default()
+        });
+        assert_eq!(state.is_internal_manager_workspace(id), internal, "{id}");
+        assert_eq!(state.is_internal_manager_project(&project), internal, "{id}");
+    }
+
+    state.manager.workspace_id = Some("from-reply".into());
+    state.manager.agent_id = Some("assistant".into());
+    assert!(state.is_internal_manager_workspace("from-reply"));
+    assert!(!state.is_internal_manager_workspace("from-agent"));
+    let snap = atomicity_agent("assistant", Some("from-agent"));
+    let entry = state.agent_entry(snap, None);
+    state.agents.insert("assistant".into(), entry);
+    assert!(state.is_internal_manager_workspace("from-reply"));
+    assert!(state.is_internal_manager_workspace("from-agent"));
+    assert!(!state.is_internal_manager_workspace("user"));
+}
+
 fn atomicity_agent(id: &str, ws_id: Option<&str>) -> AgentSnapshot {
     AgentSnapshot {
         id: id.into(),

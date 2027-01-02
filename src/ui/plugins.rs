@@ -227,6 +227,9 @@ pub fn show_tasks_list(ui: &mut Ui, state: &mut AppState) {
         if use_workspaces {
             let mut groups: [Vec<&str>; 4] = Default::default();
             for ws_id in &state.sorted_workspace_ids {
+                if state.is_internal_manager_workspace(ws_id) {
+                    continue;
+                }
                 let Some(ws) = state.workspaces.get(ws_id) else {
                     continue;
                 };

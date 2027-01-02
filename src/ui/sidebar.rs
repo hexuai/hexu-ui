@@ -139,6 +139,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         state.selected_workspace_id.hash(&mut h);
         state.selected_agent_id.hash(&mut h);
         state.workspaces_version.hash(&mut h);
+        state.manager_workspace_key().hash(&mut h);
         state.agents_version.hash(&mut h);
         state.provider_subagents_version.hash(&mut h);
         state.project_icons_version.hash(&mut h);
@@ -2593,11 +2594,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     super::ping::mark(ui, "sidebar.workspaces", rect.shrink2(Vec2::new(ROW_INSET_X, 0.0)));
     let cy = rect.center().y;
     let left = rect.left() + 16.0;
-    let total = if !state.workspaces.is_empty() {
-        state.sorted_workspace_ids.len()
-    } else {
-        state.listed_agent_ids.len()
-    };
+    let total = tree.total_workspaces();
     let count = if state.sidebar_filter.trim().is_empty() {
         total.to_string()
     } else {
@@ -2606,7 +2603,12 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     };
     let focus = state.active_focus_set();
     let count = match focus.filter(|_| state.sidebar_filter.trim().is_empty()) {
-        Some(set) => format!("{} of {total}", state.workspaces.values().filter(|ws| set.holds(ws)).count()),
+        Some(set) => {
+            let matching = state.workspaces.values()
+                .filter(|ws| !state.is_internal_manager_workspace(&ws.id) && set.holds(ws))
+                .count();
+            format!("{matching} of {total}")
+        }
         None => count,
     };
     let list_name = focus.map_or("Workspaces", |set| set.name.as_str()).to_owned();
@@ -6089,6 +6091,58 @@ mod tests {
     }
 
     #[test]
+    fn manager_workspace_is_hidden_from_sidebar_rows_and_badge() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.sidebar_grouping = crate::state::SidebarGrouping::ByProject;
+        for (id, path) in [
+            ("by-id", "/work/assistant"),
+            ("by-agent", "/work/office"),
+            ("by-path", "/custom/daemon/plugin-data/manager/manager"),
+            ("user", "/work/manager"),
+        ] {
+            state.workspaces.insert(id.into(), crate::protocol::WorkspaceDescriptor {
+                id: id.into(),
+                name: id.into(),
+                project_id: Some(id.into()),
+                project_display_name: Some(id.into()),
+                project_root_path: Some(path.into()),
+                workspace_directory: Some(path.into()),
+                ..Default::default()
+            });
+        }
+        state.pinned_ids.insert("by-id".into());
+        state.rebuild_sorted_workspaces();
+        let mut tree = SidebarTree::default();
+        let mut render = |state: &mut AppState, count: &str, visible: &[&str]| {
+            tree.ensure_fresh(state, false);
+            let mut actual: Vec<_> = tree.jump_targets().collect();
+            actual.sort_unstable();
+            assert_eq!(actual, visible);
+            assert!(!tree.rows().iter().any(|row| matches!(
+                &row.kind, SidebarRowKind::GroupHeader { label, .. } if label == "by-path"
+            )));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let palette = state.palette;
+                show_list_header(ui, state, &mut tree, &palette, true);
+            });
+            output.textures_delta.clear();
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(text) if text.galley.text() == count
+            )));
+        };
+        render(&mut state, "3 workspaces", &["by-agent", "by-id", "user"]);
+        state.manager.workspace_id = Some("by-id".into());
+        state.manager.agent_id = Some("assistant".into());
+        let snap = crate::protocol::AgentSnapshot {
+            id: "assistant".into(),
+            workspace_id: Some("by-agent".into()),
+            ..Default::default()
+        };
+        state.agents.insert(snap.id.clone(), crate::state::AgentEntry::from_snapshot(snap, None));
+        render(&mut state, "1 workspace", &["user"]);
+    }
+
+    #[test]
     fn pinned_manager_row_renders_at_top_and_updates_key_on_state_change() {
         let ctx = egui::Context::default();
         let mut state = AppState::new(
@@ -6142,6 +6196,41 @@ mod tests {
                 "Manager row must stay visible in view {view:?}"
             );
         }
+
+        // Click the pinned row with Manager's workspace excluded from the Workspaces tree.
+        let workspace_id = "manager-workspace";
+        let snap = crate::protocol::AgentSnapshot {
+            id: "assistant".into(),
+            workspace_id: Some(workspace_id.into()),
+            ..Default::default()
+        };
+        state.agents.insert(snap.id.clone(), crate::state::AgentEntry::from_snapshot(snap, None));
+        state.workspaces.insert(workspace_id.into(), crate::protocol::WorkspaceDescriptor {
+            id: workspace_id.into(),
+            name: "Internal office".into(),
+            ..Default::default()
+        });
+        state.workspaces.insert("user-workspace".into(), crate::protocol::WorkspaceDescriptor {
+            id: "user-workspace".into(),
+            name: "User workspace".into(),
+            workspace_directory: Some("/projects/user".into()),
+            ..Default::default()
+        });
+        state.manager.agent_id = Some("assistant".into());
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.selected_workspace_id = Some("user-workspace".into());
+        state.active_view = ActiveView::Settings;
+        let mut time = 0.0;
+        let texts = sidebar_menu_frame(&ctx, &mut state, &mut time, 1000.0, Vec::new());
+        let at = texts.iter()
+            .find_map(|(text, rect)| (text == "Jarvis").then_some(rect.center()))
+            .expect("pinned Manager row");
+        for event in pointer_click(at, egui::PointerButton::Primary) {
+            sidebar_menu_frame(&ctx, &mut state, &mut time, 1000.0, vec![event]);
+        }
+        assert!(state.is_manager_chat_selected());
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("user-workspace"));
 
         // Unpinning hides the top row.
         state.set_manager_pinned(false);
