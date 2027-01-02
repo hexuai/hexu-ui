@@ -1278,9 +1278,12 @@ impl AppState {
                                 proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
                             let mut schedule_signal = None;
                             let mut runtime_changed = false;
+                            let mut left = None;
                             if let Some(before) = self.agents.get(&snap.id) {
                                 let previous = &before.snapshot;
                                 runtime_changed = snap.provider != previous.provider || snap.model != previous.model;
+                                left = previous.workspace_id.clone()
+                                    .filter(|old| snap.workspace_id.as_ref().is_some_and(|new| new != old));
                                 snap.preserve_option_controls_from(previous);
                                 let was_running = previous.is_running();
                                 let was_waiting = waiting_background_work(previous);
@@ -1315,6 +1318,9 @@ impl AppState {
                                 });
                             }
                             self.agents.insert(id.clone(), entry);
+                            if let Some(workspace) = left {
+                                self.leave_workspace(&id, &workspace);
+                            }
                             if runtime_changed {
                                 self.fetched_agent_controls.remove(&snap_id);
                             }

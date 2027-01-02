@@ -77,6 +77,7 @@ enum Action {
     CloseRight(String),
     CloseLeft(String),
     Reload(String),
+    MoveToOwnWorkspace(String),
     CopyResumeCommand(String),
     Archive(String),
     CopyDirectory(String),
@@ -2322,6 +2323,9 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
                 state.show_toast(Toast::working("Reloading the agent"));
             }
         }
+        Some(Action::MoveToOwnWorkspace(agent_id)) => {
+            state.ask_or_warn(Ask::MoveToOwnWorkspace { agent_id }, "Agent not moved");
+        }
         Some(Action::CopyResumeCommand(command)) => {
             crate::clipboard::write_clipboard_text(ui.ctx(), &command);
             state.show_toast(Toast::done("Copied resume command"));
@@ -3320,6 +3324,9 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     }
     if group_id.is_some() && row(ui, Icon::Unlink, "Remove from group", "", false) {
         action = Some(Action::RemoveFromGroup(id.clone()));
+    }
+    if state.can_move_to_own_workspace(&id) && row(ui, Icon::FolderOutput, "Move to own workspace", "", false) {
+        action = Some(Action::MoveToOwnWorkspace(id.clone()));
     }
 
     if crate::transcript_export::SUPPORTED

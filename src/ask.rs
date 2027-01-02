@@ -118,6 +118,8 @@ pub enum Ask {
     Rename { target: RenameTarget, name: String },
     /// Restarts the process of an agent and reads its transcript again.
     ReloadAgent { agent_id: String },
+    /// Gives a running agent a new workspace at the folder of the one it leaves.
+    MoveToOwnWorkspace { agent_id: String },
     /// Marks every agent of a workspace as read.
     MarkWorkspaceRead { workspace_id: String },
     MarkWorkspaceUnread { workspace_id: String },

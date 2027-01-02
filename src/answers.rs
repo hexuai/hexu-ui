@@ -471,6 +471,12 @@ impl AppState {
                 }
                 Err(reason) => self.show_toast(Toast::failed("Agent not reloaded").detail(reason)),
             },
+            Ask::MoveToOwnWorkspace { agent_id } => match output {
+                // A split shows it next to the tabs it left.
+                Ok(_) if self.agents.contains_key(&agent_id) => self.unsplit_all(Some(agent_id)),
+                Ok(_) => {}
+                Err(reason) => self.show_toast(Toast::failed("Agent not moved").detail(reason)),
+            },
             // The daemon sends the new status of the workspace by itself.
             Ask::MarkWorkspaceRead { .. } => {
                 let failed = output.and_then(|answer| {

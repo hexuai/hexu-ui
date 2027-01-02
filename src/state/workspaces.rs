@@ -348,7 +348,9 @@ impl AppState {
     pub(super) fn indexed_agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
         self.active_agent_by_workspace
             .get(workspace_id)
-            .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
+            .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && !self.closed_tabs.contains(*id))
+            // It may have moved to another workspace.
+            .filter(|id| self.agents.get(*id).is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(workspace_id)))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))
     }

@@ -17,6 +17,7 @@ fn connect(state: &mut AppState) -> UnboundedReceiver<UiCommand> {
         fs_entry_duplicate: true,
         checkout_discard_changes: true,
         workspace_mark_unread: true,
+        agent_workspace_move: true,
         ..Default::default()
     };
     state.connection = ConnectionState::Connected(ServerInfo { features, ..Default::default() });
@@ -28,6 +29,7 @@ fn asks(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<Ask> {
         .filter_map(|cmd| match cmd {
             UiCommand::Ask(
                 ask @ (Ask::ReloadAgent { .. }
+                | Ask::MoveToOwnWorkspace { .. }
                 | Ask::MarkWorkspaceRead { .. }
                 | Ask::MarkWorkspaceUnread { .. }
                 | Ask::ChangeFile { .. }),
@@ -114,6 +116,40 @@ fn an_agent_tab_offers_its_resume_command_and_a_reload() {
     let at = place(&ctx, &mut state, "First");
     let labels = open_menu(&ctx, &mut state, at);
     assert!(!has(&labels, "Close tabs to the left") && has(&labels, "Close tabs to the right"), "{labels:?}");
+}
+
+#[test]
+fn an_agent_tab_offers_a_workspace_of_its_own_only_when_it_can_move() {
+    const MOVE: &str = "Move to own workspace";
+    let (ctx, mut state) = state_with_tabs(2);
+    state.config.animate_interface = false;
+    state.show_left_sidebar = false;
+    let mut sent = connect(&mut state);
+    let ids = state.workspace_tabs();
+    for (id, title) in ids.iter().zip(["First", "Second"]) {
+        let snapshot = &mut state.agents.get_mut(id).unwrap().snapshot;
+        snapshot.title = Some(title.into());
+        snapshot.workspace_id = Some("w".into());
+    }
+    state.rebuild_sorted_agents();
+    state.select_agent(ids[0].clone());
+    let at = place(&ctx, &mut state, "Second");
+    assert!(has(&open_menu(&ctx, &mut state, at), MOVE));
+    pick(&ctx, &mut state, MOVE);
+    assert_eq!(asks(&mut sent), [Ask::MoveToOwnWorkspace { agent_id: ids[1].clone() }]);
+
+    let ConnectionState::Connected(info) = &mut state.connection else { unreachable!() };
+    info.features.agent_workspace_move = false;
+    let labels = open_menu(&ctx, &mut state, at);
+    assert!(has(&labels, "Copy ID") && !has(&labels, MOVE), "an older daemon: {labels:?}");
+
+    connect(&mut state);
+    assert!(state.can_move_to_own_workspace(&ids[1]));
+    let parent = [("paseo.parent-agent-id".to_owned(), ids[0].clone())];
+    state.agents.get_mut(&ids[1]).unwrap().snapshot.labels = Some(parent.into());
+    state.rebuild_sorted_agents();
+    assert!(!state.can_move_to_own_workspace(&ids[1]), "a subagent stays with its parent");
+    assert!(!state.can_move_to_own_workspace(&ids[0]), "only its own subagent is left with it");
 }
 
 #[test]
