@@ -231,6 +231,7 @@ struct Scan {
     crashes: BTreeMap<String, (i64, u32)>,
     journal_time: i64,
     schema: u8,
+    last_daemon_log: i64,
     daemon: Option<DaemonRun>,
     #[serde(skip)]
     restart_pending: bool,
@@ -244,10 +245,16 @@ impl Scan {
         self.findings.retain_mut(|finding| {
             finding.daemon_log = matches!(finding.component, Component::HexuPaseo | Component::HexuServer);
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&finding.detail) {
-                if external_mcp_startup(&value, &finding.message) {
+                finding.daemon_log |= value["daemonVersion"].is_string();
+                if finding.daemon_log && noisy_daemon_message(&value, &finding.message) {
                     return false;
                 }
-                finding.daemon_log |= value["daemonVersion"].is_string();
+                if plugin_stderr(&value)
+                    && value["level"].as_i64().is_some_and(|level| (1..40).contains(&level))
+                    && !plugin_diagnostic(&finding.message)
+                {
+                    return false;
+                }
                 finding.daemon_pid = log_pid(&value).filter(|_| finding.daemon_log);
             }
             true
@@ -259,6 +266,42 @@ impl Scan {
         self.findings
             .retain(|finding| !finding.daemon_log || daemon.includes(finding.daemon_pid, finding.latest));
         self.daemon = Some(daemon);
+    }
+
+    fn observe_daemon_log(&mut self, lines: &str, now: i64, live_run: bool) {
+        let Some((at, pid)) = lines
+            .lines()
+            .filter_map(|line| {
+                if line.len() > 32 * 1024 || !line.trim_start().starts_with('{') {
+                    return None;
+                }
+                let value: serde_json::Value = serde_json::from_str(line).ok()?;
+                value["daemonVersion"].as_str()?;
+                let at = log_time_ms(&value)?;
+                ((now - RECENT..=now).contains(&at.div_euclid(1000))).then_some((at, log_pid(&value)?))
+            })
+            .filter(|(at, _)| *at > self.last_daemon_log)
+            .max_by_key(|(at, _)| *at)
+        else {
+            return;
+        };
+        if !live_run
+            && self.daemon.as_ref().is_none_or(|run| {
+                Some(pid) != run.worker_pid.or(run.pid)
+                    && run
+                        .worker_started
+                        .or(run.started)
+                        .is_none_or(|started| at.div_euclid(1000) >= started)
+            })
+        {
+            self.set_daemon(DaemonRun {
+                pid: None,
+                worker_pid: Some(pid),
+                started: None,
+                worker_started: None,
+            });
+        }
+        self.last_daemon_log = at.max(self.last_daemon_log);
     }
 
     fn record(&mut self, entry: Entry, count: u32, now: i64) {
@@ -444,11 +487,23 @@ struct Entry {
     daemon_log: bool,
 }
 
-fn time(value: &serde_json::Value) -> Option<i64> {
+fn time_ms(value: &serde_json::Value) -> Option<i64> {
     value
         .as_i64()
-        .map(|at| if at > 10_000_000_000 { at / 1000 } else { at })
-        .or_else(|| value.as_str()?.parse::<jiff::Timestamp>().ok().map(|at| at.as_second()))
+        .map(|at| {
+            if at > 10_000_000_000 {
+                at
+            } else {
+                at.saturating_mul(1000)
+            }
+        })
+        .or_else(|| {
+            value
+                .as_str()?
+                .parse::<jiff::Timestamp>()
+                .ok()
+                .map(|at| at.as_millisecond())
+        })
 }
 
 /// Reads logger levels from the prefix rather than from arbitrary words in an info message.
@@ -491,6 +546,65 @@ fn component(label: &str) -> Option<Component> {
     }
 }
 
+fn noisy_daemon_message(value: &serde_json::Value, message: &str) -> bool {
+    match message {
+        "ws_control_rpc_received"
+        | "Restart requested via websocket"
+        | "Provider override matches no registered provider" => true,
+        "relay_data_disconnected" => {
+            value["code"].as_u64() == Some(1001) && value["reason"].as_str() == Some("Client disconnected")
+        }
+        "relay_e2ee_handshake_failed" => {
+            value["err"]["message"].as_str() == Some("Connection closed during handshake: 1001 Client disconnected")
+        }
+        "Git worktree discovery failed; treating directory as non-Git" => {
+            value["err"]["code"].as_str() == Some("ENOENT")
+                && value["cwd"].as_str().is_some_and(|cwd| {
+                    let path = Path::new(cwd);
+                    path.is_absolute()
+                        && fs::metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                })
+        }
+        _ => external_mcp_startup(value, message),
+    }
+}
+
+fn plugin_stderr(value: &serde_json::Value) -> bool {
+    value["stream"].as_str() == Some("stderr")
+        && ["pluginId", "plugin_id"]
+            .iter()
+            .any(|key| value[*key].as_str().is_some_and(|id| !id.is_empty()))
+}
+
+fn plugin_diagnostic(message: &str) -> bool {
+    let message = message.trim_start();
+    let body = message
+        .strip_prefix('[')
+        .and_then(|text| text.split_once("] "))
+        .map_or(message, |(_, body)| body);
+    if [message, body].into_iter().any(|text| plain_level(text).is_some()) {
+        return true;
+    }
+    let lower = body.to_ascii_lowercase();
+    if matches!(
+        lower.split_ascii_whitespace().next(),
+        Some("info" | "info:" | "debug" | "debug:" | "trace" | "trace:")
+    ) {
+        return false;
+    }
+    lower.starts_with("could not ")
+        || lower.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|word| {
+            matches!(
+                word,
+                "error" | "failed" | "failure" | "panic" | "panicked" | "crash" | "crashed" | "exception" | "uncaught"
+            ) || word.ends_with("error") && word.len() > "error".len()
+        })
+}
+
+fn log_time_ms(value: &serde_json::Value) -> Option<i64> {
+    time_ms(&value["time"]).or_else(|| time_ms(&value["timestamp"]))
+}
+
 fn external_mcp_startup(value: &serde_json::Value, message: &str) -> bool {
     let Some(name) = value["serverName"]
         .as_str()
@@ -500,8 +614,7 @@ fn external_mcp_startup(value: &serde_json::Value, message: &str) -> bool {
         return false;
     };
     // Runtime-injected MCP servers use reserved names.
-    !matches!(name, "hexu" | "paseo")
-        && matches!(message, "Codex MCP server startup failed" | "MCP handshake failed")
+    !matches!(name, "hexu" | "paseo") && matches!(message, "Codex MCP server startup failed" | "MCP handshake failed")
 }
 
 fn log_pid(value: &serde_json::Value) -> Option<u32> {
@@ -525,19 +638,13 @@ fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
             .as_str()
             .or_else(|| value["plugin_id"].as_str())
             .unwrap_or_default();
-        let stderr = !plugin.is_empty() && value["stream"].as_str() == Some("stderr");
+        let stderr = plugin_stderr(&value);
         let message = if stderr { &value["message"] } else { &value["msg"] };
         let message = message.as_str().or_else(|| value["message"].as_str())?;
-        if daemon_log && external_mcp_startup(&value, message.trim()) {
+        if daemon_log && noisy_daemon_message(&value, message.trim()) {
             return None;
         }
-        if stderr
-            && level < 40
-            && matches!(
-                message.trim_start().split_ascii_whitespace().next(),
-                Some("DEBUG" | "TRACE" | "INFO" | "[DEBUG]" | "[TRACE]" | "[INFO]")
-            )
-        {
+        if stderr && (1..40).contains(&level) && !plugin_diagnostic(message) {
             return None;
         }
         let severity = match level {
@@ -562,7 +669,7 @@ fn parse(line: &str, fallback: Component, at: i64) -> Option<Entry> {
             message.trim().to_owned(),
             plugin.to_owned(),
             origin,
-            time(&value["time"]).or_else(|| time(&value["timestamp"])).unwrap_or(at),
+            log_time_ms(&value).map_or(at, |at| at.div_euclid(1000)),
             log_pid(&value),
         )
     } else {
@@ -675,17 +782,23 @@ fn installed_restart_pending(
     let Some(new) = tag.as_deref().or(installed_tag).and_then(server_release) else {
         return false;
     };
-    let running_dir = daemon.executable.as_deref().and_then(|exe| Path::new(exe).parent());
+    let worker = daemon.worker.as_ref();
+    let worker_exe = worker.and_then(|worker| worker.executable.as_deref());
+    let running_dir = worker_exe
+        .or(daemon.executable.as_deref())
+        .and_then(|exe| Path::new(exe).parent());
     let running_tag = running_dir.and_then(release_tag);
-    if let Some(old) = daemon
-        .hexu_tag
-        .as_deref()
+    let reported_tag = if worker_exe.is_some() {
+        worker.and_then(|worker| worker.hexu_tag.as_deref())
+    } else {
+        daemon.hexu_tag.as_deref()
+    };
+    if let Some(old) = reported_tag
         .and_then(server_release)
         .or_else(|| running_tag.as_deref().and_then(server_release))
     {
         return new.cmp_precedence(&old).is_gt();
     }
-
     // Older daemons may have no release tag. A later install in a different
     // managed release directory is evidence that the service missed that update.
     let Some(root) = installed.parent().and_then(|path| path.canonicalize().ok()) else {
@@ -701,7 +814,10 @@ fn installed_restart_pending(
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
-    match (modified, unix_timestamp(daemon.started_at.as_deref())) {
+    let started = worker
+        .and_then(|worker| worker.started_at.as_deref())
+        .or(daemon.started_at.as_deref());
+    match (modified, unix_timestamp(started)) {
         (Some(modified), Some(started)) => modified.as_secs() as i64 > started,
         _ => false,
     }
@@ -729,6 +845,7 @@ impl Sources {
 
     fn scan(&mut self, scan: &mut Scan, now: i64) {
         scan.migrate();
+        let mut live_run = false;
         if let Some(status) = crate::hexu_cli::local_service_status() {
             self.status_path = status.daemon.as_ref().and_then(|daemon| {
                 daemon
@@ -749,11 +866,13 @@ impl Sources {
                 .is_some_and(|daemon| installed_restart_pending(&installed, status.tag.as_deref(), daemon));
             if let Some(daemon) = status.daemon.as_ref().and_then(DaemonRun::from_status) {
                 scan.set_daemon(daemon);
+                live_run = true;
             }
         }
         scan.findings.retain(|entry| entry.latest >= now - RECENT);
         let root = self.ui.parent().unwrap_or(&self.ui);
         let mut paths = BTreeMap::new();
+        let mut primary_daemon_log = None;
         for path in [
             self.status_path.clone(),
             self.daemon.as_ref().map(|dir| dir.join("daemon.log")),
@@ -764,6 +883,7 @@ impl Sources {
         .flatten()
         {
             if let Ok(path) = path.canonicalize() {
+                primary_daemon_log.get_or_insert_with(|| path.clone());
                 paths.insert(path, Component::HexuPaseo);
             }
         }
@@ -785,6 +905,8 @@ impl Sources {
         }
         let mut latest_daemon = 0;
         scan.tails.retain(|path, _| paths.contains_key(path));
+        let mut paths: Vec<_> = paths.into_iter().collect();
+        paths.sort_by_key(|(path, _)| Some(path) != primary_daemon_log.as_ref());
         for (path, component) in paths {
             let Ok(meta) = fs::metadata(&path) else { continue };
             if !meta.is_file() {
@@ -801,7 +923,11 @@ impl Sources {
             let Ok(bytes) = tail(&path, scan.tails.entry(path.clone()).or_default(), &meta) else {
                 continue;
             };
-            for line in String::from_utf8_lossy(&bytes).lines() {
+            let lines = String::from_utf8_lossy(&bytes);
+            if Some(&path) == primary_daemon_log.as_ref() {
+                scan.observe_daemon_log(&lines, now, live_run);
+            }
+            for line in lines.lines() {
                 if let Some(entry) = parse(line, component, at) {
                     scan.record(entry, 1, now);
                 }
@@ -1069,7 +1195,8 @@ mod tests {
             "worker_pid": 21,
             "started_at": started_at,
             "worker": { "started_at": worker_started_at },
-        })).unwrap();
+        }))
+        .unwrap();
         scan.set_daemon(DaemonRun::from_status(&status).unwrap());
         record(&mut scan, 20, NOW + 1);
         record(&mut scan, 21, NOW - 1);
@@ -1118,6 +1245,12 @@ mod tests {
             assert!(!installed_restart_pending(&installed, None, &daemon));
         }
         daemon.hexu_tag = None;
+        daemon.worker = Some(crate::hexu_cli::DaemonWorkerStatus {
+            executable: Some(installed.join("hexu-paseo-worker").to_string_lossy().into_owned()),
+            ..Default::default()
+        });
+        assert!(!installed_restart_pending(&installed, None, &daemon));
+        daemon.worker = None;
         daemon.running = false;
         assert!(!installed_restart_pending(&installed, None, &daemon));
         daemon.running = true;
@@ -1131,6 +1264,132 @@ mod tests {
         daemon.executable = Some(installed.join("hexu-server").to_string_lossy().into_owned());
         assert!(!installed_restart_pending(&installed, None, &daemon));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn daemon_audit_and_environment_noise_is_also_removed_from_saved_findings() {
+        use serde_json::json;
+
+        let root = std::env::temp_dir().join(format!("hexu-missing-worktree-{}", crate::browser::new_uuid_v4()));
+        fs::create_dir(&root).unwrap();
+        let worktree = |code, cwd: &Path| {
+            json!({
+                "msg": "Git worktree discovery failed; treating directory as non-Git",
+                "cwd": cwd, "err": {"code": code}
+            })
+        };
+        let mut scan = Scan::default();
+        for (line, noise) in [
+            (
+                json!({"msg":"ws_control_rpc_received","requestType":"restart_server_request"}),
+                true,
+            ),
+            (json!({"msg":"Restart requested via websocket"}), true),
+            (json!({"msg":"Provider override matches no registered provider"}), true),
+            (
+                json!({"msg":"relay_data_disconnected","code":1001,"reason":"Client disconnected"}),
+                true,
+            ),
+            (
+                json!({"msg":"relay_e2ee_handshake_failed","err":{"message":"Connection closed during handshake: 1001 Client disconnected"}}),
+                true,
+            ),
+            (worktree("ENOENT", &root.join("deleted")), true),
+            (worktree("ENOENT", &root), false),
+            (worktree("EACCES", &root.join("deleted")), false),
+            (
+                json!({"msg":"relay_data_disconnected","code":1006,"reason":"Client disconnected"}),
+                false,
+            ),
+            (
+                json!({"msg":"relay_e2ee_handshake_failed","err":{"message":"Invalid handshake key"}}),
+                false,
+            ),
+            (json!({"msg":"ws_slow_request"}), false),
+            (
+                json!({"msg":"Error handling message","err":{"message":"Timed out waiting for plugin to start"}}),
+                false,
+            ),
+        ] {
+            let mut line = line;
+            line["level"] = if line["msg"] == "Error handling message" {
+                50.into()
+            } else {
+                40.into()
+            };
+            line["daemonVersion"] = "0.23.3".into();
+            let detail = line.to_string();
+            assert_eq!(parse(&detail, Component::HexuPaseo, NOW).is_none(), noise, "{detail}");
+            scan.findings.push(Finding {
+                component: Component::HexuPaseo,
+                plugin: String::new(),
+                message: line["msg"].as_str().unwrap().into(),
+                detail,
+                count: 1,
+                latest: NOW,
+                daemon_pid: None,
+                daemon_log: false,
+                warning: 1,
+                error: 0,
+            });
+        }
+        scan.migrate();
+        assert_eq!(scan.snapshot().badge.warnings, 6);
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn plugin_info_stderr_requires_a_diagnostic() {
+        for (message, actionable) in [
+            (
+                "[Paseo Subscriptions] no account uses this profile so it is left alone. If accounts are missing, restore state.json; otherwise sign them out and delete them yourself.",
+                false,
+            ),
+            ("[subscriptions] Could not read provider config", true),
+            ("[subscriptions] Refresh failed", true),
+            ("[subscriptions] TypeError: invalid account", true),
+            ("[subscriptions] INFO This is an error-handling tutorial", false),
+            ("[subscriptions] ERROR unable to start", true),
+        ] {
+            let line = serde_json::json!({
+                "level": 30, "msg": "Plugin output", "stream": "stderr",
+                "pluginId": "subscriptions", "message": message,
+            });
+            assert_eq!(
+                parse(&line.to_string(), Component::HexuPaseo, NOW).is_some(),
+                actionable,
+                "{message}"
+            );
+        }
+        let warning = r#"{"level":40,"msg":"Plugin output","stream":"stderr","pluginId":"subscriptions","message":"Check your settings"}"#;
+        assert!(parse(warning, Component::HexuPaseo, NOW).is_some());
+    }
+
+    #[test]
+    fn the_primary_log_can_detect_rollover_without_cli_status() {
+        let line = |pid, millis, level| {
+            serde_json::json!({
+                "pid": pid, "time": NOW * 1000 + millis,
+                "daemonVersion": "0.23.3", "level": level, "msg": "Client error"
+            })
+            .to_string()
+        };
+        let old = line(20, 10, 50);
+        let startup = line(21, 20, 30);
+        let mut scan = Scan::default();
+        scan.observe_daemon_log(&old, NOW, false);
+        scan.record(parse(&old, Component::HexuPaseo, NOW).unwrap(), 1, NOW);
+        assert_eq!(scan.snapshot().badge.errors, 1);
+
+        // Informational records update the process identity without adding a finding.
+        scan.observe_daemon_log(&format!("{startup}\n{old}"), NOW, false);
+        assert!(scan.findings.is_empty());
+        scan.observe_daemon_log(&old, NOW, false);
+        scan.record(parse(&old, Component::HexuPaseo, NOW).unwrap(), 1, NOW);
+        let current = line(21, 30, 50);
+        scan.record(parse(&current, Component::HexuPaseo, NOW).unwrap(), 1, NOW);
+        assert_eq!(scan.snapshot().badge.errors, 1);
+        assert_eq!(scan.findings[0].daemon_pid, Some(21));
     }
 
     #[test]

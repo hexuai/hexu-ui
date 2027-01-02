@@ -411,6 +411,10 @@ pub struct DaemonStatus {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct DaemonWorkerStatus {
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default, alias = "hexuTag")]
+    pub hexu_tag: Option<String>,
     #[serde(default, alias = "startedAt")]
     pub started_at: Option<String>,
 }
