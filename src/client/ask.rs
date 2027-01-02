@@ -136,6 +136,11 @@ impl Ask {
                 "workspaceId": id,
                 "title": name,
             }),
+            Self::Rename { target: RenameTarget::Project(id), name } => json!({
+                "type": "project.rename.request",
+                "projectId": id,
+                "customName": name,
+            }),
             Self::Rename { target: RenameTarget::Terminal(id), name } => json!({
                 "type": "terminal.rename.request",
                 "terminalId": id,
@@ -371,6 +376,10 @@ mod tests {
         assert_eq!(
             rename(RenameTarget::Workspace("w".into())),
             json!({"type":"workspace.title.set.request", "requestId":"r1", "workspaceId":"w", "title":"Plan"})
+        );
+        assert_eq!(
+            rename(RenameTarget::Project("p".into())),
+            json!({"type":"project.rename.request", "requestId":"r1", "projectId":"p", "customName":"Plan"})
         );
     }
 

@@ -144,6 +144,53 @@ fn a_workspace_row_copies_its_branch_and_changes_its_read_mark() {
     ]);
 }
 
+#[test]
+fn a_project_header_offers_what_applies_to_the_project() {
+    use crate::ask::RenameTarget;
+
+    let (ctx, mut state) = state_with_workspaces();
+    let mut sent = connect(&mut state);
+    for (id, name) in [("w0", "Main"), ("w1", "Docs")] {
+        let ws = state.workspaces.get_mut(id).unwrap();
+        ws.project_id = Some("shared".into());
+        ws.project_display_name = Some("Shared".into());
+        ws.project_root_path = Some("/w/shared".into());
+        ws.name = name.into();
+    }
+    state.project_by_root.insert("/w/shared".into(), "shared".into());
+    state.collapsed_groups.insert("prj:shared".into());
+    state.sidebar_tree.mark_dirty();
+    run_pass(&ctx, &mut state, Vec::new());
+
+    let at = place(&ctx, &mut state, "Shared");
+    let labels = open_menu(&ctx, &mut state, at);
+    for label in ["Rename", "New workspace", "Copy path", "Copy ID", "Focus sets", "Remove project"] {
+        assert!(has(&labels, label), "missing {label:?} in {labels:?}");
+    }
+    assert_eq!(pick(&ctx, &mut state, "Copy ID"), ["shared"]);
+
+    open_menu(&ctx, &mut state, at);
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("Renamed".into())]);
+    run_pass(&ctx, &mut state, key_press(Key::Enter));
+    let ask = std::iter::from_fn(|| sent.try_recv().ok())
+        .find_map(|cmd| match cmd {
+            UiCommand::Ask(ask @ Ask::Rename { .. }) => Some(ask),
+            _ => None,
+        })
+        .expect("a rename");
+    assert_eq!(ask, Ask::Rename { target: RenameTarget::Project("shared".into()), name: "Renamed".into() });
+    state.take_answer(ask, Ok(serde_json::json!({ "accepted": true })));
+    place(&ctx, &mut state, "Renamed");
+
+    // The main workspace is below the folded header, with the whole menu of a workspace.
+    let at = place(&ctx, &mut state, "Main");
+    let labels = open_menu(&ctx, &mut state, at);
+    for label in ["New agent in workspace", "Pin workspace", "Copy ID", "Archive workspace"] {
+        assert!(has(&labels, label), "missing {label:?} in {labels:?}");
+    }
+    assert!(!has(&labels, "Docs"), "{labels:?}");
+}
+
 fn with_files() -> (egui::Context, AppState, UnboundedReceiver<UiCommand>) {
     let (ctx, mut state) = super::test_ctx_and_state();
     state.config.animate_interface = false;

@@ -3497,7 +3497,12 @@ fn draw_row(
                 )
             });
             if project_root.is_some() || reorder.is_some() {
+                let project_id = project_root.as_ref().and_then(|dir| state.project_by_root.get(dir.trim_end_matches('/')));
                 context_menu(&resp, |ui| {
+                    if let Some(id) = project_id {
+                        let target = RenameTarget::Project(id.clone());
+                        actions.rename = super::workspace_tab::rename_menu(ui, state, &resp, target, label);
+                    }
                     if let Some(project) = &reorder {
                         project_order_menu(ui, p, project, actions);
                     }
@@ -3510,8 +3515,14 @@ fn draw_row(
                     if menu_row(ui, p, copy_row).clicked() {
                         actions.copy_dir = Some(dir.clone());
                     }
+                    if let Some(id) = project_id {
+                        let row = MenuRow { icon: Some(Icon::Copy), label: "Copy ID", ..Default::default() };
+                        if menu_row(ui, p, row).clicked() {
+                            actions.copy_id = Some(id.clone());
+                        }
+                    }
                     open_folder_row(ui, state, p, dir, actions);
-                    if let Some(id) = state.project_by_root.get(dir.trim_end_matches('/')) {
+                    if let Some(id) = project_id {
                         focus_set_rows(ui, state, p, label, id, actions);
                         menu_separator(ui, p);
                         let remove_row = MenuRow {

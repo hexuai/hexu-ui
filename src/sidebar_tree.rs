@@ -268,6 +268,8 @@ pub struct SidebarTree {
     /// Cached vertical row layout for O(log R) viewport binary search.
     layout: Option<SidebarLayout>,
     reorder: ReorderRows,
+    /// IDs of the [`main_workspaces`], which neither a folded project nor a bundle in it hides.
+    mains: HashSet<String>,
 }
 
 impl SidebarTree {
@@ -659,6 +661,7 @@ impl SidebarTree {
         self.project_parents.clear();
         self.ws_group_ranges.clear();
         self.layout = None;
+        self.mains = main_workspaces(state);
 
         let has_workspaces = !state.workspaces.is_empty() || !state.empty_projects.is_empty() || !others.is_empty();
         if has_workspaces || state.host_empty_projects().next().is_some() || !state.lists_current_host() {
@@ -1144,6 +1147,11 @@ impl SidebarTree {
             first_section = false;
             if collapsed {
                 hidden_above_depth = Some(depth);
+                // Without a range for updates in place: a new name can make another one the main one.
+                if let Some(main) = proj.item_ids.iter().find(|(id, _)| self.mains.contains(*id)) {
+                    let identity = Some((id_color, id_char));
+                    self.push_workspace_rows(state, &[*main], Naming::Header, depth.saturating_add(1), Some(false), identity);
+                }
                 continue;
             }
             self.push_hosts(
@@ -1308,9 +1316,13 @@ impl SidebarTree {
         let bundled = if state.config.bundle_workspaces && !state.combines_hosts() && state.sidebar_filter.trim().is_empty() {
             let names: Vec<(&str, &str)> = ids
                 .iter()
-                .map(|(_, ws)| {
+                .map(|(id, ws)| {
                     ws.map_or(("", ""), |ws| {
-                        (ws.effective_project_name(), ws.sidebar_name(state.config.workspace_names))
+                        // No bundle takes a workspace of this name. Across projects, where each has one,
+                        // the main ones can share a name.
+                        let is_main = naming == Naming::Header && self.mains.contains(*id);
+                        let name = if is_main { "main" } else { ws.sidebar_name(state.config.workspace_names) };
+                        (ws.effective_project_name(), name)
                     })
                 })
                 .collect();
@@ -1928,6 +1940,25 @@ fn project_dir<'a>(state: &AppState, root: &'a str) -> Cow<'a, str> {
     // Two users of the open host can have a folder of that name. Their projects stay apart.
     let is_taken = state.project_by_root.keys().any(|other| other != root && below_home(other) == Some(rest));
     if is_taken { Cow::Borrowed(root) } else { home_relative_key(root) }
+}
+
+/// The main workspace of each project: the one in the project's own folder that is named main or
+/// master, or else the oldest there. Workspaces take the title of their first task, so a name
+/// alone does not tell.
+fn main_workspaces(state: &AppState) -> HashSet<String> {
+    let mut mains = HashMap::new();
+    for ws in state.workspaces.values() {
+        let Some(root) = ws.project_root_path.as_deref().filter(|root| !root.is_empty()) else {
+            continue;
+        };
+        if ws.is_worktree() || normalize_folder_path_cow(ws.directory()) != normalize_folder_path_cow(root) {
+            continue;
+        }
+        let project = ws.project_id.as_deref().filter(|id| !id.is_empty()).unwrap_or(root);
+        let rank = (!ws.is_main(), ws.created_at.as_deref(), ws.id.as_str());
+        mains.entry(project).and_modify(|best| *best = rank.min(*best)).or_insert(rank);
+    }
+    mains.into_values().map(|(_, _, id)| id.to_owned()).collect()
 }
 
 fn workspace_collapse_key<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> Cow<'a, str> {
@@ -2710,7 +2741,7 @@ mod tests {
         state.sidebar_filter.clear();
 
         state.collapsed_groups.insert("~/gust".into());
-        assert_eq!(outline(&state), ["gust · x570", "# gust 4", "Solo"]);
+        assert_eq!(outline(&state), ["gust · x570", "# gust 4", " Cache", "Solo"], "the main workspace of the open host stays");
         state.collapsed_groups.clear();
 
         state.config.sidebar.all_hosts = false;
@@ -2877,6 +2908,45 @@ mod tests {
     }
 
     #[test]
+    fn a_folded_project_still_shows_its_main_workspace() {
+        let mut state = make_named_state(&[("Cad", "Docs"), ("Cad", "Main"), ("Cad", "Tools")]);
+        state.collapsed_groups.insert("prj:id_Cad".into());
+        assert_eq!(outline(&state), ["# Cad 3", " Main"]);
+
+        // After a first task has given it a title, the oldest checkout of the project is the main one.
+        for (id, name, created) in [("Cad/Docs", "Docs", "03"), ("Cad/Main", "Fix login", "02"), ("Cad/Tools", "Tools", "01")] {
+            let ws = state.workspaces.get_mut(id).unwrap();
+            ws.name = name.into();
+            ws.created_at = Some(format!("2026-01-{created}T00:00:00Z"));
+        }
+        state.workspaces.get_mut("Cad/Tools").unwrap().workspace_kind = "worktree".into();
+        assert_eq!(outline(&state), ["# Cad 3", " Fix login"]);
+
+        // A pinned one is in its own section, and no other takes its place.
+        state.toggle_workspace_pin("Cad/Main".into());
+        assert_eq!(outline(&state), ["# Pinned 1", " Fix login", "# Cad 2"]);
+        state.toggle_workspace_pin("Cad/Main".into());
+
+        // Folders below the project have no main one.
+        for ws in state.workspaces.values_mut() {
+            ws.workspace_directory = Some(format!("/home/u/Cad/{}", ws.id));
+        }
+        assert_eq!(outline(&state), ["# Cad 3"]);
+    }
+
+    #[test]
+    fn a_bundle_leaves_the_main_workspace_out() {
+        let mut state = make_named_state(&[
+            ("Data", "Films: Flora"), ("Data", "Films: Look"), ("Data", "Films: Shore"), ("Data", "Films: Waves"),
+        ]);
+        state.workspaces.get_mut("Data/Films: Look").unwrap().created_at = Some("2026-01-01T00:00:00Z".into());
+        for id in ["Data/Films: Flora", "Data/Films: Shore", "Data/Films: Waves"] {
+            state.workspaces.get_mut(id).unwrap().created_at = Some("2026-01-02T00:00:00Z".into());
+        }
+        assert_eq!(outline(&state), ["# Data 4", " + Films 3", " Films: Look"]);
+    }
+
+    #[test]
     fn each_word_of_the_filter_can_match_something_else() {
         let mut state = make_named_state(&[("Holiday", "Films: Shore"), ("Holiday", "Music"), ("Guild", "Films")]);
         state.sidebar_filter = "holiday films".into();
@@ -2948,6 +3018,9 @@ mod tests {
         let mut state = make_named_state(&[
             ("Data", "Films: Flora"), ("Data", "Films: Look"), ("Data", "Films: Shore"), ("Data", "Music"),
         ]);
+        for ws in state.workspaces.values_mut().filter(|ws| ws.name != "Music") {
+            ws.workspace_kind = "worktree".into();
+        }
         assert_eq!(outline(&state), ["# Data 4", " + Films 3", " Music"]);
         state.collapsed_groups.insert("bundle:prj:id_Data:Films".into());
         assert_eq!(outline(&state), ["# Data 4", " + Films 3", "  Flora", "  Look", "  Shore", " Music"]);
@@ -3071,9 +3144,9 @@ mod tests {
         assert_eq!(tree.reorder.groups[1].end, 4);
         state.collapsed_groups.insert("prj:id_App".into());
         state.project_order.pinned.insert("prj:id_Lib".into());
-        assert_eq!(outline(&state), ["Lib", "# App 2", "Bot"]);
+        assert_eq!(outline(&state), ["Lib", "# App 2", " Main", "Bot"]);
         state.project_order.pinned.clear();
-        assert_eq!(outline(&state), ["# App 3", "Bot"]);
+        assert_eq!(outline(&state), ["# App 3", " Main", "Bot"]);
     }
 
     #[test]
@@ -3086,7 +3159,7 @@ mod tests {
         };
         assert_eq!(targets(&state), ["A/Zoo", "B/Main", "C/Extra", "C/Main"]);
         state.collapsed_groups.insert("prj:id_C".into());
-        assert_eq!(targets(&state), ["A/Zoo", "B/Main"], "a folded row has no number");
+        assert_eq!(targets(&state), ["A/Zoo", "B/Main", "C/Main"], "a folded row has no number");
     }
 
     #[test]
