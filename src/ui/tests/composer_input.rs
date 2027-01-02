@@ -164,6 +164,34 @@ fn space_hold_input(now: f64, pressed: Option<bool>) -> egui::RawInput {
 }
 
 #[test]
+fn space_hold_leaves_taps_and_holds_in_the_bug_description() {
+    for hold in [true, false] {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.active_view = ActiveView::BugReports;
+        state.focus_composer = false;
+        state.bug_reports.form.open = true;
+        state.bug_reports.form.text = "Tabs".into();
+        let field = crate::ui::bug_reports::report_field();
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        let mut frame = |now, pressed| {
+            ctx.run_ui(space_hold_input(now, pressed), |ui| render_app(ui, &mut state)).textures_delta.clear();
+        };
+        frame(0.9, None);
+        frame(1.0, Some(true));
+        if hold {
+            frame(1.06, None);
+        }
+        frame(if hold { 1.07 } else { 1.04 }, Some(false));
+        assert_eq!(state.active_view, ActiveView::BugReports);
+        assert_eq!(state.bug_reports.form.text, "Tabs ");
+        assert!(state.new_workspace.prompt.is_empty());
+        assert!(!state.dictation.is_active());
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+    }
+}
+
+#[test]
 fn space_hold_unfocused_starts_dictation_and_focuses_composer_at_deadline() {
     let (ctx, mut state) = unfocused_space_hold_fixture();
     for (now, pressed) in [(1.0, Some(true)), (1.49, None)] {

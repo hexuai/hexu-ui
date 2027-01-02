@@ -172,8 +172,7 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         let Some(field) = chat_input_field(ctx, state) else { return };
         let focused = ctx.memory(|m| m.has_focus(field));
         if (!focused
-            && (state.active_view == ActiveView::BugReports
-                || ctx.text_edit_focused()
+            && (ctx.text_edit_focused()
                 || state.terminal_has_focus(ctx)
                 || (state.active_view == ActiveView::Conversation && state.find.open)
                 || state.manager.dictation.open
@@ -194,7 +193,7 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         } else if field == new_workspace::prompt_id() {
             state.new_workspace.prompt.is_empty() && state.new_workspace_images.is_empty()
         } else {
-            !focused || state.new_workspace.prompt.is_empty()
+            return;
         };
         let Some(SpaceHold::Waiting { deadline, field: original, ref agent, started_focused }) = pending else {
             if empty && ctx.input(|i| i.events.iter().any(|event| matches!(event,
