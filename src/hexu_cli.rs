@@ -2010,6 +2010,7 @@ fn in_shell(program: &OsStr, set: &str, words: &[&str]) -> Command {
     if cfg!(windows) {
         let mut command = Command::new(program);
         command.args(words).envs(set.split_once('='));
+        host::without_console(&mut command);
         return command;
     }
     let mut command = host::command(shell(), &[]);
@@ -2035,6 +2036,7 @@ fn in_shell_optional_env(program: &OsStr, prefix: Option<&Path>, words: &[&str])
     if cfg!(windows) {
         let mut command = Command::new(program);
         command.args(words);
+        host::without_console(&mut command);
         return command;
     }
     let mut command = host::command(shell(), &[]);

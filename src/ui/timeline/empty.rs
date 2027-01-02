@@ -126,6 +126,57 @@ pub(super) fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) 
 
 /// Placeholder before daemon data arrives. Returns false, and shows nothing, while connected.
 pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
+    if matches!(state.connection, ConnectionState::Connected(_)) {
+        return false;
+    }
+    let is_local = crate::cua::shm::is_local_daemon_url(&state.daemon_url);
+    if is_local && state.local_recovery.is_starting() {
+        empty_state(
+            ui,
+            p,
+            Icon::Plug,
+            "Starting local server...",
+            "Starting the local Hexu server and reconnecting...",
+            None,
+        );
+        return true;
+    }
+    if is_local
+        && let ConnectionState::Disconnected(reason) = &state.connection
+    {
+        let detail = state
+            .local_recovery
+            .last_error()
+            .filter(|err| !err.trim().is_empty())
+            .unwrap_or(reason.as_str())
+            .to_owned();
+        let mut start_clicked = false;
+        let mut retry_clicked = false;
+        let mut settings_clicked = false;
+        empty_state(ui, p, Icon::Plug, "Not connected", &detail, None);
+        ui.add_space(16.0);
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                start_clicked = TextButton::new(ButtonKind::Primary, "Start local server")
+                    .show(ui, p)
+                    .clicked();
+                retry_clicked = TextButton::new(ButtonKind::Secondary, "Retry")
+                    .show(ui, p)
+                    .clicked();
+                settings_clicked = TextButton::new(ButtonKind::Secondary, "Connection settings")
+                    .show(ui, p)
+                    .clicked();
+            });
+        });
+        if start_clicked {
+            state.request_local_daemon_start(ui.ctx());
+        } else if retry_clicked {
+            state.reconnect_now();
+        } else if settings_clicked {
+            open_connection_settings(state);
+        }
+        return true;
+    }
     let clicked = unconnected_note(ui, p, &state.connection);
     if clicked == Some(true) {
         open_connection_settings(state);
@@ -208,5 +259,34 @@ mod tests {
             });
             assert_eq!(titles.collect::<Vec<_>>(), ["Task 5", "Task 4", "Task 3", "Task 2"]);
         }
+    }
+
+    #[test]
+    fn disconnected_local_host_offers_start_local_server_and_retry() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.daemon_url = "ws://127.0.0.1:6767".into();
+        state.connection = ConnectionState::Disconnected(
+            "No connection could be made because the target machine actively refused it.".into(),
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 420.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            assert!(show_unconnected(ui, &mut state, &Palette::for_theme(crate::theme::ThemeKind::HexuDark)));
+        });
+        output.textures_delta.clear();
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| *t == "Not connected"), "{texts:?}");
+        assert!(texts.iter().any(|t| *t == "Start local server"), "{texts:?}");
+        assert!(texts.iter().any(|t| *t == "Retry"), "{texts:?}");
+        assert!(texts.iter().any(|t| *t == "Connection settings"), "{texts:?}");
     }
 }

@@ -282,6 +282,8 @@ impl AppState {
                 }
                 DaemonEvent::SteerQueue(reply) => self.steer_queue.accept(reply),
                 DaemonEvent::Connected(info) => {
+                    self.local_recovery.on_connected();
+                    self.daemon_control.clear_manually_stopped();
                     self.steer_queue = Default::default();
                     self.mcp_settings = Default::default();
                     self.reconnecting = false;

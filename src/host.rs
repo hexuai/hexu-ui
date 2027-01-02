@@ -156,13 +156,18 @@ pub fn command(program: impl AsRef<OsStr>, envs: &[(&str, &str)]) -> Command {
     command
 }
 
-/// Keeps Windows from opening a console window for a program of the command line. A release build of
-/// hexu-ui has none that the program could share.
+/// Keeps Windows background commands detached from any parent console without flashing
+/// a console window (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`).
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_DETACHED_BACKGROUND_FLAGS: u32 = 0x0800_0000 | 0x0000_0200;
+
+/// Keeps Windows from opening a console window or sharing a parent console process group for
+/// a command-line child process.
 pub fn without_console(command: &mut Command) {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(
         command,
-        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+        WINDOWS_DETACHED_BACKGROUND_FLAGS,
     );
     #[cfg(not(windows))]
     let _ = command;
@@ -391,6 +396,18 @@ mod tests {
             envs.get(OsStr::new("APPIMAGE_EXTRACT_AND_RUN")),
             Some(&Some(OsStr::new("1")))
         );
+    }
+
+    #[test]
+    fn windows_detached_background_flags_avoid_mutually_exclusive_detached_process() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        assert_eq!(
+            WINDOWS_DETACHED_BACKGROUND_FLAGS,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        );
+        assert_eq!(WINDOWS_DETACHED_BACKGROUND_FLAGS & DETACHED_PROCESS, 0);
     }
 
     #[cfg(target_os = "linux")]
