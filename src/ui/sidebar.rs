@@ -92,6 +92,8 @@ struct ListActions {
     open_workspace: Option<String>,
     /// The IDs of a saved host and of a workspace there.
     open_host_workspace: Option<(String, String)>,
+    /// A project by its joined folder, and which of its hosts to set apart or to join. None joins all.
+    split_hosts: Option<(String, Vec<(String, bool)>)>,
     open_agent: Option<String>,
     open_provider_subagent: Option<(String, String)>,
     archive_provider_subagent: Option<(String, String)>,
@@ -2593,6 +2595,18 @@ fn row_action_button<'a>(icon: Icon, tooltip: &'a str, compact: bool) -> IconBut
     if compact { button.tiny() } else { button.small() }
 }
 
+/// The second line of a workspace's row: its host in the combined list, then `meta`.
+fn paint_second_line(ui: &Ui, p: &Palette, left: f32, right: f32, cy: f32, host: &str, meta: &str) {
+    let (mut left, font) = (left, ui_font(Weight::Regular, 11.0));
+    let mut text = std::borrow::Cow::Borrowed(meta);
+    if !host.is_empty() {
+        paint_icon(ui, Icon::Monitor, Pos2::new(left + 5.5, cy), 11.0, p.foreground_extra_muted);
+        left += 15.0;
+        text = if meta.is_empty() { host.into() } else { format!("{host} · {meta}").into() };
+    }
+    fit::paint_text(ui.painter(), left, cy, (right - left).max(0.0), &text, font, p.foreground_extra_muted);
+}
+
 /// The name of a row's host in the combined list. Returns the room that it takes.
 fn paint_host_tag(ui: &Ui, p: &Palette, right: f32, cy: f32, tag: &str) -> f32 {
     if tag.is_empty() {
@@ -3330,6 +3344,26 @@ fn apply_actions(
         }
         tree.mark_dirty();
     }
+    if let Some((project, hosts)) = actions.split_hosts {
+        let split = state.config.sidebar.split_projects.entry(project.clone()).or_default();
+        if hosts.is_empty() {
+            split.clear();
+        }
+        for (host, apart) in hosts {
+            if apart {
+                split.insert(host);
+            } else {
+                split.remove(&host);
+            }
+        }
+        if split.is_empty() {
+            state.config.sidebar.split_projects.remove(&project);
+        }
+        state.config.save();
+        tree.mark_dirty();
+        state.changes.pane(Pane::Sidebar);
+        ctx.request_repaint();
+    }
     if let Some((set, member)) = actions.toggle_focus {
         state.toggle_focus_member(&set, member);
         tree.mark_dirty();
@@ -3390,6 +3424,7 @@ fn draw_row(
 ) {
     match &row.kind {
         SidebarRowKind::GroupHeader {
+            hosts: shared,
             collapse_key,
             label,
             count_label,
@@ -3409,7 +3444,10 @@ fn draw_row(
                 row.interact(ui, &resp, collapse_key, actions);
             }
             crate::render_cache::record_widget(&resp);
-            let hot = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
+            let hosts_id = id.with("hosts");
+            let hosts_open = !shared.hosts.is_empty() && egui::Popup::is_id_open(ui.ctx(), hosts_id);
+            let hosts_focused = !shared.hosts.is_empty() && ui.memory(|m| m.has_focus(hosts_id.with("button")));
+            let hot = resp.hovered() || resp.has_focus() || hosts_open || hosts_focused || pointer_in(ui, slot);
             paint_row_fill(ui, p, pill, id, slot, false, hot, compact);
             let cy = slot.center().y;
             if let Some(row) = &reorder {
@@ -3432,27 +3470,37 @@ fn draw_row(
                 paint_project_icon(ui, center, icon_size, image, *identity);
                 left = slot.left() + TEXT_COLUMN_X + indent;
             }
+            let step = if compact { 22.0 } else { 28.0 };
+            let plus_w = if project_root.is_none() { 0.0 } else if reorder.is_some() { 2.0 * step } else { step };
+            // It stays there unseen, so that the keyboard gets to it.
+            #[cfg(not(target_arch = "wasm32"))]
+            let hosts_w = if shared.hosts.is_empty() {
+                0.0
+            } else {
+                let at = Pos2::new(slot.right() - ROW_INSET_X - plus_w, cy);
+                hosts::join_button(ui, p, at, hosts_id, label, shared, hot, actions)
+            };
+            #[cfg(target_arch = "wasm32")]
+            let hosts_w = 0.0;
             let mut right = slot.right() - TRAILING_X - 8.0;
             let pinned = reorder.as_ref().is_some_and(reorder::Row::pinned_project);
-            if hot && let Some(dir) = project_root {
-                let plus_at = Pos2::new(
-                    slot.right() - ROW_INSET_X - if compact { 11.0 } else { 14.0 },
-                    cy,
-                );
-                let plus = row_action_button(Icon::Plus, "New workspace", compact);
-                if plus.show_at(ui, p, plus_at, id.with("new_ws")).clicked() {
-                    actions.new_workspace_in_dir = Some(dir.clone());
-                }
-                right = slot.right() - ROW_INSET_X - if compact { 22.0 } else { 28.0 };
-                if reorder.is_some() {
-                    let (icon, tip) = if pinned { (Icon::PinOff, "Unpin project") } else { (Icon::Pin, "Pin project") };
-                    let step = if compact { 22.0 } else { 28.0 };
-                    let pin_at = plus_at - Vec2::new(step, 0.0);
-                    if row_action_button(icon, tip, compact).show_at(ui, p, pin_at, id.with("pin_project")).clicked() {
-                        actions.toggle_pin_project = Some(collapse_key.clone());
+            if hot && plus_w + hosts_w > 0.0 {
+                right = slot.right() - ROW_INSET_X;
+                if let Some(dir) = project_root {
+                    let plus_at = Pos2::new(right - if compact { 11.0 } else { 14.0 }, cy);
+                    let plus = row_action_button(Icon::Plus, "New workspace", compact);
+                    if plus.show_at(ui, p, plus_at, id.with("new_ws")).clicked() {
+                        actions.new_workspace_in_dir = Some(dir.clone());
                     }
-                    right -= step;
+                    if reorder.is_some() {
+                        let (icon, tip) = if pinned { (Icon::PinOff, "Unpin project") } else { (Icon::Pin, "Pin project") };
+                        let pin_at = plus_at - Vec2::new(step, 0.0);
+                        if row_action_button(icon, tip, compact).show_at(ui, p, pin_at, id.with("pin_project")).clicked() {
+                            actions.toggle_pin_project = Some(collapse_key.clone());
+                        }
+                    }
                 }
+                right -= plus_w + hosts_w;
             } else {
                 right -= paint_trailing_text(ui, p, slot, cy, count_label);
                 let busy_sum: f32 = group_busy
@@ -3468,15 +3516,27 @@ fn draw_row(
                 paint_project_pin(ui, p, &mut right, cy);
             }
             let tint = if hot { p.foreground } else { p.foreground_muted };
-            let label_w = fit::paint_text(
+            // Half of the room is for the name of the project.
+            let only_room = ((right - left - 20.0) * 0.5 - 24.0).min(84.0);
+            let only = (!shared.only.is_empty() && only_room >= 20.0).then(|| {
+                truncated_galley(ui.painter(), &shared.only, ui_font(Weight::Regular, 11.0), p.foreground_extra_muted, only_room)
+            });
+            let only_w = only.as_ref().map_or(0.0, |only| only.size().x + 24.0);
+            let mut label_w = fit::paint_text(
                 ui.painter(),
                 left,
                 cy,
-                right - if p.win2k { 4.0 } else { 20.0 } - left,
+                (right - if p.win2k { 4.0 } else { 20.0 } - left - only_w).max(0.0),
                 label,
                 ui_font(Weight::Medium, 13.0),
                 tint,
             );
+            if let Some(only) = only {
+                let x = left + label_w + 14.0;
+                paint_icon(ui, Icon::Monitor, Pos2::new(x, cy), 12.0, p.foreground_extra_muted);
+                ui.painter().galley(Pos2::new(x + 9.0, row_galley_top(ui.painter(), cy, &only)), only, p.foreground_extra_muted);
+                label_w += only_w;
+            }
             if p.win2k {
                 paint_tree_box(ui, slot, cy, *depth, *collapsed);
             } else if *collapsed || hot || is_pinned_section {
@@ -3489,10 +3549,11 @@ fn draw_row(
                 paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
             }
             resp.widget_info(|| {
+                let only = if shared.only.is_empty() { String::new() } else { format!(", on {}", shared.only) };
                 egui::WidgetInfo::labeled(
                     egui::Role::DisclosureTriangle,
                     ui.is_enabled(),
-                    format!("{label}{}{}", if pinned { ", pinned project" } else { "" },
+                    format!("{label}{only}{}{}", if pinned { ", pinned project" } else { "" },
                         if movable { ". Alt Up or Alt Down to reorder" } else { "" }),
                 )
             });
@@ -3742,7 +3803,7 @@ fn draw_workspace_row(
         row.paint(ui, &resp, p, compact);
     }
 
-    let two_line = density.is_two_line_sidebar() && !meta.is_empty();
+    let two_line = density.is_two_line_sidebar() && !(meta.is_empty() && host_tag.is_empty());
     let title_y = if two_line {
         slot.center().y - ui_row(8.0)
     } else {
@@ -3895,7 +3956,9 @@ fn draw_workspace_row(
             paint_sidebar_mark(ui, p, pull, Pos2::new(right - 6.0, title_y), 12.0, behind);
             right -= 20.0;
         }
-        right -= paint_host_tag(ui, p, right, title_y, host_tag);
+        if !two_line {
+            right -= paint_host_tag(ui, p, right, title_y, host_tag);
+        }
     }
 
     let pinned_project = reorder.as_ref().is_some_and(reorder::Row::pinned_project);
@@ -3924,15 +3987,7 @@ fn draw_workspace_row(
         title_color,
     );
     if two_line {
-        fit::paint_text(
-            ui.painter(),
-            left,
-            slot.center().y + ui_row(9.0),
-            slot.right() - TRAILING_X - left,
-            meta,
-            ui_font(Weight::Regular, 11.0),
-            p.foreground_extra_muted,
-        );
+        paint_second_line(ui, p, left, slot.right() - TRAILING_X, slot.center().y + ui_row(9.0), host_tag, meta);
     }
     resp.widget_info(|| {
         let role = egui::Role::Button;

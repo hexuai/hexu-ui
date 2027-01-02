@@ -121,11 +121,11 @@ impl AppState {
     }
 
     /// The projects without workspaces on the other hosts in the combined list.
-    pub(crate) fn host_empty_projects(&self) -> impl Iterator<Item = &ProjectDescriptor> {
+    pub(crate) fn host_empty_projects(&self) -> impl Iterator<Item = (usize, &SavedHost, &ProjectDescriptor)> {
         self.other_hosts()
-            .filter_map(|(_, host)| self.directories.feeds.get(&host.id))
-            .flat_map(|feed| &feed.empty_projects)
-            .filter(|project| !self.is_internal_manager_project(project))
+            .filter_map(|(at, host)| Some((at, host, self.directories.feeds.get(&host.id)?)))
+            .flat_map(|(at, host, feed)| feed.empty_projects.iter().map(move |project| (at, host, project)))
+            .filter(|(_, _, project)| !self.is_internal_manager_project(project))
     }
 
     /// The name that tells a host's rows apart in the combined list. This computer needs none.
@@ -145,6 +145,7 @@ impl AppState {
         let mut key = crate::ui::widgets::FxHasher::default();
         self.directories.revision.hash(&mut key);
         self.config.sidebar.hidden_hosts.hash(&mut key);
+        self.config.sidebar.split_projects.hash(&mut key);
         self.daemon_url.hash(&mut key);
         for host in &self.config.hosts {
             (&host.id, &host.label, &host.ws_url).hash(&mut key);

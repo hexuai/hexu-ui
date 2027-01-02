@@ -1419,6 +1419,7 @@ esac
             ("daemonUrl", "Active transport endpoint; switch via saved hosts"),
             ("sidebar.allHosts", "The user chooses which computers the sidebar lists"),
             ("sidebar.hiddenHosts", "The user chooses which computers the sidebar lists"),
+            ("sidebar.splitProjects", "The user chooses which computers share a project in the sidebar"),
             ("interfacePresetCustom", "Internal state of the Interface preset selector"),
             ("setupPending", "Internal first-run wizard state"),
             ("setupCalm", "Internal first-run wizard choice"),
