@@ -159,6 +159,15 @@ fn observe_daemon_error(
     });
 }
 
+/// Runs `work` on its own thread. A browser tab has none, so it runs at once there.
+fn off_thread(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    if cfg!(target_arch = "wasm32") {
+        work();
+        return Ok(());
+    }
+    std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
+}
+
 pub(super) fn handle_inbound_session_value(
     msg_type: &str,
     payload: &Value,
@@ -215,6 +224,7 @@ pub(super) fn handle_inbound_session_value(
             }
             return replace_subscription(&mut requests.browser_host_subscription, payload);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         "browser.automation.execute.request" => {
             if let (Some(host), Some(reply_tx)) =
                 (requests.browser_host.clone(), requests.browser_reply_tx.clone())
@@ -810,10 +820,11 @@ pub(super) fn handle_inbound_session_value(
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 if plugin_id == crate::cua::PLUGIN && call & crate::cua::PICTURE != 0 {
                     let (tx, ctx) = (tx.clone(), ctx.clone());
-                    std::thread::spawn(move || {
+                    off_thread("read picture", move || {
                         let result = crate::cua::read_picture(output);
                         emit(&tx, &ctx, DaemonEvent::CuaPicture { call, result });
-                    });
+                    })
+                    .expect("spawn a picture reader");
                     return None;
                 }
                 let output = Ok(output);
@@ -1905,9 +1916,8 @@ pub(super) fn handle_inbound_session_value(
                         return Some(vec![follow_up]);
                     }
                     Ok(true) => {
-                        let worker_tx = tx.clone();
-                        let worker_ctx = ctx.clone();
-                        if let Err(error) = std::thread::Builder::new().name("save artifact".into()).spawn(move || {
+                        let (worker_tx, worker_ctx) = (tx.clone(), ctx.clone());
+                        if let Err(error) = off_thread("save artifact", move || {
                             emit(&worker_tx, &worker_ctx, DaemonEvent::ArtifactDownloaded(download.save()));
                         }) {
                             emit(tx, ctx, DaemonEvent::ArtifactDownloaded(Err(error.to_string())));
@@ -2525,6 +2535,22 @@ pub(super) fn handle_inbound_session_value(
                         error: reason,
                     },
                 );
+            } else if let Some(upload) = req_id.and_then(|id| requests.file_uploads.remove(id)) {
+                emit(tx, ctx, DaemonEvent::FileUploadFinished {
+                    upload_id: upload.upload_id,
+                    target: upload.target,
+                    result: Err(reason),
+                });
+            } else if requests.artifact_download
+                .take_if(|download| Some(download.request_id.as_str()) == req_id)
+                .is_some()
+            {
+                emit(tx, ctx, DaemonEvent::ArtifactDownloaded(Err(reason)));
+            } else if let Some(at) =
+                requests.observed.iter().position(|seen| Some(seen.request_id.as_str()) == req_id)
+            {
+                let generation = requests.observed.swap_remove(at).generation;
+                emit(tx, ctx, DaemonEvent::TerminalEnded { generation, error: Some(reason) });
             } else if let Some(profiles) = req_id.and_then(|id| requests.daemon_config_sets.remove(id)) {
                 emit(tx, ctx, DaemonEvent::DaemonConfigSaveFailed { profiles, error: reason });
                 return Some(vec![

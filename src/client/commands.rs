@@ -1,7 +1,6 @@
 #[cfg(test)]
 mod tests;
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::requests::{ScheduleRequest, is_subscriptions_usage_refresh};
 use super::{DaemonEvent, UploadSource, UploadTarget, next_req_id};
 use crate::alerts::Alert;
@@ -466,8 +465,7 @@ pub(super) fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
     command_error(cmd, NOT_CONNECTED)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
+pub(crate) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
     let error = || reason.to_owned();
     Some(match cmd {
         UiCommand::SteerQueue(request) => DaemonEvent::SteerQueue(super::steer_queue::QueueReply {
@@ -712,7 +710,7 @@ pub(super) fn encode_explorer_prefetch(id: u64, cwd: &str, path: &str, directory
     crate::protocol::wrap_session(message)
 }
 
-pub(crate) fn encode_plugin_storage(
+fn encode_plugin_storage(
     request_id: &str,
     plugin_id: &str,
     operation: &crate::protocol::plugin_storage::Operation,
@@ -723,10 +721,6 @@ pub(crate) fn encode_plugin_storage(
         "pluginId": plugin_id,
         "operation": operation,
     }))
-}
-
-pub(crate) fn encode_interrupted_events_subscription(request_id: &str) -> String {
-    crate::protocol::build_set_event_subscriptions_with_options(request_id, true, false, true)
 }
 
 pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {

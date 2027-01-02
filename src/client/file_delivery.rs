@@ -3,8 +3,11 @@ use crate::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 const CHUNK: usize = 128 * 1024;
 const MAX_SIZE: usize = 64 * 1024 * 1024;
@@ -99,6 +102,16 @@ impl Download {
         Ok(false)
     }
 
+    /// Hands the bytes to the downloads of the browser.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn save(self) -> Result<PathBuf, String> {
+        let name = crate::web::browser_api::sanitize_download_name(&self.path, "artifact");
+        let mime = crate::clipboard::infer_mime_type(std::path::Path::new(&name));
+        crate::web::browser_api::download_bytes(&name, mime, &self.bytes)?;
+        Ok(name.into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save(self) -> Result<PathBuf, String> {
         let directory = std::env::home_dir()
             .ok_or("Home directory is unavailable")?
@@ -121,7 +134,8 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(30)
 }
 
-fn save_new(directory: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn save_new(directory: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     let path = directory.join(name);
     let mut file = std::fs::OpenOptions::new()

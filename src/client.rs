@@ -5,15 +5,14 @@
 pub(crate) mod ask;
 #[cfg(not(target_arch = "wasm32"))]
 mod backend;
-#[cfg(not(target_arch = "wasm32"))]
 mod bootstrap;
 mod commands;
+mod dispatch;
 pub(crate) mod steer_queue;
 #[cfg(not(target_arch = "wasm32"))]
 mod connection;
 mod events;
 pub mod mcp;
-#[cfg(not(target_arch = "wasm32"))]
 mod inbound;
 #[cfg(not(target_arch = "wasm32"))]
 mod paseo;
@@ -28,33 +27,33 @@ pub(crate) fn password_needed(reason: &str) -> bool {
         || reason.starts_with("The daemon rejected the password")
         || reason.contains("Enter the daemon password or ask the host owner")
 }
-#[cfg(not(target_arch = "wasm32"))]
 mod requests;
-#[cfg(not(target_arch = "wasm32"))]
 mod read_queue;
-#[cfg(not(target_arch = "wasm32"))]
 mod session;
-#[cfg(not(target_arch = "wasm32"))]
 mod snapshot;
-#[cfg(not(target_arch = "wasm32"))]
 mod streams;
 #[cfg(not(target_arch = "wasm32"))]
 mod tp;
-#[cfg(not(target_arch = "wasm32"))]
 mod uploads;
-#[cfg(not(target_arch = "wasm32"))]
 mod file_delivery;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use file_delivery::save_new;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend::{Address, check_address, shown_address};
 pub use commands::{ArchiveTarget, Presence, TerminalSlot, UiCommand};
-pub(crate) use commands::{
-    CONNECTION_DROPPED, NOT_CONNECTED, encode_command, encode_interrupted_events_subscription,
-    encode_plugin_storage,
-};
+pub(crate) use commands::{CONNECTION_DROPPED, NOT_CONNECTED};
 pub(crate) use events::ExplorerPrefetchResult;
 pub use events::{DaemonEvent, LiveItem, PluginNews, TimelinePage, TurnOutcome, deliver};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) use {
+    commands::command_error,
+    dispatch::{dispatch, drop_requests, expire_requests},
+    inbound::handle_inbound_text,
+    requests::Requests,
+    streams::handle_inbound_frame,
+    uploads::{PendingFileUpload, prepare_upload},
+};
 pub use uploads::{UploadSource, UploadTarget};
 
 #[cfg(target_arch = "wasm32")]
@@ -83,24 +82,6 @@ pub fn shown_address(url: &str) -> String {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UploadTarget {
-    Terminal { terminal_id: String },
-    Composer { in_new_workspace: bool },
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone, Debug)]
-pub enum UploadSource {
-    Path(std::path::PathBuf),
-    Bytes {
-        file_name: String,
-        mime_type: String,
-        bytes: std::sync::Arc<[u8]>,
-    },
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 use crate::perf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -108,10 +89,6 @@ use backend::run_client_loop;
 #[cfg(feature = "bench")]
 use crossbeam_channel::Sender;
 use crossbeam_channel::{Receiver, unbounded};
-#[cfg(all(not(target_arch = "wasm32"), any(feature = "bench", test)))]
-use inbound::handle_inbound_text;
-#[cfg(all(not(target_arch = "wasm32"), any(feature = "bench", test)))]
-use requests::Requests;
 #[cfg(test)]
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,7 +99,6 @@ use tokio::sync::mpsc;
 /// Maximum size of a single local file uploaded to a remote Paseo host (50 MiB).
 pub const MAX_REMOTE_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
 
-#[cfg(not(target_arch = "wasm32"))]
 const LOG_TARGET: &str = module_path!();
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -151,8 +127,7 @@ pub(crate) fn next_req_id(prefix: &str) -> String {
     format!("{prefix}-{nonce:016x}-{n}")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn now_millis() -> u64 {
+pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)

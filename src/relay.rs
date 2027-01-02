@@ -161,6 +161,11 @@ impl Channel {
         self.send_kind(0, text.as_bytes())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn encode_binary(&mut self, bytes: &[u8]) -> Result<WireFrame, &'static str> {
+        self.send_kind(1, bytes)
+    }
+
     fn send_kind(&mut self, kind: u8, bytes: &[u8]) -> Result<WireFrame, &'static str> {
         let count = bytes.len().div_ceil(MAX_CHUNK).max(1);
         let wire_len = bytes.len() + count * CHUNK_OVERHEAD;

@@ -554,7 +554,7 @@ impl DemoBackend {
                 });
                 ctx.request_repaint();
             }
-            UiCommand::CreateTerminal { cwd, quick, .. } => {
+            UiCommand::CreateTerminal { cwd, workspace, quick, .. } => {
                 let id = format!("term-demo-{}", self.next_terminal_num);
                 self.next_terminal_num += 1;
                 let info = TerminalInfo {
@@ -572,6 +572,7 @@ impl DemoBackend {
                 );
                 let _ = tx.send(DaemonEvent::TerminalCreated {
                     cwd,
+                    workspace,
                     quick,
                     installer: None,
                     result: Ok(info),

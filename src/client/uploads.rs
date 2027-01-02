@@ -1,14 +1,19 @@
-use super::{DaemonEvent, MAX_REMOTE_UPLOAD_BYTES};
-use super::events::emit;
+use super::MAX_REMOTE_UPLOAD_BYTES;
+#[cfg(not(target_arch = "wasm32"))]
+use super::{DaemonEvent, events::emit};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::daemon_socket::DaemonSocket;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::display::error_text;
 use crate::protocol::{
     build_file_upload_request, encode_file_transfer_begin, encode_file_transfer_chunk,
     encode_file_transfer_end,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crossbeam_channel::Sender;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio_tungstenite::tungstenite::Message;
 
 /// Bounded binary chunk size for streaming remote file uploads over WS/TP3.
@@ -33,28 +38,54 @@ pub enum UploadSource {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct PendingFileUpload {
-    pub(super) upload_id: u64,
-    pub(super) target: UploadTarget,
-    pub(super) file_name: String,
+pub(crate) struct PendingFileUpload {
+    pub(crate) upload_id: u64,
+    pub(crate) target: UploadTarget,
+    pub(crate) file_name: String,
 }
 
-pub(super) struct PreparedUpload {
-    pub(super) upload_id: u64,
-    pub(super) target: UploadTarget,
-    pub(super) file_name: String,
+pub(crate) struct PreparedUpload {
+    pub(crate) upload_id: u64,
+    pub(crate) target: UploadTarget,
+    pub(crate) file_name: String,
     mime_type: String,
     modified_at: String,
     bytes: Arc<[u8]>,
 }
 
+impl PreparedUpload {
+    /// The request that announces the file and its first binary message.
+    fn open(&self, request_id: &str) -> Result<(String, Vec<u8>), String> {
+        let size = self.bytes.len() as u64;
+        let request =
+            build_file_upload_request(request_id, &self.file_name, &self.mime_type, size, &self.modified_at);
+        let begin =
+            encode_file_transfer_begin(request_id, &self.file_name, &self.mime_type, size, &self.modified_at)?;
+        Ok((request, begin))
+    }
+
+    /// The request and all binary messages, for a socket that buffers what it cannot send yet.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn messages(&self, request_id: &str) -> Result<(String, Vec<Vec<u8>>), String> {
+        let (request, begin) = self.open(request_id)?;
+        let mut frames = vec![begin];
+        for chunk in self.bytes.chunks(FILE_UPLOAD_CHUNK_BYTES) {
+            frames.push(encode_file_transfer_chunk(request_id, chunk)?);
+        }
+        frames.push(encode_file_transfer_end(request_id)?);
+        Ok((request, frames))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct PreparedUploadOutcome {
     pub(super) upload_id: u64,
     pub(super) target: UploadTarget,
     pub(super) result: Result<PreparedUpload, String>,
 }
 
-pub(super) fn prepare_upload_on_worker(
+/// Checks the size and reads the file, if there is one. Not for the thread of the window on desktop.
+pub(crate) fn prepare_upload(
     upload_id: u64,
     target: UploadTarget,
     source: UploadSource,
@@ -135,6 +166,7 @@ pub(super) fn prepare_upload_on_worker(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn stream_prepared_upload(
     socket: &mut DaemonSocket,
     request_id: &str,
@@ -143,22 +175,8 @@ pub(super) async fn stream_prepared_upload(
     egui_ctx: &egui::Context,
 ) -> Result<(), String> {
     let total_bytes = prep.bytes.len() as u64;
-    let req_json = build_file_upload_request(
-        request_id,
-        &prep.file_name,
-        &prep.mime_type,
-        total_bytes,
-        &prep.modified_at,
-    );
-    socket.send_json(req_json).await.map_err(|e| error_text(&e))?;
-
-    let begin = encode_file_transfer_begin(
-        request_id,
-        &prep.file_name,
-        &prep.mime_type,
-        total_bytes,
-        &prep.modified_at,
-    )?;
+    let (request, begin) = prep.open(request_id)?;
+    socket.send_json(request).await.map_err(|e| error_text(&e))?;
     socket
         .send(Message::Binary(begin.into()))
         .await
@@ -209,6 +227,7 @@ pub(super) async fn stream_prepared_upload(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn spawn_read_dropped_local_images(
     paths: Vec<std::path::PathBuf>,
     in_new_workspace: bool,
@@ -246,6 +265,7 @@ pub(super) fn spawn_read_dropped_local_images(
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn spawn_inspect_dropped_sidebar_folders(
     paths: Vec<std::path::PathBuf>,
     event_tx: Sender<DaemonEvent>,

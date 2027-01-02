@@ -36,7 +36,7 @@ pub(super) fn diff_opened(
 /// Takes a binary message, which is part of a diff. Keeps the subscription alive after a
 /// successful revision so edits stream incrementally and reopening Changes is instant; releases
 /// only when a revision fails or a frame is malformed.
-pub(super) fn handle_inbound_frame(
+pub(crate) fn handle_inbound_frame(
     frame: &[u8],
     tx: &Sender<DaemonEvent>,
     ctx: &egui::Context,

@@ -2,7 +2,6 @@
 mod tests;
 
 use super::{ArchiveTarget, UploadTarget};
-#[cfg(not(target_arch = "wasm32"))]
 use super::inbound::readable;
 use crate::agent_graph::HistoryRead;
 use crate::alerts::AlertTarget;
@@ -64,7 +63,6 @@ impl LiveItem {
         Self { item, timestamp, at, turn_id: None, turn_metrics: Vec::new() }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn with_event_metrics(mut self, event: &Value, field: &str) -> Self {
         self.turn_id = event.get("turnId").and_then(Value::as_str).map(str::to_owned);
         self.turn_metrics = event.get(field).and_then(readable).unwrap_or_default();
@@ -72,7 +70,6 @@ impl LiveItem {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn emit_turn_metrics(
     tx: &Sender<DaemonEvent>,
     ctx: &egui::Context,
@@ -93,7 +90,6 @@ pub enum TurnOutcome {
     Canceled,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn emit_turn_end(
     tx: &Sender<DaemonEvent>,
     ctx: &egui::Context,
