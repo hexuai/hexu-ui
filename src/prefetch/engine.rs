@@ -189,6 +189,16 @@ impl AdaptivePrefetchEngine {
         let outcome =
             self.metrics
                 .attribute_action(action, target_hash, now_ms, observed_latency_ms);
+        if matches!(
+            outcome,
+            Some(PrefetchOutcome::Hit { .. } | PrefetchOutcome::PartialHit { .. })
+        ) {
+            // Once a class-level proactive prefetch is consumed, allow warming the next instance.
+            self.scheduler.clear_warm(action, 0);
+            if target_hash != 0 {
+                self.scheduler.clear_warm(action, target_hash);
+            }
+        }
         if let Some(ms) = observed_latency_ms {
             self.scheduler.record_observed_latency(action, ms);
         }
@@ -251,6 +261,8 @@ impl AdaptivePrefetchEngine {
                 self.scheduler.prefetch_rpc_inflight.saturating_add(1);
             self.scheduler.last_issue_ms = now_ms;
         }
+        self.scheduler
+            .mark_warm(decision.action, decision.target_hash, now_ms, decision.ttl_ms);
         self.metrics.register_issued(
             decision.action,
             decision.target_hash,

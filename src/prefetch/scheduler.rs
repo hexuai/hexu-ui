@@ -458,6 +458,11 @@ impl PrefetchScheduler {
             .insert((action as u8, target_hash), now_ms.saturating_add(ttl_ms));
     }
 
+    /// Clears a warm deduplication entry once a prefetched item is consumed or invalidated.
+    pub fn clear_warm(&mut self, action: ActionId, target_hash: u64) {
+        self.warm_until_ms.remove(&(action as u8, target_hash));
+    }
+
     /// Applies a negative-cache cooldown after a miss or error on `(action, target_hash)`.
     pub fn mark_cooldown(
         &mut self,

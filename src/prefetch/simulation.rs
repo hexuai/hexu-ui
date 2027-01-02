@@ -536,9 +536,48 @@ fn sim_coding_debugger_converges_and_saves_latency() {
 
 #[test]
 fn sim_regime_shift_forgets_old_workflow_and_recovers_accuracy() {
-    let mut trace = build_review_heavy_trace(35, TransportTier::LocalUnix, 404);
+    // Same shared context across both regimes to prove exponential forgetting adapts
+    // when a user changes habits without changing UI flags.
+    let shared_ctx = PrefetchContext {
+        view: ViewBucket::Conversation,
+        lifecycle: AgentLifecycle::JustFinished,
+        has_unread: true,
+        has_dirty_diff: true,
+        explorer_open: true,
+        transport: TransportTier::LocalUnix,
+        ..Default::default()
+    };
+    let rtt = TransportProfile::for_tier(TransportTier::LocalUnix).baseline_rtt_ms;
+    let mut trace = Vec::new();
+    let push = |trace: &mut Vec<TraceStep>, action: ActionId| {
+        trace.push(TraceStep {
+            action,
+            target_hash: 0,
+            ctx_before: shared_ctx,
+            ctx_after: shared_ctx,
+            had_hover_dwell: false,
+            delta_ms: 900,
+            rtt_ms: rtt,
+            foreground_busy: false,
+        });
+    };
+
+    // Regime 1 (40 rounds): FocusComposer -> OpenChanges -> OpenChangedFileDiff -> OpenTerminal
+    for _ in 0..40 {
+        push(&mut trace, ActionId::FocusComposer);
+        push(&mut trace, ActionId::OpenChanges);
+        push(&mut trace, ActionId::OpenChangedFileDiff);
+        push(&mut trace, ActionId::OpenTerminal);
+    }
     let shift_idx = trace.len();
-    trace.extend(build_orchestrator_trace(45, TransportTier::LocalUnix, 505));
+
+    // Regime 2 (65 rounds): FocusComposer -> SelectAgentUnread -> OpenTasks -> OpenBoard
+    for _ in 0..65 {
+        push(&mut trace, ActionId::FocusComposer);
+        push(&mut trace, ActionId::SelectAgentUnread);
+        push(&mut trace, ActionId::OpenTasks);
+        push(&mut trace, ActionId::OpenBoard);
+    }
 
     let mut engine = AdaptivePrefetchEngine::new_in_memory();
     let mut now_ms = 1_000u64;
@@ -573,7 +612,7 @@ fn sim_regime_shift_forgets_old_workflow_and_recovers_accuracy() {
                 outcome,
                 Some(PrefetchOutcome::Hit { .. } | PrefetchOutcome::PartialHit { .. })
             );
-            if i >= shift_idx && i < shift_idx + 25 {
+            if i >= shift_idx && i < shift_idx + 24 {
                 post_shift_early_navs += 1;
                 if hit {
                     post_shift_early_hits += 1;
@@ -608,10 +647,10 @@ fn sim_regime_shift_forgets_old_workflow_and_recovers_accuracy() {
     );
 
     assert!(
-        late_rate > early_rate,
+        late_rate > early_rate + 0.25,
         "expected forgetting to improve post-shift recall ({early_rate:.2} -> {late_rate:.2})"
     );
-    assert!(late_rate >= 0.65, "expected recovered late recall >= 65%, got {late_rate:.2}");
+    assert!(late_rate >= 0.70, "expected recovered late recall >= 70%, got {late_rate:.2}");
 }
 
 #[test]
