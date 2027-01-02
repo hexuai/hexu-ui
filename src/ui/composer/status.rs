@@ -40,6 +40,7 @@ pub(super) enum PillAction {
     RunHeartbeatNow(String),
     DeleteHeartbeat(String),
     OpenSchedules(String),
+    OpenIsolationInspector,
 }
 
 /// The newest task list of an agent.
@@ -92,6 +93,38 @@ pub(super) fn show_status_pills(
         let tip = format!("Started with profile {name}");
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, &tip));
         tooltip(response, p, &tip, None);
+    }
+    if let Some(iso) = state
+        .agents
+        .get(agent_id)
+        .and_then(|entry| entry.snapshot.isolation_summary())
+    {
+        let (icon, label) = if iso.total_egress_blocked > 0 {
+            (
+                Mark::Tinted(Icon::ShieldQuestionMark, p.status_warning),
+                format!("Isolated · {} blocked", iso.total_egress_blocked),
+            )
+        } else if iso.fallback {
+            (
+                Mark::Tinted(Icon::ShieldQuestionMark, p.status_warning),
+                format!("Isolated ({} fallback)", iso.mode),
+            )
+        } else {
+            (
+                Mark::Tinted(Icon::ShieldCheck, p.status_success),
+                format!("Isolated · {}", iso.mode),
+            )
+        };
+        let tip = format!(
+            "Agent Isolation ({}, backend: {}). Click to inspect mounts, env allowlist, and outbound domains.",
+            iso.mode, iso.backend
+        );
+        let resp = pill(ui, state, p, &[(icon, label)], true);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+        tooltip(resp.clone(), p, &tip, None);
+        if resp.clicked() {
+            action = Some(PillAction::OpenIsolationInspector);
+        }
     }
     if let Some(progress) = state
         .agents

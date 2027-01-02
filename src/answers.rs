@@ -419,6 +419,22 @@ impl AppState {
                 Ok(answer) => self.take_background_work(agent_id, list(&answer, "items")),
                 Err(reason) => self.keep_unchecked_tab(&agent_id, &reason),
             },
+            Ask::AgentIsolation { agent_id } => {
+                self.agent_isolation_loading.remove(&agent_id);
+                if let Ok(answer) = output {
+                    let status = answer
+                        .get("isolation")
+                        .filter(|value| !value.is_null())
+                        .and_then(|value| {
+                            serde_json::from_value::<crate::protocol::AgentIsolationRuntimeStatus>(
+                                value.clone(),
+                            )
+                            .ok()
+                        });
+                    self.agent_isolation.insert(agent_id, status);
+                    self.changes.pane(crate::pane::Pane::Conversation);
+                }
+            }
             Ask::StopBackgroundWork { agent_id, item_id, .. } => {
                 self.stopping_work.remove(&item_id);
                 self.changes.pane(crate::pane::Pane::Conversation);
@@ -928,6 +944,14 @@ impl AppState {
             return;
         }
         self.send_cmd(UiCommand::UnsubscribeEventsBus { subscription_id });
+    }
+
+    /// Fetches per-agent experimental isolation and egress audit state from the daemon.
+    pub fn fetch_agent_isolation(&mut self, agent_id: &str) {
+        if !self.agent_isolation_loading.insert(agent_id.to_owned()) {
+            return;
+        }
+        self.ask(Ask::AgentIsolation { agent_id: agent_id.to_owned() });
     }
 
     /// Stops a shell or watch that an agent left running.

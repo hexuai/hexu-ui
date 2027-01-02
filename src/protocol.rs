@@ -206,6 +206,7 @@ impl AgentProfile {
 }
 
 pub const LAUNCH_PROFILE_KEY: &str = "hexu-ui.launchProfile";
+pub const AGENT_ISOLATION_METADATA_KEY: &str = "hexu.isolation";
 pub const CUA_PROFILE_KEY: &str = "cua-driver.enabled";
 
 /// How the daemon handles agents that were running when it stopped.
@@ -368,6 +369,7 @@ pub struct DaemonConfig {
     pub available_agent_shells: Option<Vec<String>>,
     pub features: Option<SpeechFeatures>,
     pub workspace_sandbox: Option<WorkspaceSandboxSettings>,
+    pub agent_isolation: Option<AgentIsolationSettings>,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
     /// Configured MCP servers reported by the daemon (used by Connectors).
@@ -443,6 +445,72 @@ pub struct WorkspaceSandboxSettings {
     pub swap: Option<String>,
     pub cpu: Option<String>,
     pub tasks: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentIsolationSettings {
+    pub mode: String,
+    pub egress_audit: Option<bool>,
+    pub allow_fallback: Option<bool>,
+    pub extra_allowed_paths: Vec<String>,
+    pub extra_allowed_env: Vec<String>,
+    pub allowed_domains: Vec<String>,
+    pub blocked_domains: Vec<String>,
+    pub active_backend: Option<String>,
+    pub available: Option<bool>,
+    pub diagnostic: Option<String>,
+    pub install_hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentIsolationMetadataSummary {
+    pub mode: String,
+    pub backend: String,
+    pub fallback: bool,
+    pub egress_audit_enabled: bool,
+    pub egress_domain_count: usize,
+    pub total_egress_allowed: u64,
+    pub total_egress_blocked: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentEgressDomainRecord {
+    pub host: String,
+    pub port: u16,
+    pub allowed_count: u64,
+    pub blocked_count: u64,
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
+    pub last_decision: String,
+    pub last_reason: String,
+    pub matched_rule: Option<String>,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentIsolationRuntimeStatus {
+    pub agent_id: String,
+    pub isolated: bool,
+    pub mode: String,
+    pub backend: String,
+    pub fallback: bool,
+    pub egress_audit_enabled: bool,
+    pub workspace_path: String,
+    pub isolated_home: String,
+    pub exposed_ro_mounts: Vec<String>,
+    pub exposed_rw_mounts: Vec<String>,
+    pub allowed_env_keys: Vec<String>,
+    pub started_at: String,
+    pub egress_domains: Vec<AgentEgressDomainRecord>,
+    pub total_egress_allowed: u64,
+    pub total_egress_blocked: u64,
+    pub total_bytes_sent: u64,
+    pub total_bytes_received: u64,
 }
 
 /// The tools that the server and its plugins give to agents.
@@ -2081,6 +2149,15 @@ pub struct AgentProgress {
 }
 
 impl AgentSnapshot {
+    pub fn isolation_summary(&self) -> Option<AgentIsolationMetadataSummary> {
+        let value = self.metadata.get(AGENT_ISOLATION_METADATA_KEY)?;
+        let summary: AgentIsolationMetadataSummary = serde_json::from_value(value.clone()).ok()?;
+        if summary.mode.is_empty() || summary.mode == "off" {
+            None
+        } else {
+            Some(summary)
+        }
+    }
     /// Populates `controls` and `options` from legacy `features` when the daemon predates `controls`.
     pub fn normalize_option_controls(&mut self) {
         if let Some(features) = &self.features {

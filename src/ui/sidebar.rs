@@ -4231,6 +4231,20 @@ fn draw_agent_row(
     }
 
     let left = slot.left() + TEXT_COLUMN_X + indent;
+    if let Some(iso) = entry.snapshot.isolation_summary()
+        && right - left >= 92.0
+    {
+        let tint = if iso.fallback {
+            p.status_warning
+        } else if iso.total_egress_blocked > 0 {
+            p.status_warning
+        } else {
+            p.status_success
+        };
+        let center = Pos2::new(right - 7.0, title_y);
+        paint_icon(ui, Icon::ShieldCheck, center, 12.0, tint);
+        right -= 16.0;
+    }
     if waiting_for_quota && !two_line {
         let text = ui.painter().layout_no_wrap(
             "Quota limit".into(),

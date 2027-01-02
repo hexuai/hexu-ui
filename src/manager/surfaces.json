@@ -346,7 +346,8 @@
       "InstallManager": "Installs Manager, which cannot run before that.",
       "ChangeFile": "Changes files directly. Manager asks an agent instead.",
       "HandoffLiveSession": "Can end a program that hexu did not start.",
-      "TerminalHandoff": "Decides whether the user or an agent types in a terminal."
+      "TerminalHandoff": "Decides whether the user or an agent types in a terminal.",
+      "AgentIsolation": "Reads the local per-agent isolation and egress audit view in the desktop Activity Inspector."
     },
     "client/commands::UiCommand": {
       "PluginStorage": "Plugin storage listings and previews can expose private settings. Deletion requires the user's confirmation.",

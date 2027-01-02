@@ -35,6 +35,7 @@ pub struct Drafts {
     system_prompt: Option<String>,
     agent_shell: Option<String>,
     workspace_sandbox_limits: Option<WorkspaceSandboxLimitsDraft>,
+    pub(crate) agent_isolation: Option<crate::ui::agent_isolation::Draft>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -597,13 +598,19 @@ fn terminal_hooks(rows: &mut Rows<'_>, on: &mut bool, pending: &mut Option<bool>
 }
 
 /// Shows the settings and changes `daemon` at once. Returns what to tell the daemon.
-pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
-    let DaemonView { connected, supports_profiles, profile_controls, config, providers, drafts, features, saving } = daemon;
-    let Some(config) = config else {
+pub fn show(ui: &mut Ui, p: &Palette, daemon: &mut DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
+    let connected = daemon.connected;
+    let supports_profiles = daemon.supports_profiles;
+    let profile_controls = daemon.profile_controls.clone();
+    let features = daemon.features;
+    let saving = daemon.saving;
+    let Some(config) = daemon.config.as_deref_mut() else {
         crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Manage agent startup, cleanup and providers.");
         show_missing(ui, p, connected);
         return None;
     };
+    let providers = &mut *daemon.providers;
+    let drafts = &mut *daemon.drafts;
 
     let expert = level >= crate::config::SettingsLevel::Expert;
     let metadata = config.metadata_generation.as_ref().filter(|_| features.metadata_generation_instructions);
@@ -1054,7 +1061,7 @@ mod tests {
             let mut output = self.ctx.run_ui(input, |ui| {
                 ui.set_width(660.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let daemon = DaemonView {
+                let mut daemon = DaemonView {
                     features: self.features,
                     saving: self.saving,
                     connected: self.connected,
@@ -1069,7 +1076,7 @@ mod tests {
                     let git = daemon.config.as_deref().unwrap().git.as_ref().unwrap();
                     git_limits(ui, &p, git, daemon.drafts, self.saving)
                 } else {
-                    show(ui, &p, daemon, self.level)
+                    show(ui, &p, &mut daemon, self.level)
                 };
             });
             let update = output.platform_output.accesskit_update.take().expect("accessible names");

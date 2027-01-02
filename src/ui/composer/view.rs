@@ -517,6 +517,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             schedules::focus_agent_heartbeats(state, &id);
             state.open_view(crate::state::ActiveView::Schedules);
         }
+        Some(PillAction::OpenIsolationInspector) => {
+            crate::ui::activity_inspector::open_isolation(ui.ctx(), state, None, &agent_id);
+        }
         None => {}
     }
     match broadcast_action {
