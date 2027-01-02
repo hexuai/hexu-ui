@@ -451,12 +451,15 @@ pub struct SidebarConfig {
     pub hidden_categories: BTreeSet<ToolCategory>,
     pub hidden_tools: BTreeSet<String>,
     pub pinned_tools: BTreeSet<String>,
-    /// Lists the workspaces of all saved hosts together.
+    /// Lists the hosts that `hidden_hosts` does not name, instead of only the open one.
     pub all_hosts: bool,
     /// The IDs of saved hosts that this list leaves out.
     pub hidden_hosts: BTreeSet<String>,
     /// The hosts that keep a project of their own, by the folder that the project is joined by.
     pub split_projects: BTreeMap<String, BTreeSet<String>>,
+    /// The hosts that add their workspaces to a project while they are not listed themselves, by the
+    /// same folder.
+    pub linked_projects: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for SidebarConfig {
@@ -473,6 +476,7 @@ impl Default for SidebarConfig {
             all_hosts: false,
             hidden_hosts: BTreeSet::new(),
             split_projects: BTreeMap::new(),
+            linked_projects: BTreeMap::new(),
         }
     }
 }
@@ -2497,10 +2501,12 @@ impl AppConfig {
         let before = self.hosts.len();
         self.hosts.retain(|h| h.id != host_id);
         self.sidebar.hidden_hosts.remove(host_id);
-        self.sidebar.split_projects.retain(|_, hosts| {
-            hosts.remove(host_id);
-            !hosts.is_empty()
-        });
+        for projects in [&mut self.sidebar.split_projects, &mut self.sidebar.linked_projects] {
+            projects.retain(|_, hosts| {
+                hosts.remove(host_id);
+                !hosts.is_empty()
+            });
+        }
         self.hosts.len() != before
     }
 
