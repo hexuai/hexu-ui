@@ -1,33 +1,60 @@
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
-use crate::theme::{Palette, ui_font};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, ExplorerTab};
+use crate::theme::{Palette, icon_px, ui_font, ui_row};
 use crate::ui::widgets::{paint_icon, tooltip};
 use egui::{
     Align, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 use fastframe_fonts::Weight;
 
-const TOUCH: f32 = 44.0;
-const GUTTER: f32 = 16.0;
+pub(crate) const TOUCH: f32 = 44.0;
+const GUTTER: f32 = 14.0;
+const BUTTON_GAP: f32 = 4.0;
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ToolbarButtonSlot {
+    pub id: &'static str,
+    pub rect: Rect,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct ToolbarMetrics {
+    pub bar: Rect,
+    pub title_box: Rect,
+    pub buttons: Vec<ToolbarButtonSlot>,
+}
+
+#[cfg(test)]
+pub(crate) fn last_metrics(ctx: &egui::Context) -> Option<ToolbarMetrics> {
+    ctx.data(|d| d.get_temp(egui::Id::unique("phone_toolbar_metrics")))
+}
 
 pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
     let library = state.show_left_sidebar;
-    let height = if library { 68.0 } else { 58.0 };
+    let explorer = !library && state.show_right_explorer;
+    let height = ui_row(if library { 64.0 } else { 56.0 }).max(TOUCH + 10.0);
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     ui.painter().line_segment(
         [bar.left_bottom(), bar.right_bottom()],
         Stroke::new(1.0, palette.border),
     );
 
+    #[cfg(test)]
+    let mut recorded_buttons: Vec<ToolbarButtonSlot> = Vec::new();
+
     let mut left = bar.left() + GUTTER;
-    let connection = button_slot(bar, bar.right() - TOUCH - 8.0);
-    let mut right = connection.left() - 4.0;
+    let connection = button_slot(bar, bar.right() - TOUCH - 6.0);
+    let mut right = connection.left() - BUTTON_GAP;
     let (connection_label, connection_color) = match &state.connection {
         ConnectionState::Connected(_) => ("Change connection", palette.dot_success),
         ConnectionState::Connecting(_) => ("Connecting · Change connection", palette.dot_running),
         ConnectionState::Disconnected(_) => ("Connect to daemon", palette.foreground_muted),
     };
+    #[cfg(test)]
+    recorded_buttons.push(ToolbarButtonSlot { id: "connection", rect: connection });
     if button(
         ui,
         connection,
@@ -35,19 +62,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         Icon::Plug,
         connection_label,
         palette,
-        None,
+        false,
+        Some(connection_color),
     ) {
-        crate::ios::show_connection();
+        open_connection(state);
     }
-    ui.painter().circle_filled(
-        connection.center() + Vec2::new(11.0, -10.0),
-        3.0,
-        connection_color,
-    );
 
     if library {
         let new = button_slot(bar, right - TOUCH);
-        right = new.left() - 4.0;
+        right = new.left() - BUTTON_GAP;
+        #[cfg(test)]
+        recorded_buttons.push(ToolbarButtonSlot { id: "new", rect: new });
         if button(
             ui,
             new,
@@ -55,14 +80,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             Icon::SquarePen,
             "New workspace",
             palette,
-            Some((palette.accent, palette.on_accent(palette.accent))),
+            true,
+            None,
         ) {
             state.open_new_agent_in_workspace(None);
             state.show_left_sidebar = false;
+            state.show_right_explorer = false;
             ui.ctx().request_repaint();
         }
         let search = button_slot(bar, right - TOUCH);
-        right = search.left() - 4.0;
+        right = search.left() - BUTTON_GAP;
+        #[cfg(test)]
+        recorded_buttons.push(ToolbarButtonSlot { id: "search", rect: search });
         if button(
             ui,
             search,
@@ -70,13 +99,16 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             Icon::Search,
             "Command palette",
             palette,
+            false,
             None,
         ) {
             state.command_center.open_with_scope(CommandScope::All);
         }
-        if state.selected_agent_id.is_some() && bar.width() >= 370.0 {
+        if state.selected_agent_id.is_some() && bar.width() >= 375.0 {
             let resume = button_slot(bar, right - TOUCH);
-            right = resume.left() - 4.0;
+            right = resume.left() - BUTTON_GAP;
+            #[cfg(test)]
+            recorded_buttons.push(ToolbarButtonSlot { id: "resume", rect: resume });
             if button(
                 ui,
                 resume,
@@ -84,36 +116,89 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
                 Icon::MessageSquare,
                 "Resume conversation",
                 palette,
+                false,
                 None,
             ) {
                 state.open_view(ActiveView::Conversation);
                 state.show_left_sidebar = false;
+                state.show_right_explorer = false;
                 ui.ctx().request_repaint();
             }
         }
     } else {
         let back = button_slot(bar, bar.left() + 4.0);
-        left = back.right() + 3.0;
+        left = back.right() + 4.0;
+        let back_label = if explorer { "Back to view" } else { "Workspaces" };
+        #[cfg(test)]
+        recorded_buttons.push(ToolbarButtonSlot { id: "back", rect: back });
         if button(
             ui,
             back,
             "back",
             Icon::ChevronLeft,
-            "Workspaces",
+            back_label,
             palette,
+            false,
             None,
         ) {
-            state.show_left_sidebar = true;
+            if explorer {
+                state.show_right_explorer = false;
+            } else {
+                state.show_left_sidebar = true;
+            }
             ui.ctx().request_repaint();
+        }
+
+        let explorer_slot = button_slot(bar, right - TOUCH);
+        right = explorer_slot.left() - BUTTON_GAP;
+        let explorer_label = if explorer { "Close explorer" } else { "Files & explorer" };
+        #[cfg(test)]
+        recorded_buttons.push(ToolbarButtonSlot { id: "explorer", rect: explorer_slot });
+        if button(
+            ui,
+            explorer_slot,
+            "explorer",
+            Icon::PanelRight,
+            explorer_label,
+            palette,
+            explorer,
+            None,
+        ) {
+            state.show_right_explorer = !state.show_right_explorer;
+            if state.show_right_explorer {
+                state.sync_explorer_for_selected();
+            }
+            ui.ctx().request_repaint();
+        }
+
+        if !explorer && bar.width() >= 375.0 {
+            let search = button_slot(bar, right - TOUCH);
+            right = search.left() - BUTTON_GAP;
+            #[cfg(test)]
+            recorded_buttons.push(ToolbarButtonSlot { id: "search", rect: search });
+            if button(
+                ui,
+                search,
+                "search",
+                Icon::Search,
+                "Command palette",
+                palette,
+                false,
+                None,
+            ) {
+                state.command_center.open_with_scope(CommandScope::All);
+            }
         }
     }
 
-    let agent = (!library && state.active_view == ActiveView::Conversation)
+    let agent = (!library && !explorer && state.active_view == ActiveView::Conversation)
         .then(|| state.selected_agent_id.as_deref())
         .flatten()
         .and_then(|id| state.agents.get(id).map(|agent| (id, agent)));
     let (title, detail) = if library {
         ("Workspaces".to_owned(), None)
+    } else if explorer {
+        (explorer_tab_label(state.explorer.active_tab).to_owned(), None)
     } else if let Some((id, agent)) = agent {
         let (status, color) = agent_status(state.agent_status(id), palette);
         let detail = if agent.project_label.is_empty() {
@@ -129,21 +214,35 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
     } else {
         (super::APP_TITLE.to_owned(), None)
     };
-    let text_box = Rect::from_min_max(
-        Pos2::new(left, bar.top() + if detail.is_some() { 8.0 } else { 13.0 }),
-        Pos2::new(right.max(left), bar.bottom() - 3.0),
-    );
-    let mut labels = ui.new_child(
-        UiBuilder::new()
-            .max_rect(text_box)
-            .layout(Layout::top_down(Align::Min)),
-    );
+
+    let text_box = if detail.is_some() {
+        Rect::from_min_max(
+            Pos2::new(left, bar.top() + ui_row(7.0)),
+            Pos2::new(right.max(left), bar.bottom() - 4.0),
+        )
+    } else {
+        Rect::from_min_max(
+            Pos2::new(left, bar.top()),
+            Pos2::new(right.max(left), bar.bottom()),
+        )
+    };
+    let layout = if detail.is_some() {
+        Layout::top_down(Align::Min)
+    } else {
+        Layout::left_to_right(Align::Center)
+    };
+    let title_size = if library {
+        if bar.width() <= 380.0 { 22.0 } else { 25.0 }
+    } else {
+        17.0
+    };
+    let mut labels = ui.new_child(UiBuilder::new().max_rect(text_box).layout(layout));
     labels.set_clip_rect(text_box.intersect(ui.clip_rect()));
-    labels.spacing_mut().item_spacing.y = 1.0;
+    labels.spacing_mut().item_spacing.y = 2.0;
     labels.add(
         egui::Label::new(
             RichText::new(title)
-                .font(ui_font(Weight::SemiBold, if library { 26.0 } else { 17.0 }))
+                .font(ui_font(Weight::SemiBold, title_size))
                 .color(palette.foreground),
         )
         .truncate(),
@@ -151,7 +250,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
     if let Some((detail, color)) = detail {
         labels.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+            let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::empty());
             ui.painter().circle_filled(dot.center(), 2.5, color);
             ui.add(
                 egui::Label::new(
@@ -162,6 +261,48 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
                 .truncate(),
             );
         });
+    }
+
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("phone_toolbar_metrics"),
+            ToolbarMetrics {
+                bar,
+                title_box: text_box,
+                buttons: recorded_buttons,
+            },
+        );
+    });
+}
+
+fn open_connection(state: &mut AppState) {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = state;
+        crate::ios::show_connection();
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        super::settings::open_connection_section();
+        state.open_view(ActiveView::Settings);
+        state.show_left_sidebar = false;
+        state.show_right_explorer = false;
+    }
+}
+
+fn explorer_tab_label(tab: ExplorerTab) -> &'static str {
+    match tab {
+        ExplorerTab::Files => "Files",
+        ExplorerTab::Changes => "Changes",
+        ExplorerTab::Tasks => "Tasks",
+        ExplorerTab::Disk => "Disk",
+        ExplorerTab::Processes => "Processes",
+        ExplorerTab::Subagents => "Subagents",
+        ExplorerTab::Board => "Board",
+        ExplorerTab::Sortie => "Sortie",
+        ExplorerTab::Cua => "Computer Use",
+        ExplorerTab::Memory => "Memory",
     }
 }
 
@@ -183,6 +324,7 @@ fn button_slot(bar: Rect, left: f32) -> Rect {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn button(
     ui: &mut Ui,
     rect: Rect,
@@ -190,7 +332,8 @@ fn button(
     icon: Icon,
     label: &str,
     palette: &Palette,
-    emphasis: Option<(Color32, Color32)>,
+    emphasis: bool,
+    badge: Option<Color32>,
 ) -> bool {
     let response = ui.interact(
         rect,
@@ -198,14 +341,24 @@ fn button(
         Sense::click(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let (fill, tint) = emphasis.unwrap_or((
-        if response.hovered() || response.has_focus() {
+    let pressed = response.is_pointer_button_down_on();
+    let (fill, tint) = if emphasis {
+        let fill = if pressed || response.hovered() || response.has_focus() {
+            palette.accent_hover
+        } else {
+            palette.accent
+        };
+        (fill, palette.on_accent(fill))
+    } else {
+        let fill = if pressed {
+            palette.surface_selected
+        } else if response.hovered() || response.has_focus() {
             palette.surface_hover
         } else {
             palette.surface1
-        },
-        palette.foreground,
-    ));
+        };
+        (fill, palette.foreground)
+    };
     let face = rect.shrink(3.0);
     let radius = CornerRadius::same(12);
     ui.painter().rect_filled(face, radius, fill);
@@ -213,10 +366,15 @@ fn button(
         ui.painter().rect_stroke(
             face,
             radius,
-            Stroke::new(1.0, palette.border_focus),
+            Stroke::new(1.5, palette.border_focus),
             egui::StrokeKind::Inside,
         );
     }
-    paint_icon(ui, icon, rect.center(), 19.0, tint);
+    paint_icon(ui, icon, rect.center(), icon_px(19.0), tint);
+    if let Some(badge_color) = badge {
+        let dot_pos = rect.center() + Vec2::new(11.0, -10.0);
+        ui.painter().circle_filled(dot_pos, 4.5, fill);
+        ui.painter().circle_filled(dot_pos, 3.0, badge_color);
+    }
     tooltip(response, palette, label, None).clicked()
 }

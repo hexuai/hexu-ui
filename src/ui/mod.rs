@@ -50,8 +50,7 @@ pub mod ping;
 mod plugin_settings;
 pub(crate) use plugin_settings::select_plugin;
 pub mod plugins;
-#[cfg(target_os = "ios")]
-mod phone;
+pub(crate) mod phone;
 mod skills;
 pub mod processes;
 pub mod question;
