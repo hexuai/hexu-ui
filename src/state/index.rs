@@ -68,7 +68,7 @@ impl AgentEntry {
     }
 }
 
-fn workspace_own_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
+pub(crate) fn workspace_own_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
     ws.activity_at
         .as_deref()
         .or(ws.updated_at.as_deref())

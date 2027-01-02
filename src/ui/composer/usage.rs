@@ -1,3 +1,4 @@
+use super::pills::{Pill, fit_pills, lengthen_pill};
 use crate::icons::Icon;
 use crate::plugins::{SubscriptionAccount, UsageWindow, quota_window_label};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -506,6 +507,69 @@ pub(crate) fn current_usage(account: &SubscriptionAccount) -> Option<f64> {
     account.summary_windows().map(current_percent).max_by(f64::total_cmp)
 }
 
+/// "5h" or "7d". A window of unknown length keeps its name.
+fn short_window_label(window: &UsageWindow) -> String {
+    let label = usage_window_display_label(window, true);
+    match (label.as_str(), window.minutes) {
+        ("5-hour", _) => "5h".into(),
+        ("Daily", _) => "1d".into(),
+        ("Weekly", _) => "7d".into(),
+        ("Monthly", _) => "30d".into(),
+        (_, Some(minutes)) if minutes >= 1440.0 => format!("{:.0}d", minutes / 1440.0),
+        (_, Some(minutes)) if minutes >= 60.0 => format!("{:.0}h", minutes / 60.0),
+        (_, Some(minutes)) if minutes >= 1.0 => format!("{minutes:.0}m"),
+        _ => label,
+    }
+}
+
+type TextColors = Vec<(usize, Color32)>;
+
+/// `name 5h 12% | 7d 40%`, and the byte offsets where its colors start.
+fn limits_text(p: &Palette, name: &str, limits: &[(String, f64)]) -> (String, TextColors) {
+    let (mut text, mut colors) = (name.to_owned(), Vec::new());
+    let figure = p.foreground_muted.lerp_to_gamma(p.foreground, 0.5);
+    for (i, (label, used)) in limits.iter().enumerate() {
+        colors.push((text.len(), p.foreground_extra_muted));
+        text.push_str(if i > 0 { " | " } else { " " });
+        text.push_str(label);
+        text.push(' ');
+        colors.push((text.len(), usage_tone(*used).map_or(figure, |tone| tone.color(p))));
+        text.push_str(&format!("{used:.0}%"));
+    }
+    (text, colors)
+}
+
+/// [`fit_pills`] for a row whose pill `at` shows the limits of `account`: all of them if no other pill
+/// loses text for it, else the highest. Returns the widths and the colors of that pill's text.
+pub(crate) fn fit_account_pill(
+    ui: &Ui,
+    p: &Palette,
+    pills: &mut [Pill<'_>],
+    at: Option<usize>,
+    account: Option<&SubscriptionAccount>,
+) -> (Vec<f32>, TextColors) {
+    let (Some(at), Some(account)) = (at, account.filter(|account| current_usage(account).is_some())) else {
+        return (fit_pills(ui, pills), Vec::new());
+    };
+    let mut windows: Vec<_> = account.summary_windows().collect();
+    windows.sort_by_key(|w| w.rank());
+    let limits: Vec<_> = windows.into_iter().map(|w| (short_window_label(w), current_percent(w))).collect();
+    let highest = limits.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(std::slice::from_ref).unwrap_or_default();
+    let (text, colors) = limits_text(p, &account.label, highest);
+    let (all, all_colors) = limits_text(p, &account.label, &limits);
+    let pill = &mut pills[at];
+    pill.text = text.into();
+    pill.tint = None;
+    // The pill does not say whether the figures are used or left.
+    pill.tooltip = pill.tooltip.replacen('\n', &format!("\nUsed:{}\n", &all[account.label.len()..]), 1);
+    let mut widths = fit_pills(ui, pills);
+    if lengthen_pill(ui, &mut widths, at, &all) {
+        pills[at].text = all.into();
+        return (widths, all_colors);
+    }
+    (widths, colors)
+}
+
 pub(crate) fn picker_summary(account: &SubscriptionAccount) -> Option<String> {
     if account.paused() || account.is_api() || account.problem().is_some() {
         return None;
@@ -779,5 +843,55 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(account_gauge(&p, &signed_out), Some((0.0, p.meter())));
+    }
+
+    #[test]
+    fn limits_have_short_names_in_order_and_only_a_high_one_is_colored() {
+        let p = &crate::ui::tests::test_ctx_and_state().1.palette;
+        let pill = |windows: serde_json::Value| {
+            let account: SubscriptionAccount = serde_json::from_value(json!({
+                "label": "Work", "family": "codex", "status": "ready", "usage": {"windows": windows}
+            })).unwrap();
+            let (ctx, _) = crate::ui::tests::test_ctx_and_state();
+            let mut shown = None;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(600.0);
+                let mut pills = [Pill {
+                    icon: Icon::CircleUserRound, brand: None, text: "Work".into(), tooltip: "Account: Work\nPro".into(),
+                    tint: None, gauge: None,
+                }];
+                let (_, colors) = fit_account_pill(ui, p, &mut pills, Some(0), Some(&account));
+                let [pill] = pills;
+                shown = Some((pill.text.into_owned(), colors, pill.tooltip));
+            });
+            output.drop_without_applying_deltas();
+            shown.unwrap()
+        };
+        let (text, colors, tooltip) = pill(json!([
+            {"id": "seven_day", "usedPercent": 80}, {"id": "five_hour", "label": "Session", "usedPercent": 12.4}
+        ]));
+        assert_eq!(text, "Work 5h 12% | 7d 80%");
+        assert_eq!(tooltip, "Account: Work\nUsed: 5h 12% | 7d 80%\nPro");
+        let parts: Vec<_> = colors.iter().map(|&(at, color)| (&text[at..], color)).collect();
+        assert_eq!(parts, [
+            (" 5h 12% | 7d 80%", p.foreground_extra_muted),
+            ("12% | 7d 80%", p.foreground_muted.lerp_to_gamma(p.foreground, 0.5)),
+            (" | 7d 80%", p.foreground_extra_muted),
+            ("80%", Tone::Warning.color(p)),
+        ]);
+
+        for (windows, expected) in [
+            (json!([{"id": "seven_day", "usedPercent": 40}]), "Work 7d 40%"),
+            (json!([{"id": "primary", "usedPercent": 7, "minutes": 180}]), "Work 3h 7%"),
+            (json!([{"id": "primary", "usedPercent": 7, "minutes": 43800}]), "Work 30d 7%"),
+            (json!([{"id": "primary", "usedPercent": 7}]), "Work Limit 7%"),
+            (json!([
+                {"id": "five_hour", "usedPercent": 95, "resetsAt": "2020-01-01T00:00:00Z"},
+                {"id": "seven_day", "usedPercent": 40}
+            ]), "Work 5h 0% | 7d 40%"),
+            (json!([]), "Work"),
+        ] {
+            assert_eq!(pill(windows).0, expected);
+        }
     }
 }

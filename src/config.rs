@@ -451,6 +451,10 @@ pub struct SidebarConfig {
     pub hidden_categories: BTreeSet<ToolCategory>,
     pub hidden_tools: BTreeSet<String>,
     pub pinned_tools: BTreeSet<String>,
+    /// Lists the workspaces of all saved hosts together.
+    pub all_hosts: bool,
+    /// The IDs of saved hosts that this list leaves out.
+    pub hidden_hosts: BTreeSet<String>,
 }
 
 impl Default for SidebarConfig {
@@ -464,6 +468,8 @@ impl Default for SidebarConfig {
             hidden_categories: BTreeSet::new(),
             hidden_tools: BTreeSet::new(),
             pinned_tools: BTreeSet::new(),
+            all_hosts: false,
+            hidden_hosts: BTreeSet::new(),
         }
     }
 }
@@ -1537,6 +1543,9 @@ pub struct AppConfig {
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
+    /// Lists every usage limit on the account pill of the composer, not only the highest.
+    #[serde(default)]
+    pub show_all_usage_limits: bool,
     /// Where web links open when clicked.
     #[serde(default)]
     pub link_open_target: LinkOpenTarget,
@@ -1844,6 +1853,7 @@ impl Default for AppConfig {
             project_location: String::new(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
+            show_all_usage_limits: false,
             link_open_target: LinkOpenTarget::default(),
             desktop_alerts: true,
             alerts: AlertsConfig::default(),
@@ -2452,6 +2462,7 @@ impl AppConfig {
         }
         let before = self.hosts.len();
         self.hosts.retain(|h| h.id != host_id);
+        self.sidebar.hidden_hosts.remove(host_id);
         self.hosts.len() != before
     }
 
@@ -3462,6 +3473,7 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert!(!config.show_all_usage_limits);
         assert_eq!(config.explorer_files_view, FilesViewMode::Tree);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
         assert_eq!(

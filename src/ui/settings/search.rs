@@ -117,6 +117,10 @@ const GROUPS: &[Destination] = &[
         Standard,
         group(Chat, "While an agent is running", "composer send steer queue interrupt turn follow up behavior"),
     ),
+    at(
+        Standard,
+        group(Chat, "Show all usage limits", "composer account pill quota percent used 5h 7d 5-hour weekly window"),
+    ),
     group(Chat, "Links", "open links in browser external built in web default url"),
     at(
         Standard,

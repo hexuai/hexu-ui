@@ -977,6 +977,7 @@ impl AppState {
                         self.workspaces.insert(ws.id.clone(), ws);
                     }
                     self.empty_projects = empty_projects;
+                    self.drop_current_directory();
                     workspaces_dirty = true;
                     workspaces_listed = true;
                 }

@@ -373,6 +373,15 @@ impl InlineSpan {
         }
     }
 
+    /// What a click on the span opens: the address of a link, or the file that code names.
+    pub(crate) fn target(&self, cwd: Option<&str>) -> Option<Cow<'_, str>> {
+        match self {
+            Self::Link { url, .. } => Some(Cow::Borrowed(url)),
+            Self::Code(text) => code_path(text, cwd),
+            _ => None,
+        }
+    }
+
     /// The same style around `text`. A link becomes plain text.
     fn restyle(&self, text: String) -> Self {
         match self {
@@ -3574,6 +3583,33 @@ fn paint_incoming_text(
     }
 }
 
+/// The file that inline code such as `src/main.rs:12` or `/tmp/shot.png` names, with its line. Nothing is
+/// read to find out, so code that could be something else, such as `origin/main`, is none.
+fn code_path<'a>(text: &'a str, cwd: Option<&str>) -> Option<Cow<'a, str>> {
+    const ROOTS: [&str; 13] = [
+        "/home/", "/tmp/", "/Users/", "/root/", "/etc/", "/usr/", "/var/", "/opt/", "/mnt/", "/media/", "/srv/", "/run/", "/private/",
+    ];
+    let is_other = |c: char| c.is_whitespace() || c.is_control() || "*?<>|\"'`$(){}[]=,;&!".contains(c);
+    if text.len() > 1024 || text.contains("//") || text.contains(is_other) {
+        return None;
+    }
+    let path = text.split('#').next().unwrap_or_default();
+    let bare = path.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
+    // Digits belong to the name unless a colon sets them apart.
+    let path = path[bare.len()..].find(':').map_or(path, |at| &path[..bare.len() + at]);
+    let is_drive = path.as_bytes().get(1..3).is_some_and(|rest| rest == b":\\" || rest == b":/");
+    let name = path.rsplit(['/', '\\']).next().filter(|name| *name != path)?;
+    let is_file = crate::icons::FileIcon::for_name(name) != crate::icons::FileIcon::File;
+    if path.starts_with('/') || path.starts_with("~/") || is_drive {
+        let is_place = is_drive || path.starts_with("~/") || ROOTS.iter().any(|root| path.starts_with(root));
+        return (is_file || is_place && path.len() > 2).then_some(Cow::Borrowed(text));
+    }
+    // "hexu.ai/logo.png" is on the web.
+    let is_host = path.split('/').next().is_some_and(|first| first.trim_start_matches('.').contains('.'));
+    let cwd = cwd.map(str::trim).filter(|cwd| is_file && !is_host && !cwd.is_empty())?;
+    Some(Cow::Owned(format!("{}/{}", cwd.trim_end_matches('/'), text.trim_start_matches("./"))))
+}
+
 /// Shows text participating in document-level selection, with clickable links and previews.
 /// Links to files are relative to `cwd`.
 #[allow(clippy::too_many_arguments)]
@@ -3628,7 +3664,7 @@ fn doc_inline_text(
     }
 
     let has_lines =
-        |s: &InlineSpan| matches!(s, InlineSpan::Link { .. } | InlineSpan::Strikethrough(_));
+        |s: &InlineSpan| matches!(s, InlineSpan::Strikethrough(_)) || s.target(cwd).is_some();
     if !spans.iter().any(has_lines) {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -3661,19 +3697,23 @@ fn doc_inline_text(
                     line(part, baseline - size * 0.27 - 0.5, p.foreground_muted);
                 }
             }
-            InlineSpan::Link { url, .. } => {
+            InlineSpan::Link { .. } | InlineSpan::Code(_) => {
                 let hot = !doc_ctx.selection_dragged && hit.is_some_and(|hit| range.contains(&hit));
-                let color = if hot {
+                let is_link = matches!(span, InlineSpan::Link { .. });
+                let url = if hot { span.target(cwd) } else { None };
+                let color = if url.is_some() {
                     p.accent_bright
-                } else if p.underlines_links() {
+                } else if is_link && p.underlines_links() {
                     p.foreground_extra_muted
                 } else {
                     continue;
                 };
                 for (part, baseline) in row_parts(&galley, range) {
                     line(part, baseline + 2.0, color);
-                    if hot && pointer.is_some_and(|pointer| part.y_range().contains(pointer.y)) {
-                        target = Some((span_idx, part.translate(origin), url.as_str()));
+                    if let Some(url) = &url
+                        && pointer.is_some_and(|pointer| part.y_range().contains(pointer.y))
+                    {
+                        target = Some((span_idx, part.translate(origin), url.clone()));
                     }
                 }
             }
@@ -3685,13 +3725,13 @@ fn doc_inline_text(
         &resp,
         p,
         spans,
-        target.map(|(span_idx, _, url)| (span_idx, url)),
+        target.as_ref().map(|(span_idx, _, url)| (*span_idx, url.as_ref())),
         cwd,
     );
     if menu_active {
         doc_ctx.link_menu_active = true;
     }
-    let Some((_, part, url)) = target else {
+    let Some((_, part, url)) = &target else {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
@@ -3717,8 +3757,8 @@ fn doc_inline_text(
     }
     // A tooltip is placed by `interact_rect`.
     let link = Response {
-        rect: part,
-        interact_rect: part,
+        rect: *part,
+        interact_rect: *part,
         ..resp
     };
     crate::ui::link_card::link_tooltip(link, p, url, cwd);
