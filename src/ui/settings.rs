@@ -577,6 +577,8 @@ pub struct LanConnectionView<'a> {
     pub relay_controls: bool,
     pub supported: bool,
     pub current_daemon_url: &'a str,
+    /// For each saved host, whether this window is at it, and its status.
+    pub host_statuses: Vec<(bool, &'static str)>,
     pub relay_status: Option<&'a DaemonRelayStatus>,
     pub pairing: &'a mut pairing::Pairing,
     pub(super) remote_devices: &'a mut super::remote_devices::RemoteDevices,
@@ -3292,6 +3294,32 @@ fn the_address_of_a_daemon_is_checked_before_switching_hosts() {
     }
 }
 
+/// The field for the name of the local daemon. Every edit counts at once, and a blank field restores the default.
+fn show_local_name(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    draft: &mut Option<String>,
+    action: &mut SettingsAction,
+) {
+    const WIDTH: f32 = 220.0;
+    let Some(host) = config.hosts.iter_mut().find(|host| host.id == "local") else { return };
+    setting_row(ui, p, "Display name", "The name of this daemon in the sidebar and host lists.", |ui| {
+        let mut text = draft.take().unwrap_or_else(|| host.label.clone());
+        let default = crate::config::LOCAL_HOST_NAME;
+        let field = text_field(ui, p, "local_host_name", &mut text, default, WIDTH, FieldStyle::default());
+        ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Display name"));
+        if field.changed() {
+            let name = text.trim();
+            host.label = if name.is_empty() { default } else { name }.to_owned();
+            action.config_changed = true;
+        }
+        if field.has_focus() {
+            *draft = Some(text);
+        }
+    });
+}
+
 fn show_connection_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -3307,6 +3335,11 @@ fn show_connection_section(
     let (tone, status) = connection;
     let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     let is_keyless = connect::is_keyless(lan_view.current_daemon_url);
+    let hosts = config.hosts.clone();
+    let statuses = || hosts.iter().zip(lan_view.host_statuses.iter().copied());
+    let (local, at_local) = statuses()
+        .find(|(host, _)| host.id == "local")
+        .map_or((None, false), |(host, (is_active, _))| (Some(host), is_active));
     card(ui, p, |ui| {
         let (title, color) = match tone {
             ConnectionTone::Connected => ("Connected", p.dot_success),
@@ -3348,7 +3381,16 @@ fn show_connection_section(
             {
                 go_to(active_section, SettingsSection::LocalDaemon);
             }
+            if let Some(local) = local.filter(|_| !at_local)
+                && TextButton::new(ButtonKind::Secondary, "Use local daemon").show(ui, p).clicked()
+            {
+                action.connect_host = Some(local.clone());
+            }
         });
+        if at_local {
+            row_rule(ui, p);
+            show_local_name(ui, config, p, &mut lan_view.state.name_draft, action);
+        }
 
         if lan_view.standard_paseo {
             ui.add_space(14.0);
@@ -3370,14 +3412,14 @@ fn show_connection_section(
         "Switch between computers, or reach one through the encrypted relay.",
     );
     card(ui, p, |ui| {
-        let hosts = config.hosts.clone();
-        for (idx, host) in hosts.iter().enumerate() {
+        let mut remotes = statuses().filter(|(host, _)| host.id != "local").peekable();
+        if remotes.peek().is_none() {
+            ui.label(muted(p, "No saved remotes yet. Connect another computer below."));
+        }
+        for (idx, (host, (is_active, status))) in remotes.enumerate() {
             if idx > 0 {
                 row_rule(ui, p);
             }
-            let is_local = host.id == "local";
-            let is_active = host.ws_url == lan_view.current_daemon_url
-                || host.relay_url.as_deref() == Some(lan_view.current_daemon_url);
             let is_encrypted_lan =
                 !host.is_relay && host.ws_url.starts_with("relay://") && host.ws_url.contains("ssl=false");
             // A pairing link holds a key, so only the address of a plain connection is shown.
@@ -3399,22 +3441,22 @@ fn show_connection_section(
             if !host.is_relay && host.relay_url.is_some() {
                 route_desc.push_str(" · relay set up");
             }
-            let subtitle = match host.key_fingerprint.as_deref() {
+            let mut subtitle = match host.key_fingerprint.as_deref() {
                 Some(fp) if !fp.is_empty() => format!("{route_desc} · key {fp}"),
                 _ => route_desc,
             };
+            let dot = if needs_link { p.status_warning } else { crate::ui::sidebar::host_status_color(p, status) };
+            if !needs_link && status != "Unknown" {
+                subtitle = format!("{status} · {subtitle}");
+            }
             let adding_relay = lan_view.state.adding_relay_hosts.contains(&host.id);
             // The row is laid out from its right edge.
-            setting_row(ui, p, &host.label, &subtitle, |ui| {
+            status_row(ui, p, (&host.label, &subtitle, dot), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if !is_local
-                    && TextButton::new(ButtonKind::Danger, "Remove")
-                        .show(ui, p)
-                        .clicked()
-                {
+                if TextButton::new(ButtonKind::Danger, "Remove").show(ui, p).clicked() {
                     lan_view.state.confirm_remove_host = Some((host.id.clone(), host.label.clone()));
                 }
-                if !is_local && !host.is_relay && host.relay_url.is_none() && !needs_link {
+                if !host.is_relay && host.relay_url.is_none() && !needs_link {
                     ui.add_enabled_ui(!adding_relay, |ui| {
                         let button = TextButton::new(ButtonKind::Secondary, "Add relay");
                         let button = if adding_relay { button.busy() } else { button };
@@ -3444,11 +3486,15 @@ fn show_connection_section(
                     badge(ui, p, Tone::Warning, "Needs pairing link");
                 } else if is_active {
                     badge(ui, p, Tone::Success, "In use");
-                } else if TextButton::new(ButtonKind::Secondary, "Connect")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action.connect_host = Some(host.clone());
+                } else {
+                    let label = match status {
+                        "Online" => "Switch",
+                        "Sign in" => "Sign in",
+                        _ => "Connect",
+                    };
+                    if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
+                        action.connect_host = Some(host.clone());
+                    }
                 }
             });
             if let Some(err) = lan_view.state.relay_errors.get(&host.id) {

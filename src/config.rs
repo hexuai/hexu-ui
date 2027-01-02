@@ -1684,6 +1684,9 @@ impl OwnerAvatarConfig {
     }
 }
 
+/// The name of the `"local"` host until the user picks one.
+pub const LOCAL_HOST_NAME: &str = "Local daemon";
+
 /// A known Paseo host (imported from official Paseo client `@paseo:daemon-registry`,
 /// `~/.paseo/hosts.json`, or added manually).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1891,7 +1894,7 @@ impl Default for AppConfig {
             daemon_url: DEFAULT_DAEMON_URL.to_owned(),
             hosts: vec![SavedHost {
                 id: "local".into(),
-                label: "Local daemon".into(),
+                label: LOCAL_HOST_NAME.into(),
                 ws_url: DEFAULT_DAEMON_URL.to_owned(),
                 relay_url: None,
                 server_id: None,
@@ -2258,7 +2261,7 @@ impl AppConfig {
         if cfg.hosts.is_empty() {
             cfg.hosts.push(SavedHost {
                 id: "local".into(),
-                label: "Local daemon".into(),
+                label: LOCAL_HOST_NAME.into(),
                 ws_url: cfg.daemon_url.clone(),
                 relay_url: None,
                 server_id: None,
@@ -2587,7 +2590,7 @@ impl AppConfig {
         if self.hosts.is_empty() {
             self.hosts.push(SavedHost {
                 id: "local".into(),
-                label: "Local daemon".into(),
+                label: LOCAL_HOST_NAME.into(),
                 ws_url: self.daemon_url.clone(),
                 relay_url: None,
                 server_id: None,

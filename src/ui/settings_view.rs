@@ -129,6 +129,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let agent_choice = state.new_workspace.agent_choice();
     let mut new_chat = agent_choice.clone();
     let prefetch_diag = state.prefetch_diagnostics();
+    let host_statuses = state.config.hosts.iter().map(|host| super::sidebar::saved_host_status(state, host)).collect();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -199,6 +200,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             remote_devices_supported: features.daemon_accounts,
             standard_paseo: matches!(&state.connection, ConnectionState::Connected(info) if !info.is_hexu_daemon()),
             current_daemon_url: &state.daemon_url,
+            host_statuses,
             relay_status: state
                 .daemon_status
                 .as_ref()

@@ -8,6 +8,8 @@ Settings, Connection has both sides of a remote connection. The server button in
 | Reach a computer on the same network | Under `On this network`, click `Pair` and enter the 6-digit PIN that it shows. This sets up a direct encrypted connection and, unless you turn it off, the relay. |
 | Reach a computer anywhere | On that computer, turn on `Access from anywhere` and click `Copy pairing link`. Here, paste the link under `From anywhere` and click `Connect`. |
 | Open this computer on a phone | Turn on `Access from anywhere`, click `Show QR code` and scan it. |
+| Switch to a saved computer | Under `Saved remotes`, click `Switch` if it is online, `Sign in` if it needs its password, or `Connect`. `Use local daemon` at the top of the page leads back. |
+| Name the local daemon | While connected to it, change `Display name` at the top of the page. An empty name restores `Local daemon`. |
 | Fix a host marked `Needs pairing link` | Click `Paste pairing link` and paste a new link from that computer. |
 
 ## List several computers together
