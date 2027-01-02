@@ -82,6 +82,7 @@ static TRACKER: Mutex<ConnectionTracker> = Mutex::new(ConnectionTracker {
     last_status: None,
 });
 static KEYBOARD_HEIGHT: AtomicU32 = AtomicU32::new(0);
+static FOLD_HINGE: Mutex<Option<[f32; 2]>> = Mutex::new(None);
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
 
 /// Runs the UI on the main thread. Call it once: a later `host` is ignored.
@@ -217,7 +218,14 @@ pub(crate) fn show_connection() {
     }
 }
 
+/// Reports a vertical display feature in viewport points. Pass `None` when unfolded flat.
+pub fn set_fold_hinge(hinge: Option<[f32; 2]>) {
+    *FOLD_HINGE.lock().unwrap_or_else(|error| error.into_inner()) = hinge;
+    repaint();
+}
+
 pub(crate) fn poll(state: &mut AppState) {
+    state.fold_hinge = *FOLD_HINGE.lock().unwrap_or_else(|error| error.into_inner());
     let (action, active_attempt, last_status) = {
         let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
         let action = tracker.pending.take();

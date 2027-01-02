@@ -410,3 +410,46 @@ fn phone_mode_reaches_zero_idle_redraws_when_settled() {
         "settled idle phone view must not request continuous repaints: repaint_delay={last_delay:?}"
     );
 }
+
+#[test]
+fn mobile_viewports_keep_workspace_content_clear_of_the_hinge() {
+    use phone::FormFactor::{FoldableDualPane, PhoneCompact, TabletExpanded};
+
+    let cases = [
+        (390.0, 844.0, None, PhoneCompact),
+        (760.0, 844.0, Some(12.0), FoldableDualPane),
+        (844.0, 760.0, Some(0.0), FoldableDualPane),
+        (717.0, 884.0, Some(12.0), FoldableDualPane),
+        (884.0, 717.0, Some(12.0), FoldableDualPane),
+        (834.0, 1194.0, None, FoldableDualPane),
+        (1024.0, 1366.0, None, TabletExpanded),
+        (1366.0, 1024.0, None, TabletExpanded),
+    ];
+    let (ctx, mut state) = phone_state();
+    state.show_left_sidebar = true;
+    for (width, height, fold, expected) in cases {
+        let vp = PhoneViewport {
+            name: "Adaptive mobile fixture",
+            width,
+            height,
+            safe_top: 24.0,
+            safe_bottom: 20.0,
+        };
+        state.fold_hinge = fold.map(|gap| [(width - gap) * 0.5, gap]);
+        assert_eq!(phone::FormFactor::for_width(width), expected);
+        render_phone_pass(&ctx, &mut state, vp, 0.0, Vec::new());
+        if expected == PhoneCompact {
+            assert_toolbar_invariants(&ctx, vp, "compact layout");
+        } else {
+            let main: Rect = ctx
+                .data(|data| data.get_temp(egui::Id::new("mobile_main_rect")))
+                .expect("adaptive workspace pane");
+            assert!(main.width() >= phone::TOUCH, "{width}x{height}: {main:?}");
+            if let Some(gap) = fold {
+                assert!(main.left() >= (width + gap) * 0.5, "{width}x{height}: {main:?}");
+            }
+        }
+        assert!(matches!(state.connection, ConnectionState::Connected(_)));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-mobile"));
+    }
+}
