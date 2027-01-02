@@ -2795,6 +2795,9 @@ impl AppConfig {
             crate::connection::Connection::parse(url).is_ok_and(|target| target.rememberable())
         };
         let mut config = self.clone();
+        if !keeps(&config.daemon_url) {
+            config.daemon_url = default_daemon_url();
+        }
         config.hosts.retain(|host| keeps(&host.ws_url));
         for host in &mut config.hosts {
             host.password = None;
@@ -3644,7 +3647,8 @@ mod tests {
 
     #[test]
     fn browser_storage_gets_no_passwords_or_relay_keys() {
-        let mut config = AppConfig::default();
+        let link = "relay://192.168.1.20:46768/srv_b?key=daemon-secret&ssl=false";
+        let mut config = AppConfig { daemon_url: link.into(), ..AppConfig::default() };
         let host = |id: &str, ws_url: &str| SavedHost {
             id: id.into(),
             label: id.into(),
@@ -3657,7 +3661,7 @@ mod tests {
         config.upsert_saved_host(host("relay", "relay://192.168.1.20:46768/srv_b?key=relay-secret&ssl=false"));
         config.upsert_saved_host(host("offer", "https://app.paseo.sh/#offer=relay-secret"));
         let stored = serde_json::to_string(&config.without_host_secrets()).unwrap();
-        for secret in ["hunter2", "relay-secret"] {
+        for secret in ["hunter2", "relay-secret", "daemon-secret"] {
             assert!(serde_json::to_string(&config).unwrap().contains(secret));
             assert!(!stored.contains(secret), "{secret}");
         }

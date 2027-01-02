@@ -49,11 +49,11 @@ pub use events::{DaemonEvent, LiveItem, PluginNews, TimelinePage, TurnOutcome, d
 pub(crate) use {
     commands::command_error,
     dispatch::{dispatch, drop_requests, expire_requests},
-    inbound::handle_inbound_text,
-    requests::Requests,
     streams::handle_inbound_frame,
     uploads::{PendingFileUpload, prepare_upload},
 };
+#[cfg(any(target_arch = "wasm32", test, feature = "bench"))]
+pub(crate) use {inbound::handle_inbound_text, requests::Requests};
 pub use uploads::{UploadSource, UploadTarget};
 
 #[cfg(target_arch = "wasm32")]
