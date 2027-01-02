@@ -1,6 +1,6 @@
 //! A small window that shows what the choices of the setup wizard do, while they are made.
 
-use crate::config::{AlertMode, AppConfig, DensityPreset};
+use crate::config::{AlertMode, AppConfig, DensityPreset, OnboardingPreset};
 use crate::icons::Icon;
 use crate::keybindings::{KeybindingsConfig, ShortcutAction};
 use crate::protocol::AgentStatus;
@@ -276,7 +276,7 @@ fn description(d: &AppConfig, scene: Scene) -> String {
     if scene == Scene::Presets {
         let (shown, hidden) = preview_tool_counts(d);
         let mut parts = vec![
-            format!("{} workflow", d.onboarding_preset.label()),
+            format!("{} workflow", d.active_interface_preset().map_or("Custom", OnboardingPreset::label)),
             format!("{shown} tools shown"),
             format!("{hidden} hidden"),
         ];
@@ -286,7 +286,7 @@ fn description(d: &AppConfig, scene: Scene) -> String {
         if d.show_fps_hud {
             parts.push("FPS HUD".to_owned());
         }
-        if d.onboarding_preset.enables_experimental() {
+        if super::super::settings::enabled_experimental_count(d) > 0 {
             parts.push("experimental features".to_owned());
         }
         return format!("Preview of the sidebar with {}", parts.join(", "));
@@ -851,7 +851,7 @@ fn paint_presets(ui: &mut Ui, p: &Palette, d: &AppConfig, rect: Rect) {
         text(painter, badge.left() + 5.0, badge.center().y, badge.width() - 6.0, "CPU", Weight::Medium, p.status_warning);
         badge_right -= badge_w + 4.0;
     }
-    if d.onboarding_preset.enables_experimental() {
+    if super::super::settings::enabled_experimental_count(d) > 0 {
         let badge_w = 34.0;
         let badge = Rect::from_center_size(
             Pos2::new(badge_right - badge_w * 0.5, header_cy),
@@ -875,7 +875,7 @@ fn paint_presets(ui: &mut Ui, p: &Palette, d: &AppConfig, rect: Rect) {
     let footer = Rect::from_min_max(Pos2::new(body.left(), body.bottom() - ui_row(24.0)), body.max);
     let summary = format!(
         "{} · {} settings",
-        d.onboarding_preset.label(),
+        d.active_interface_preset().map_or("Custom", OnboardingPreset::label),
         d.settings_level.label()
     );
     paint_field(painter, p, footer, &summary);

@@ -472,6 +472,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
 impl AppState {
     fn sync_saved_preferences(&mut self, ctx: &egui::Context) {
+        self.config.retain_custom_interface_preset();
         self.sync_resource_qos(ctx);
         self.sync_compiled_plugin_uis();
         self.enforce_active_view_enabled();

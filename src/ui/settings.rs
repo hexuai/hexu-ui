@@ -23,7 +23,7 @@ use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
     DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, LinkOpenTarget, SavedHost, SendBehavior,
-    SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle,
+    OnboardingPreset, SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle,
     UI_FONT_RANGE,
     USER_BUBBLE_RANGE, WorkspaceNames,
 };
@@ -975,6 +975,7 @@ pub(super) fn show_settings_screen(
 
     if action.config_changed {
         config.clamp();
+        config.retain_custom_interface_preset();
     }
 
     action
@@ -1406,6 +1407,37 @@ fn show_experimental_plugins(ui: &mut Ui, p: &Palette, plugins: PluginsView<'_>,
     });
 }
 
+fn interface_preset_row(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
+    let current = config.active_interface_preset();
+    let label = |preset: Option<OnboardingPreset>| preset.map_or("Custom", OnboardingPreset::label);
+    let detail = current.map_or(
+        "Choose a bundle for settings visibility, tools, and telemetry, or keep your own mix.",
+        OnboardingPreset::description,
+    );
+    let mut changed = false;
+    setting_row(ui, p, "Interface preset", detail, |ui| {
+        let style = SelectStyle {
+            width: Some(ui_row(200.0).min(ui.available_width())),
+            menu_width: ui_row(220.0),
+            ..Default::default()
+        };
+        select(ui, p, "interface_preset", label(current), style, |ui| {
+            for choice in OnboardingPreset::ALL.into_iter().map(Some).chain([None]) {
+                let row = MenuRow { label: label(choice), selected: current == choice, ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    if let Some(preset) = choice {
+                        config.apply_onboarding_preset(preset);
+                    } else {
+                        config.interface_preset_custom = true;
+                    }
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
 fn show_appearance_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -1413,6 +1445,8 @@ fn show_appearance_section(
     plugin_themes: &[(String, AotPluginTheme)],
     action: &mut SettingsAction,
 ) {
+    action.config_changed |= interface_preset_row(ui, p, config);
+    section_gap(ui);
     let pointing = super::ping::active_target(ui.ctx()).is_some() || search::is_pointing(ui);
     let current = config.active_plugin_theme.is_none().then_some(config.theme);
     let themes_key = {
@@ -4216,6 +4250,81 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(labels, ["Shown"]);
+    }
+
+    #[test]
+    fn interface_preset_selector_applies_each_bundle_and_tracks_custom_edits() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.apply_onboarding_preset(OnboardingPreset::Standard);
+        let mut time = 0.0;
+        let mut frame = |config: &mut AppConfig, events| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 850.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let picked = interface_preset_row(ui, &p, config);
+                ui.add_space(180.0);
+                let (edited, _) = performance::show(ui, config, &p, &Default::default());
+                if picked || edited {
+                    config.retain_custom_interface_preset();
+                }
+            });
+            output.platform_output.accesskit_update.unwrap().nodes.iter()
+                .filter_map(|(_, node)| {
+                    let rect = node.bounds()?;
+                    let center = Pos2::new(
+                        ((rect.x0 + rect.x1) * 0.5) as f32,
+                        ((rect.y0 + rect.y1) * 0.5) as f32,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut click = |config: &mut AppConfig, label: &str| {
+            let controls = frame(config, vec![]);
+            let pos = controls.iter().find(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("missing {label:?} in {controls:?}"))
+                .1;
+            frame(config, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(config, vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        };
+
+        let mut current = OnboardingPreset::Standard.label();
+        for preset in OnboardingPreset::ALL {
+            click(&mut config, current);
+            click(&mut config, preset.label());
+            assert_eq!(config.active_interface_preset(), Some(preset));
+            current = preset.label();
+        }
+
+        click(&mut config, "Frame timing");
+        assert!(!config.show_fps_hud);
+        assert_eq!(config.active_interface_preset(), None);
+        click(&mut config, "Custom");
+        click(&mut config, OnboardingPreset::Daredevil.label());
+        assert!(config.show_fps_hud);
+        assert_eq!(config.active_interface_preset(), Some(OnboardingPreset::Daredevil));
+
+        let mut expected = config.clone();
+        expected.interface_preset_custom = true;
+        click(&mut config, OnboardingPreset::Daredevil.label());
+        click(&mut config, "Custom");
+        assert_eq!(config, expected);
+        assert_eq!(config.active_interface_preset(), None);
     }
 
     #[test]
