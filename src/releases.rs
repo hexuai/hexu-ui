@@ -2174,7 +2174,7 @@ pub(crate) mod tests {
             assert_eq!(check(), Ok(CheckOutcome::Available { tag: "hexu-ui-v1.1.21".into() }));
         }
         assert_eq!(check(), Ok(CheckOutcome::Available { tag: "hexu-ui-v1.1.22".into() }));
-        assert_eq!(requests.try_iter().collect::<Vec<_>>(), [None; 6]);
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), [const { None }; 6]);
         assert_eq!(*seen.lock().unwrap(), [format!("/repos/{REPO}/releases?per_page=100")]);
     }
 
