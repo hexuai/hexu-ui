@@ -1,5 +1,6 @@
 mod composer_input;
 mod context_menus;
+mod file_tabs;
 mod conversation;
 mod instant_commands;
 mod high_contrast;

@@ -344,6 +344,8 @@ pub struct Session {
     arena_blind_stats: Vec<crate::arena::blind::ModelStats>,
     #[serde(deserialize_with = "lenient")]
     split_layout: Option<SplitLayout>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "crate::state::FileTabs::is_empty")]
+    file_tabs: crate::state::FileTabs,
     selected: Option<String>,
     selected_workspace: Option<String>,
     /// The layouts of the other daemons, by `host_key`.
@@ -516,7 +518,7 @@ impl Session {
         })
     }
 
-    fn capture(ctx: &egui::Context, state: &AppState, previous: WindowView) -> Self {
+    pub(crate) fn capture(ctx: &egui::Context, state: &AppState, previous: WindowView) -> Self {
         let zoom = ctx.zoom_factor();
         let (maximized, fullscreen, focused, minimized, outer_rect) = ctx.input(|i| {
             let view = i.viewport();
@@ -568,7 +570,11 @@ impl Session {
                 pixels_per_point: ctx.pixels_per_point(),
             },
             daemon_url,
-            view: state.active_view,
+            view: if state.active_view == ActiveView::FilePreview && layout.file_tabs.selected.is_none() {
+                ActiveView::Conversation
+            } else {
+                state.active_view
+            },
             compiled_screen: state.selected_aot_screen.clone(),
             focus_mode: state.focus_mode,
             yolo_mode: state.yolo_mode,
@@ -610,6 +616,7 @@ impl Session {
             pinned_arena_workspaces: state.arena.pinned_workspaces(),
             arena_blind_stats: state.arena.leaderboard().to_vec(),
             split_layout: layout.split_layout,
+            file_tabs: layout.file_tabs,
             selected: layout.selected,
             selected_workspace: layout.selected_workspace,
             host_layouts,
@@ -703,12 +710,16 @@ impl Session {
                 closed_tabs: self.closed_tabs,
                 tab_groups: self.tab_groups,
                 split_layout: self.split_layout,
+                file_tabs: self.file_tabs,
                 workspace_panels: self.workspace_panels,
                 selected: self.selected,
                 selected_workspace: self.selected_workspace,
             },
         );
         state.restore_layout();
+        if state.active_view == ActiveView::FilePreview && state.file_tabs.selected.is_none() {
+            state.active_view = ActiveView::Conversation;
+        }
         state.host_layouts.retain(|_, layout| !layout.is_blank());
         if host_key(&self.daemon_url) != host_key(&state.daemon_url) {
             return;

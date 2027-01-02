@@ -159,7 +159,8 @@
     },
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
-      "manager_plugin_actions.open": "AotPlugin"
+      "manager_plugin_actions.open": "AotPlugin",
+      "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
       "manager_agent_manage.archive": "ArchiveAgent",
@@ -461,6 +462,7 @@
     "ui/explorer/tasks::TasksAction": "manager_agent_manage and manager_views_action open_view.",
     "ui/explorer::ChangeTreeAction": "Folds and selects files. FileAction is checked.",
     "ui/explorer::TabAction": "manager_views_action explorer and manager_layout_action.",
+    "ui/file_tabs::FileMenuAction": "File tab placement is controlled in the tab bar. Manager opens files with manager_views_action open_file.",
     "ui/manager_dictation::ContextAction": "Attachments of a spoken request to Manager itself.",
     "ui/overview::Action": "manager_builtin_action clears progress, controls goals, and reads and stops background jobs. The Activity inspector shortcut opens a local feed.",
     "ui/plugins::AccountAction": "manager_subscriptions_action. Signing in needs the user.",

@@ -453,6 +453,7 @@ impl Command {
                 .as_ref()
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
+            Self::CloseTab if state.active_file_tab().is_some() => true,
             Self::CloseTab => {
                 matches!(state.active_view, ActiveView::Spydr | ActiveView::Cua)
                     || state.selected_agent_id.is_some()
@@ -467,7 +468,7 @@ impl Command {
             Self::SplitHorizontal | Self::SplitVertical => {
                 state.selected_agent_id.is_some()
                     || state.is_split()
-                    || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser)
+                    || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser | ActiveView::FilePreview)
                     || (state.active_view == ActiveView::Cua && state.cua_available())
             }
             Self::CuaDesktopTab => {
@@ -494,7 +495,7 @@ impl Command {
             }
             Self::NextFocusSet => !state.config.focus_sets.is_empty(),
             Self::ReopenClosedTabs => {
-                state.selected_workspace_id.is_some() && !state.closed_tabs.is_empty()
+                state.file_tabs.can_reopen() || (state.selected_workspace_id.is_some() && !state.closed_tabs.is_empty())
             }
             Self::CopyWorkspacePath => state.selected_directory().is_some(),
             Self::ToggleActivityInspector => super::activity_inspector::command_target(state).is_some(),
@@ -3687,15 +3688,7 @@ fn show_footer(ui: &mut Ui, p: &Palette, height: f32, enter: &str, context: Opti
     }
 }
 
-fn is_image_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.ends_with(".png")
-        || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-        || lower.ends_with(".webp")
-        || lower.ends_with(".gif")
-        || lower.ends_with(".svg")
-}
+
 
 fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
     let command = match item {
@@ -3723,12 +3716,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                     cwd,
                     path: Some(path),
                 });
-            } else if is_image_path(&path) {
-                state.explorer.preview_request = None;
-                state.explorer.preview_path = Some(path);
-                state.explorer.preview_content.clear();
-            } else if !state.explorer.open_prefetched_file(&path) {
-                state.request_explorer_preview(cwd, path);
+            } else {
+                state.open_file_tab(cwd, path.into(), None);
             }
             return;
         }
@@ -3784,6 +3773,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
         }
         Command::CloseTab => {
+            if let Some(id) = state.active_file_tab().map(str::to_owned) {
+                state.close_file_tab(&id);
+                return;
+            }
             if state.active_view == ActiveView::Spydr {
                 state.close_spydr_tab();
             } else if let Some(id) = state.selected_agent_id.clone() {
@@ -3796,7 +3789,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
         }
         Command::ReopenClosedTabs => {
-            if let Some(ws_id) = state.selected_workspace_id.clone() {
+            if !state.reopen_file_tab() && let Some(ws_id) = state.selected_workspace_id.clone() {
                 state.reopen_tabs(ws_id);
             }
         }

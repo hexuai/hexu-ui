@@ -18,6 +18,8 @@ pub(crate) fn view_label(state: &AppState) -> Option<&str> {
         }),
         ActiveView::Terminal => Some("Terminal"),
         ActiveView::Browser => Some("Browser"),
+        ActiveView::FilePreview => state.file_tabs.entries.iter()
+            .find(|tab| Some(tab.id.as_str()) == state.active_file_tab()).map(|tab| tab.title()),
         ActiveView::Cua => Some("Desktop"),
         ActiveView::AotPlugin => state
             .selected_aot_screen

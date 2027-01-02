@@ -1064,21 +1064,11 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
 
 /// Opens a local file directly inside hexu-ui without performing UI-thread filesystem I/O.
 ///
-/// - Images open in hexu-ui's native image lightbox (loaded off-thread).
-/// - HTML and PDF files open in hexu-ui's embedded Browser tab (verified off-thread).
-/// - Markdown, code, text, directories, and other files open in hexu-ui's in-app file preview
-///   (loaded off-thread, jumping to `anchor` when present).
+/// HTML and PDF files open in the embedded Browser when local and unanchored.
+/// Other files open in a file preview tab, jumping to `anchor` when present.
 pub fn open_local_file_in_app(ctx: &egui::Context, path: PathBuf, anchor: Option<LineAnchor>) {
-    if is_remote_host(ctx) {
-        request_toast(
-            ctx,
-            Toast::warning("File is on a remote host")
-                .detail(format!("Cannot open {} directly from this machine", path.display())),
-        );
-        return;
-    }
-    if is_image_file_path(&path) {
-        crate::media::open_image_file_async(ctx, path);
+    if is_remote_host(ctx) || anchor.is_some() {
+        crate::markdown::request_file_preview_at(ctx, path, anchor);
     } else if is_browser_file_path(&path) {
         open_file_in_built_in_browser_async(ctx, path);
     } else {
@@ -1108,7 +1098,8 @@ pub fn open_link(
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         !trimmed.contains('/')
-            && crate::icons::FileIcon::for_name(name) != crate::icons::FileIcon::File
+            && (is_markdown_file_path(path)
+                || crate::icons::FileIcon::for_name(name) != crate::icons::FileIcon::File)
     };
     match linked_file_if(trimmed, cwd, has_file_name) {
         Some(path) if external => {
@@ -4955,12 +4946,11 @@ mod tests {
         let script_url = path_to_file_url(&script_path);
         let dir_url = path_to_file_url(&root);
 
-        // 1. Normal click on PNG opens native lightbox off-thread and never external browser.
+        // 1. Normal click on PNG opens a file tab.
         let ctx = egui::Context::default();
         let _ = take_test_opened_external();
         open_link(&ctx, &png_url, None, false).unwrap();
-        crate::media::wait_for_tab_image_worker();
-        assert!(crate::media::is_lightbox_open(&ctx));
+        assert!(crate::markdown::is_file_preview_open(&ctx));
         assert!(take_test_opened_external().is_empty());
 
         // 2. External click (Ctrl/Cmd+Click) on PNG opens externally and never lightbox.
@@ -5010,8 +5000,7 @@ mod tests {
             crate::media::wait_for_tab_image_worker();
             assert!(!crate::media::is_lightbox_open(&ctx), "{}", bad.display());
             assert!(take_test_opened_external().is_empty(), "{}", bad.display());
-            let toast = take_pending_toast(&ctx).expect("error toast for missing/corrupt image");
-            assert!(!toast.text().is_empty());
+            assert!(crate::markdown::is_file_preview_open(&ctx));
         }
 
         // 7. Remote host awareness: do not blindly read local disk on a remote daemon.
@@ -5021,12 +5010,7 @@ mod tests {
         crate::media::wait_for_tab_image_worker();
         assert!(!crate::media::is_lightbox_open(&ctx));
         assert!(take_test_opened_external().is_empty());
-        let remote_toast = take_pending_toast(&ctx).expect("remote host warning toast");
-        assert!(
-            remote_toast.text().starts_with("File is on a remote host"),
-            "unexpected toast: {}",
-            remote_toast.text(),
-        );
+        assert_eq!(crate::markdown::file_preview_state_for_test(&ctx).unwrap().0, png_path);
 
         std::fs::remove_dir_all(&root).unwrap();
     }

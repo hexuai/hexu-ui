@@ -1,4 +1,4 @@
-use super::{ActiveView, AppState, ConnectionState, ExplorerTab};
+use super::{ActiveView, AppState, ConnectionState};
 use crate::client::{TerminalSlot, UiCommand};
 use crate::protocol::TerminalInfo;
 use crate::tabs_layout::PaneContent;
@@ -553,24 +553,8 @@ impl AppState {
         if rel_path.is_empty() {
             return false;
         }
-        self.focus_mode = false;
-        self.show_right_explorer = true;
-        self.explorer.active_tab = ExplorerTab::Files;
-        self.explorer.current_cwd = cwd.clone();
-        self.explorer.preview_error = None;
-        self.explorer.preview_scroll_line = line.map(|l| (rel_path.clone(), l));
-        self.explorer.preview_highlight_line = line.map(|l| (rel_path.clone(), l));
-        if crate::ui::explorer::is_raster_image_path(&rel_path) {
-            self.explorer.preview_request = None;
-            self.explorer.preview_path = Some(rel_path);
-            self.explorer.preview_content.clear();
-        } else {
-            self.explorer.preview_path = Some(rel_path.clone());
-            if !self.explorer.open_prefetched_file(&rel_path) {
-                self.request_explorer_preview(cwd, rel_path);
-            }
-        }
-        self.changes.pane(crate::pane::Pane::Explorer);
+        let anchor = line.map(|start| crate::browser::LineAnchor { start, end: None });
+        self.open_file_tab(cwd, rel_path.into(), anchor);
         true
     }
 

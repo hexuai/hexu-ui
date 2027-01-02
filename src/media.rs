@@ -2315,7 +2315,7 @@ pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: 
 }
 
 /// Paints the image in `bounds` using a texture sized for `preview_bounds`.
-fn show_image(
+pub(crate) fn show_image(
     ui: &mut Ui,
     p: &Palette,
     uri: String,

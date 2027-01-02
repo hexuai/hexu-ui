@@ -205,7 +205,9 @@ fn execute_shortcut_action(
             state.open_new_agent_in_workspace(ws);
         }
         ShortcutAction::CloseTab => {
-            if state.active_view == ActiveView::Browser {
+            if let Some(id) = state.active_file_tab().map(str::to_owned) {
+                state.close_file_tab(&id);
+            } else if state.active_view == ActiveView::Browser {
                 browser::close_active_tab(state);
             } else if state.active_view == ActiveView::Cua {
                 state.close_cua_tab();
@@ -338,7 +340,6 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || super::turn_changes::preview(ctx).is_some()
             || media::is_lightbox_open(ctx)
             || mermaid::is_fullscreen_open(ctx)
-            || crate::markdown::is_file_preview_open(ctx)
             || crate::plugin_aot::is_dialog_open(ctx)
             || stroll::is_open(ctx)
             || egui::Popup::is_any_open(ctx);
@@ -532,13 +533,18 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || super::turn_changes::preview(ctx).is_some()
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
-        || crate::markdown::is_file_preview_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
     let overlay_open = covered
         || on_stroll
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
+    if !overlay_open && !state.command_center.open && state.file_tabs.can_reopen()
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::T))
+    {
+        state.reopen_file_tab();
+        return;
+    }
     let on_board = on_board(state);
     let slash_searches = !on_board && !editing;
     let search_escape = state.active_view == ActiveView::Settings

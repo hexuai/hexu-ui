@@ -106,6 +106,8 @@ fn pane_tab(state: &AppState, content: &PaneContent) -> Tab {
             terminal_tab(state, id.as_deref(), workspace_id.as_deref())
         }
         PaneContent::Browser { id } => browser_tab(state, id.as_deref()),
+        PaneContent::File { id } => Tab::new(id, "file", state.file_tabs.entries.iter()
+            .find(|tab| tab.id == *id).map_or("File", |tab| tab.title())),
         PaneContent::Cua { workspace_id } => {
             let mut tab = Tab::new("cua", "cua", "CUA");
             tab.workspace_id = workspace_id.clone();
@@ -203,6 +205,8 @@ impl ActiveUiContext {
                 ActiveView::Browser => {
                     Some(browser_tab(state, state.browser.selected_tab_id.as_deref()))
                 }
+                ActiveView::FilePreview => state.active_file_tab().map(|id| pane_tab(state, &PaneContent::file(id))),
+
                 ActiveView::Cua => {
                     let mut tab = Tab::new("cua", "cua", &state.cua_tab_title());
                     tab.workspace_id = workspace.map(str::to_owned);
@@ -250,6 +254,10 @@ impl ActiveUiContext {
         for id in state.workspace_tab_ids() {
             add("agent", id, &mut || agent_tab(state, id));
         }
+        for tab in &state.file_tabs.entries {
+            add("file", &tab.id, &mut || Tab::new(&tab.id, "file", tab.title()));
+        }
+
         if state.has_spydr_tab()
             && let Some(ws) = workspace
         {

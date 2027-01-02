@@ -2,7 +2,7 @@
 
 use crate::connection::Connection;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
-use crate::state::{AppState, OnAgents, WorkspacePanel};
+use crate::state::{AppState, FileTabs, OnAgents, WorkspacePanel};
 use crate::tabs_layout::{SplitLayout, TabGroupsState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +23,8 @@ pub struct HostLayout {
     pub closed_tabs: Vec<String>,
     pub tab_groups: TabGroupsState,
     pub split_layout: Option<SplitLayout>,
+    #[serde(skip_serializing_if = "FileTabs::is_empty")]
+    pub(crate) file_tabs: FileTabs,
     pub workspace_panels: BTreeMap<String, WorkspacePanel>,
     pub selected: Option<String>,
     pub selected_workspace: Option<String>,
@@ -37,6 +39,7 @@ impl HostLayout {
             && self.tab_groups.groups.is_empty()
             && self.tab_groups.pinned_tabs().is_empty()
             && self.split_layout.is_none()
+            && self.file_tabs.is_empty()
             && self.selected.is_none()
             && self.selected_workspace.is_none()
     }
@@ -74,6 +77,7 @@ impl AppState {
             closed_tabs,
             tab_groups: self.tab_groups.clone(),
             split_layout: self.split_layout.clone(),
+            file_tabs: self.file_tabs.snapshot(),
             workspace_panels: self.workspace_panels.clone(),
             selected: self.selected_agent_id.clone(),
             selected_workspace: self.selected_workspace_id.clone(),
@@ -101,6 +105,7 @@ impl AppState {
         self.closed_tabs = layout.closed_tabs.into_iter().collect();
         self.tab_groups = layout.tab_groups;
         self.split_layout = layout.split_layout;
+        self.file_tabs = layout.file_tabs;
         self.workspace_panels = layout.workspace_panels;
         self.selected_agent_id = layout.selected;
         self.selected_workspace_id = layout.selected_workspace;
