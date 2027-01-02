@@ -25,9 +25,10 @@ use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, ProjectMark, cached_no_wrap_galley, context_menu,
-    has_open_menu, hover_fill, menu_row, menu_caption, menu_separator, paint_hover, paint_icon, paint_icon_at,
+    has_open_menu, hover_fill, menu_caption, menu_note, menu_row, menu_scroll, menu_separator, menu_width, paint_hover,
+    paint_icon, paint_icon_at,
     paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
-    row_galley_top, truncated_galley,
+    row_galley_top, submenu_row, truncated_galley,
 };
 use egui::emath::TSTransform;
 use egui::{
@@ -77,7 +78,8 @@ enum Action {
     CloseRight(String),
     CloseLeft(String),
     Reload(String),
-    MoveToOwnWorkspace(String),
+    /// To a workspace, or to a new one.
+    MoveAgent(String, Option<String>),
     CopyResumeCommand(String),
     Archive(String),
     CopyDirectory(String),
@@ -2323,8 +2325,8 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
                 state.show_toast(Toast::working("Reloading the agent"));
             }
         }
-        Some(Action::MoveToOwnWorkspace(agent_id)) => {
-            state.ask_or_warn(Ask::MoveToOwnWorkspace { agent_id }, "Agent not moved");
+        Some(Action::MoveAgent(agent_id, workspace_id)) => {
+            state.ask_or_warn(Ask::MoveAgent { agent_id, workspace_id }, "Agent not moved");
         }
         Some(Action::CopyResumeCommand(command)) => {
             crate::clipboard::write_clipboard_text(ui.ctx(), &command);
@@ -3326,7 +3328,24 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         action = Some(Action::RemoveFromGroup(id.clone()));
     }
     if state.can_move_to_own_workspace(&id) && row(ui, Icon::FolderOutput, "Move to own workspace", "", false) {
-        action = Some(Action::MoveToOwnWorkspace(id.clone()));
+        action = Some(Action::MoveAgent(id.clone(), None));
+    }
+    let (targets, has_other_folders) = state.workspaces_to_move_to(&id);
+    if !targets.is_empty() || has_other_folders {
+        submenu_row(ui, p, Icon::FolderOutput, "Move to workspace", |ui| {
+            let names = targets.iter().map(|workspace| (workspace.display_name(), ""));
+            ui.set_width(menu_width(ui, names).clamp(236.0, 360.0));
+            menu_scroll(ui, p, 320.0, |ui| {
+                for workspace in &targets {
+                    if row(ui, Icon::Folder, workspace.display_name(), "", false) {
+                        action = Some(Action::MoveAgent(id.clone(), Some(workspace.id.clone())));
+                    }
+                }
+            });
+            if has_other_folders {
+                menu_note(ui, p, "Workspaces with another folder are not listed. A running agent stays in its folder.");
+            }
+        });
     }
 
     if crate::transcript_export::SUPPORTED

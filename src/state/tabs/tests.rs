@@ -673,7 +673,7 @@ fn agent_in(id: &str, workspace: &str) -> AgentSnapshot {
 }
 
 fn move_answer(output: Result<serde_json::Value, String>) -> DaemonEvent {
-    DaemonEvent::Answered { ask: crate::ask::Ask::MoveToOwnWorkspace { agent_id: "a".into() }, output }
+    DaemonEvent::Answered { ask: crate::ask::Ask::MoveAgent { agent_id: "a".into(), workspace_id: None }, output }
 }
 
 #[test]
@@ -702,6 +702,26 @@ fn a_moved_agent_stays_open_and_leaves_nothing_in_its_old_workspace() {
         state.select_workspace("new".into());
         assert_eq!(state.composer_text, "not sent yet");
     }
+}
+
+#[test]
+fn an_agent_that_moves_to_an_open_workspace_joins_its_tabs() {
+    let (mut state, events) = two_agents_in_a_split();
+    events.send(DaemonEvent::AgentUpsert(agent_in("c", "other"), None)).unwrap();
+    state.drain_daemon_events(&egui::Context::default());
+    let ask = crate::ask::Ask::MoveAgent { agent_id: "a".into(), workspace_id: Some("other".into()) };
+    events.send(DaemonEvent::AgentUpsert(agent_in("a", "other"), None)).unwrap();
+    events.send(DaemonEvent::Answered { ask, output: Ok(serde_json::json!({ "workspace": { "id": "other" } })) }).unwrap();
+    state.drain_daemon_events(&egui::Context::default());
+
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("other"));
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+    let mut tabs = state.workspace_tabs();
+    tabs.sort();
+    assert_eq!(tabs, ["a", "c"]);
+    assert_eq!(state.composer_text, "not sent yet");
+    state.select_workspace("old".into());
+    assert_eq!(state.workspace_tabs(), ["b"]);
 }
 
 #[test]
