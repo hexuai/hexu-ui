@@ -74,7 +74,7 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
     let bar_fill = if p.dark { p.surface1 } else { p.surface_sidebar };
     let border_color = p.border;
 
-    egui::Panel::top("hexu_restore_bar_panel")
+    let panel = egui::Panel::top("hexu_restore_bar_panel")
         .frame(
             Frame::new()
                 .fill(egui::Color32::TRANSPARENT)
@@ -255,6 +255,11 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
             record_rect(ui.ctx(), BAR_ID, frame_resp.response.rect);
             ui.interact(frame_resp.response.rect, Id::unique(BAR_ID), Sense::hover());
         });
+    let height_id = Id::unique("restore_bar_height");
+    let height = panel.response.rect.height();
+    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(height_id, 0.0), height)) != height {
+        ui.ctx().request_discard("the restore bar changed its height");
+    }
 
     if toggle_expand {
         state.interrupted_restore.toggle_expanded();
