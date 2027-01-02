@@ -255,7 +255,7 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
             SidebarRowKind::ProviderSubagent { parent_agent_id, .. } => {
                 Some(parent_agent_id.as_str()) == agent
             }
-            SidebarRowKind::GroupHeader { .. } => false,
+            SidebarRowKind::GroupHeader { .. } | SidebarRowKind::HostWorkspace { .. } => false,
             SidebarRowKind::Bundle { members, collapsed, .. } => {
                 *collapsed && workspace.is_some_and(|id| members.iter().any(|member| member == id))
             }

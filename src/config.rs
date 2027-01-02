@@ -451,6 +451,10 @@ pub struct SidebarConfig {
     pub hidden_categories: BTreeSet<ToolCategory>,
     pub hidden_tools: BTreeSet<String>,
     pub pinned_tools: BTreeSet<String>,
+    /// Lists the workspaces of all saved hosts together.
+    pub all_hosts: bool,
+    /// The IDs of saved hosts that this list leaves out.
+    pub hidden_hosts: BTreeSet<String>,
 }
 
 impl Default for SidebarConfig {
@@ -464,6 +468,8 @@ impl Default for SidebarConfig {
             hidden_categories: BTreeSet::new(),
             hidden_tools: BTreeSet::new(),
             pinned_tools: BTreeSet::new(),
+            all_hosts: false,
+            hidden_hosts: BTreeSet::new(),
         }
     }
 }
@@ -2456,6 +2462,7 @@ impl AppConfig {
         }
         let before = self.hosts.len();
         self.hosts.retain(|h| h.id != host_id);
+        self.sidebar.hidden_hosts.remove(host_id);
         self.hosts.len() != before
     }
 

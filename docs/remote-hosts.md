@@ -10,11 +10,23 @@ Settings, Connection has both sides of a remote connection. The server button in
 | Open this computer on a phone | Turn on `Access from anywhere`, click `Show QR code` and scan it. |
 | Fix a host marked `Needs pairing link` | Click `Paste pairing link` and paste a new link from that computer. |
 
-With two or more saved hosts, use the selector above the workspace list. Choose **All hosts** to
-browse workspaces grouped by computer. Select a workspace to open it on its host. The other
-hosts continue sending workspace updates. Choose one computer to return to its full sidebar.
+## List several computers together
 
-If a computer shows **Sign in**, select it and enter its daemon password in the prompt.
+With two or more saved hosts, open the selector above the workspace list and choose **All hosts**. The list then has the
+workspaces of every computer, with the same grouping, sorting and search as those of one. Related workspaces are not
+bundled there.
+
+- **Projects:** a folder with the same path on several computers is one project. Paths are compared below the home
+  folder, so `/home/ana/code/app` and `/Users/ana/code/app` are both `~/code/app`.
+- **Names:** rows from another computer carry its name. Click one to open the workspace on that computer.
+- **Choice of computers:** under **Shown together**, clear the check mark of a computer to leave it out. This also closes
+  its connection, unless you opened that computer before in this window.
+- **Actions:** archive, pin, rename and the `+` of a project work on the open computer. Open a workspace of another
+  computer first to change it. **Ctrl+1** to **Ctrl+9** open the workspaces of the open computer.
+
+Choose one computer in the selector to return to its own list.
+
+If a computer shows **Sign in** above the list, select it and enter its daemon password in the prompt.
 Hexu remembers that sign-in for the current window.
 
 A pairing link holds the key of the daemon. Anyone who has it can control that computer, so keep it private.
