@@ -246,9 +246,7 @@ fn set_target(ctx: &egui::Context, target: Option<(Option<u64>, String)>) {
 }
 
 pub(super) fn command_target(state: &AppState) -> Option<(Option<u64>, &str)> {
-    if state.active_view != crate::state::ActiveView::Conversation
-        || state.viewing_provider_subagent.is_some()
-    {
+    if state.active_view != crate::state::ActiveView::Conversation {
         return None;
     }
     if let Some(layout) = &state.split_layout {
@@ -264,6 +262,13 @@ pub(super) fn toggle(ctx: &egui::Context, state: &mut AppState, pane: Option<u64
     let open = target(ctx).is_some_and(|(current, id)| current == pane && id == agent_id);
     set_target(ctx, (!open).then(|| (pane, agent_id.to_owned())));
     if !open {
+        if state
+            .viewing_provider_subagent
+            .as_ref()
+            .is_some_and(|(parent, _)| parent == agent_id)
+        {
+            state.close_provider_subagent();
+        }
         if pane.is_none() && state.overview_floats {
             state.overview_over = false;
         }
@@ -317,10 +322,19 @@ pub(super) fn show(
     if !target(ui.ctx()).is_some_and(|(pane, id)| pane == pane_id && id == agent_id) {
         return false;
     }
-    if state
-        .pending_timeline_jump
-        .as_ref()
-        .is_some_and(|(id, _)| id == agent_id)
+    if pane_id.is_none() && state.find.open
+        || state
+            .pending_timeline_jump
+            .as_ref()
+            .is_some_and(|(id, _)| id == agent_id)
+        || state
+            .pending_previous_turn
+            .as_ref()
+            .is_some_and(|(id, _)| id == agent_id)
+        || super::transcript_search::has_pending_jump(
+            &state.command_center.conversation_search,
+            agent_id,
+        )
     {
         set_target(ui.ctx(), None);
         return false;
@@ -410,10 +424,9 @@ pub(super) fn show(
                             pull.state().label(),
                             prefix(&pull.title, LABEL_LIMIT)
                         );
-                        let row = metadata(ui, &p, "PR", &label);
-                        if super::pull_request::is_web_link(&pull.url) && row.clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
-                        }
+                        let link = super::pull_request::is_web_link(&pull.url)
+                            .then_some(pull.url.as_str());
+                        metadata_row(ui, &p, "PR", &label, link);
                     }
                 }
 
@@ -505,24 +518,32 @@ fn card(p: &Palette, padding: i8) -> egui::Frame {
         .inner_margin(egui::Margin::same(padding))
 }
 
-fn metadata(ui: &mut Ui, p: &Palette, label: &str, value: &str) -> egui::Response {
+fn metadata(ui: &mut Ui, p: &Palette, label: &str, value: &str) {
+    metadata_row(ui, p, label, value, None);
+}
+
+fn metadata_row(ui: &mut Ui, p: &Palette, label: &str, value: &str, link: Option<&str>) {
     ui.horizontal(|ui| {
+        let label_width = 108.0_f32.min(ui.available_width() * 0.48);
         ui.add_sized(
-            [108.0_f32.min(ui.available_width() * 0.48), ui_row(20.0)],
+            [label_width, ui_row(20.0)],
             egui::Label::new(muted(p, label)).truncate(),
         );
-        ui.add(
-            egui::Label::new(RichText::new(value).color(p.foreground))
-                .truncate()
-                .sense(if label == "PR" {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                }),
+        let action_width = link.map_or(0.0, |_| 24.0 + ui.spacing().item_spacing.x);
+        ui.add_sized(
+            [(ui.available_width() - action_width).max(0.0), ui_row(20.0)],
+            egui::Label::new(RichText::new(value).color(p.foreground)).truncate(),
         )
-    })
-    .inner
-    .on_hover_text(value)
+        .on_hover_text(value);
+        if let Some(url) = link
+            && IconButton::new(Icon::ExternalLink, "Open pull request")
+                .small()
+                .show(ui, p)
+                .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+    });
 }
 
 pub(super) fn show_jobs(

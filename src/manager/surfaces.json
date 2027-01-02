@@ -434,7 +434,8 @@
     }
   },
   "PAGE_CONTROLS": {
-    "ui/activity_inspector::Action": "manager_agent_manage and manager_builtin_action read and stop agents and background jobs. Live feed selection and details stay in the local window.",
+    "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed selection and details stay in the local window.",
+    "ui/activity_inspector::JobAction": "manager_builtin_action lists and stops background jobs.",
     "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",
     "ui/command_center::Menu": "Groups of Command, which is checked.",
     "ui/command_center::Page": "Each page is an ActiveView, which is checked.",

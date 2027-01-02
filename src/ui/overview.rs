@@ -809,6 +809,31 @@ mod tests {
     }
 
     #[test]
+    fn overview_only_shows_background_jobs_when_running() {
+        use crate::protocol::BackgroundWorkSummary;
+        use crate::theme::ThemeKind;
+
+        for dark in [false, true] {
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            state.palette = Palette::for_theme_resolved(ThemeKind::Auto, dark);
+            let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 640.0));
+            for count in [0, 2] {
+                state.agents.get_mut("agent-0").unwrap().snapshot.background_work =
+                    Some(BackgroundWorkSummary { count, running_count: Some(count) });
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(view), ..Default::default() }, |ui| {
+                    show_overview(ui, &mut state, view);
+                });
+                let painted = |label: &str| out.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+                });
+                assert!(painted("Activity inspector"));
+                assert_eq!(painted("Background jobs · 2 running"), count > 0);
+                out.textures_delta.clear();
+            }
+        }
+    }
+
+    #[test]
     fn floating_card_blocks_clicks_and_hovers_behind_it() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         state.config.content_width = ContentWidthPreset::Wide;

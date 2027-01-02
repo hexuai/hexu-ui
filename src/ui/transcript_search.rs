@@ -352,6 +352,10 @@ pub(super) enum Jump {
     Unavailable,
 }
 
+pub(super) fn has_pending_jump(search: &ConversationSearch, agent_id: &str) -> bool {
+    search.jump.as_ref().is_some_and(|jump| jump.agent_id == agent_id)
+}
+
 pub(super) fn resolve_jump(
     search: &mut ConversationSearch,
     timeline: &AgentTimeline,
