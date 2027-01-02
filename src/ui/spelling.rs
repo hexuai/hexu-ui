@@ -439,7 +439,7 @@ mod tests {
             ..Default::default()
         };
         let mut dictionary = Dictionary::load(None);
-        let output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             let mut frame = |text: &str, caret, edited, reveal, expected: &[&str]| {
                 let galley = ui.painter().layout_no_wrap(
                     text.to_owned(),
@@ -523,7 +523,7 @@ mod tests {
                 &["spexzling", "wrold"],
             );
         });
-        drop(output);
+        output.textures_delta.clear();
     }
 
     #[test]
@@ -547,10 +547,11 @@ mod tests {
                 raw.events.push(egui::Event::Text(typed.to_owned()));
             }
             ctx.memory_mut(|memory| memory.request_focus(id));
-            let output = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 let edit = egui::TextEdit::singleline(&mut text).id(id).show(ui);
                 paint(ui, &palette, &edit);
             });
+            output.textures_delta.clear();
             assert_eq!(text, expected);
             assert_eq!(
                 output
