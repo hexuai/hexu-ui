@@ -32,6 +32,7 @@ mod tab_prefetch;
 pub(crate) use sidebar_prefetch::SidebarHoverTarget;
 mod microvm_install;
 mod terminal;
+mod terminal_launch;
 mod file_tabs;
 pub(crate) use file_tabs::{FileTab, FileTabs};
 mod timeline;
@@ -76,6 +77,7 @@ pub(crate) use timeline::{
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
 pub(crate) use last_picks::{LastPick, starting_model, starting_mode, starting_thinking};
+pub use terminal_launch::Launch;
 pub(crate) use workspaces::{
     AddProjectState, AddProjectTab, NewWorkspaceDraft, WorkspaceArchiveSnapshot, WorkspacePlacement,
 };
@@ -480,6 +482,8 @@ pub struct AppState {
     pub new_workspace_images: Vec<PastedImage>,
     /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request, and its message id.
     new_workspace_sent_prompt: Option<(String, String)>,
+    /// The workspace whose first terminal is starting, and the message it was made with.
+    starting_terminal: Option<(String, String)>,
     /// Uploaded image bytes fetched from a remote daemon, keyed by daemon path.
     pub remote_images: HashMap<String, RemoteImageState>,
     /// Monotonic ID for remote file uploads triggered by drag-and-drop or paste.
@@ -942,6 +946,7 @@ impl AppState {
             },
             new_workspace_images: Vec::new(),
             new_workspace_sent_prompt: None,
+            starting_terminal: None,
             remote_images: HashMap::new(),
             next_upload_id: 1,
             active_uploads: HashMap::new(),
@@ -1896,6 +1901,7 @@ impl AppState {
         self.add_project = AddProjectState::default();
         self.creating = false;
         self.new_workspace_sent_prompt = None;
+        self.starting_terminal = None;
         self.remote_images.clear();
         self.active_uploads.clear();
         self.new_workspace.workspace_id = None;

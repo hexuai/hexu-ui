@@ -439,3 +439,49 @@ fn mcp_settings_receives_preview_and_permission_failure() {
         reply: Reply::Failed,
     }] if id == &request_id));
 }
+
+#[test]
+fn a_terminal_workspace_is_told_apart_and_its_command_is_typed_once_the_terminal_is_there() {
+    use crate::client::requests::TerminalCreate;
+    use crate::protocol::TerminalLaunch;
+    let mut requests = Requests::default();
+    let launch = TerminalLaunch::Input("make\r".into());
+    requests.workspace_terminals.insert("wscreate-1".into(), launch.clone());
+    let mut created = |requests: &mut Requests, id: &str| {
+        let workspace = json!({ "id": "w", "name": "W", "workspaceDirectory": "/w" });
+        let message = json!({
+            "type": "workspace.create.response",
+            "payload": { "requestId": id, "workspace": workspace, "agent": null, "error": null }
+        });
+        receive(requests, &message).0.remove(0)
+    };
+    // A folder dropped on the sidebar makes a workspace without an agent too.
+    assert!(matches!(created(&mut requests, "wscreate-2"), DaemonEvent::WorkspaceCreated { .. }));
+    assert!(matches!(created(&mut requests, "wscreate-1"),
+        DaemonEvent::TerminalWorkspaceCreated { launch: got, .. } if got == launch));
+    assert!(requests.workspace_terminals.is_empty());
+
+    for (terminal, typed) in [(json!({ "id": "t", "name": "T", "cwd": "/w" }), true), (json!(null), false)] {
+        requests.terminal_create.insert("terminal_new-1".into(), TerminalCreate {
+            cwd: "/w".into(),
+            workspace: Some("w".into()),
+            quick: None,
+            installer: None,
+            input: Some("make\r".into()),
+        });
+        let message = json!({
+            "type": "create_terminal_response",
+            "payload": { "requestId": "terminal_new-1", "terminal": terminal, "error": "no" }
+        });
+        let (events, answers) = receive(&mut requests, &message);
+        assert!(matches!(events.as_slice(), [DaemonEvent::TerminalCreated { workspace: Some(id), result, .. }]
+            if id == "w" && result.is_ok() == typed));
+        let sent: Vec<serde_json::Value> =
+            answers.iter().map(|text| serde_json::from_str(text).unwrap()).collect();
+        assert_eq!(sent.len(), usize::from(typed));
+        if let Some(input) = sent.first() {
+            assert_eq!(input["message"]["terminalId"], "t");
+            assert_eq!(input["message"]["message"], json!({ "type": "input", "data": "make\r" }));
+        }
+    }
+}

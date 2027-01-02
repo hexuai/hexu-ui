@@ -1,6 +1,6 @@
 use super::{ActiveView, AppState, ConnectionState};
 use crate::client::{TerminalSlot, UiCommand};
-use crate::protocol::TerminalInfo;
+use crate::protocol::{TerminalInfo, TerminalLaunch};
 use crate::tabs_layout::PaneContent;
 use std::collections::{HashMap, HashSet, VecDeque};
 use crate::time::{Duration, Instant};
@@ -373,6 +373,10 @@ impl AppState {
     }
 
     pub fn create_terminal_tab(&mut self) {
+        self.start_terminal_tab(TerminalLaunch::Shell);
+    }
+
+    pub(super) fn start_terminal_tab(&mut self, launch: TerminalLaunch) {
         self.sync_terminal_tabs();
         if !self.terminal_tabs.creating
             && let Some(cwd) = self.terminal_tabs.cwd.clone()
@@ -384,7 +388,7 @@ impl AppState {
             // The daemon rejects unknown workspace IDs and looks up workspaces by folder.
             let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
             let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
-            self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None, install: None });
+            self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None, install: None, launch });
         }
     }
 

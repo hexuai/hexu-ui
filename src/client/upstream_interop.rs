@@ -3,7 +3,7 @@ use crate::ask::{Ask, RenameTarget};
 use crate::config::{AppConfig, SavedHost};
 use crate::protocol::{
     CreateAgentParams, CreateWorkspaceParams, DiffCompare, PermissionAnswer, TerminalColors,
-    TerminalFrame, TimelineItem, WorkspaceDescriptor, WorkspaceSource,
+    TerminalFrame, TerminalLaunch, TimelineItem, WorkspaceDescriptor, WorkspaceSource,
 };
 use crate::state::{AppState, ConnectionState};
 use serde_json::json;
@@ -224,6 +224,7 @@ fn terminals(session: &mut Session, cwd: &str, workspace: &str) {
         },
         quick: None,
         install: None,
+        launch: TerminalLaunch::Shell,
     });
     let terminal = session.receive("terminal create", |event| match event {
         DaemonEvent::TerminalCreated { result, .. } => Some(result.as_ref().unwrap().id.clone()),
@@ -293,6 +294,60 @@ fn terminals(session: &mut Session, cwd: &str, workspace: &str) {
         }
         _ => None,
     });
+}
+
+/// The desktop asks for the terminal itself once it has the workspace.
+fn terminal_workspaces(session: &mut Session, cwd: &str) {
+    let program = TerminalLaunch::Program {
+        name: "Interop".into(),
+        command: "sh".into(),
+        args: vec!["-c".into(), "printf 'interop-%s\\n' \"$0\"; exec cat".into(), "program it".into()],
+    };
+    // The shell echo cannot match the unescaped output token.
+    let typed = TerminalLaunch::Input("printf 'interop-%s\\n' 'typed it'\r".into());
+    for (generation, launch, expected) in [(20, typed, "interop-typed it"), (21, program, "interop-program it")] {
+        session.send(UiCommand::CreateTerminalWorkspace {
+            params: CreateWorkspaceParams {
+                source: WorkspaceSource::Directory { path: cwd.into(), project_id: None },
+                title: Some("Interop terminal".into()),
+                agent: None,
+                idempotency_key: None,
+            },
+            launch,
+        });
+        let workspace = session.receive("terminal workspace create", |event| match event {
+            DaemonEvent::TerminalWorkspaceCreated { workspace, error, .. } => {
+                assert_eq!(error, &None);
+                Some(workspace.id.clone())
+            }
+            _ => None,
+        });
+        let terminal = session.receive("terminal of the workspace", |event| match event {
+            DaemonEvent::TerminalCreated { result, .. } => Some(result.as_ref().unwrap().id.clone()),
+            _ => None,
+        });
+        session.send(UiCommand::ObserveTerminal {
+            slot: TerminalSlot::Main,
+            terminal_id: Some(terminal),
+            generation,
+            rows: 24,
+            cols: 80,
+            resume: None,
+        });
+        let mut output = String::new();
+        session.receive(expected, |event| {
+            match event {
+                DaemonEvent::TerminalFrame {
+                    generation: got,
+                    frame: TerminalFrame::Output(bytes) | TerminalFrame::Restore(bytes) | TerminalFrame::ReplayData(bytes),
+                } if *got == generation => output.push_str(&String::from_utf8_lossy(bytes)),
+                DaemonEvent::TerminalEnded { generation: got, error } if *got == generation => panic!("{error:?}"),
+                _ => {}
+            }
+            output.contains(expected).then_some(())
+        });
+        session.ask(Ask::ArchiveWorkspace { workspace_id: workspace, force: true });
+    }
 }
 
 fn git_and_files(session: &mut Session, cwd: &str) {
@@ -623,6 +678,7 @@ fn stock_upstream_paseo() {
 
     git_and_files(&mut session, &cwd);
     terminals(&mut session, &cwd, &ws.id);
+    terminal_workspaces(&mut session, &cwd);
     println!("Git status, diff, file contents and terminal lifecycle passed");
 
     session.send(UiCommand::WatchBoard(Some((19, ws.id.clone()))));

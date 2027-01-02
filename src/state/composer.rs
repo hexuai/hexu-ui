@@ -13,7 +13,6 @@ use crate::display::plural;
 use crate::plugins::{AliasCommand, expand_draft_alias};
 use crate::protocol::{
     AgentSnapshot, CreateAgentParams, CreateWorkspaceParams, SwitchProviderParams, WorkspaceSource,
-    WorktreeAction,
 };
 use crate::toast::Toast;
 
@@ -596,10 +595,7 @@ impl AppState {
         let draft = &mut self.new_workspace;
         draft.clear_profile();
         draft.forget_picks();
-        draft.title.clear();
-        draft.branch_name.clear();
-        draft.ref_name = None;
-        draft.worktree_action = WorktreeAction::default();
+        draft.forget_names();
         let sent_prompt = self.new_workspace_sent_prompt.take();
         let message = ComposerDraft {
             text: std::mem::take(&mut draft.prompt),
@@ -644,6 +640,9 @@ impl AppState {
     pub fn create_new_agent(&mut self, ctx: &egui::Context) {
         if self.creating {
             return;
+        }
+        if self.launches_terminal() {
+            return self.create_terminal_workspace();
         }
         if self.new_workspace.prompt.trim_start().starts_with('!') {
             self.show_toast(Toast::note("Open a workspace conversation to run a local shell command"));
@@ -696,7 +695,7 @@ impl AppState {
             profile_name: self.new_workspace.profile.as_ref().map(super::profiles::LaunchProfile::metadata),
             system_prompt: self.new_workspace.profile.as_ref().and_then(|profile| profile.system_prompt.clone()),
             provider: self.new_workspace.provider.clone(),
-            cwd: cwd.clone(),
+            cwd,
             workspace_id: self.new_workspace.workspace_id.clone(),
             model: self.new_workspace.model.clone(),
             mode_id: self.new_workspace.mode_id.clone(),
@@ -721,36 +720,7 @@ impl AppState {
                 None => UiCommand::CreateAgent(params),
             }
         } else {
-            let draft = &self.new_workspace;
-            let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-            let project_id = self.new_workspace_project().map(|project| project.project_id.clone());
-            let source = if draft.placement == WorkspacePlacement::NoProject {
-                WorkspaceSource::ManagedDirectory
-            } else if self.makes_worktree() {
-                WorkspaceSource::Worktree {
-                    cwd,
-                    project_id,
-                    action: draft.worktree_action,
-                    ref_name: draft.ref_name.clone(),
-                    branch_name: filled(&draft.branch_name),
-                }
-            } else {
-                WorkspaceSource::Directory { path: cwd, project_id }
-            };
-            let title = filled(&draft.title);
-            let idempotency_key = Some(
-                self.new_workspace
-                    .pending_idempotency_key
-                    .get_or_insert_with(crate::browser::new_uuid_v4)
-                    .clone(),
-            );
-            let agent = Some(params);
-            UiCommand::CreateWorkspace(CreateWorkspaceParams {
-                source,
-                title,
-                agent,
-                idempotency_key,
-            })
+            UiCommand::CreateWorkspace(self.new_workspace_params(Some(params)))
         };
         if !self.try_send_cmd(command) {
             self.creating = false;
@@ -758,6 +728,30 @@ impl AppState {
             self.new_workspace.pending_idempotency_key = None;
             self.show_toast(Toast::failed("No agent started").detail(NOT_CONNECTED));
         }
+    }
+
+    /// The workspace that the New workspace page is set to.
+    pub(super) fn new_workspace_params(&mut self, agent: Option<CreateAgentParams>) -> CreateWorkspaceParams {
+        let cwd = self.new_agent_folder().to_owned();
+        let draft = &self.new_workspace;
+        let filled = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        let project_id = self.new_workspace_project().map(|project| project.project_id.clone());
+        let source = if draft.placement == WorkspacePlacement::NoProject {
+            WorkspaceSource::ManagedDirectory
+        } else if self.makes_worktree() {
+            WorkspaceSource::Worktree {
+                cwd,
+                project_id,
+                action: draft.worktree_action,
+                ref_name: draft.ref_name.clone(),
+                branch_name: filled(&draft.branch_name),
+            }
+        } else {
+            WorkspaceSource::Directory { path: cwd, project_id }
+        };
+        let title = filled(&draft.title);
+        let key = self.new_workspace.pending_idempotency_key.get_or_insert_with(crate::browser::new_uuid_v4);
+        CreateWorkspaceParams { source, title, agent, idempotency_key: Some(key.clone()) }
     }
 
     /// The commands that built-in plugin interfaces add to the message box of an agent.
