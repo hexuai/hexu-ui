@@ -121,6 +121,9 @@ fn read_info(op: &TpC2sOp) -> Option<(String, bool, Option<Value>)> {
         "daemon.get_status.request" => (true, !id.starts_with("ask-")),
         "get_providers_snapshot_request" | "get_daemon_config_request"
         | "plugin.list.request" | "schedule/list" | "project.list.request" => (false, true),
+        "agent.provider_subagents.timeline.get.request" => (true, true),
+        "agent.provider_subagents.list.request" | "resources.snapshot.request"
+        | "plugin.catalog.get.request" => (false, true),
         "project.icon.get.request" | "file_explorer_request" | "checkout_status_request"
         | "provider.controls.list.request" | "list_provider_features_request"
         | "fetch_agent_history_request" => (false, false),

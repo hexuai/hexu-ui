@@ -108,28 +108,80 @@ async fn standard_websocket_holds_session_traffic_until_hello_is_accepted() {
             }}
         });
         daemon.send(Message::Text(info.to_string().into())).await.unwrap();
+        let mut bootstrap_ids = Vec::new();
         let mut subscribed = false;
-        loop {
-            let message = daemon.next().await.unwrap().unwrap();
-            if message.is_ping() {
+        while bootstrap_ids.len() < 3 || !subscribed {
+            let frame = daemon.next().await.unwrap().unwrap();
+            if frame.is_ping() {
                 continue;
             }
-            let Message::Text(text) = message else { panic!("expected a JSON frame") };
-            let frame: Value = serde_json::from_str(&text).unwrap();
-            if frame["message"]["type"] == "session.events.set_subscription.request" {
-                assert_eq!(frame["message"]["notifications"], false);
-                assert!(frame["message"]["events"].as_array().unwrap().iter().any(|event| event == "clipboard.sync.update"));
-                subscribed = true;
-            }
-            if frame["message"]["type"] == "fetch_workspaces_request" {
-                cmd_tx.send(UiCommand::CancelAgent { agent_id: "test-agent".into() }).unwrap();
-            }
-            if frame["message"]["agentId"] == "test-agent" {
-                assert_eq!(frame["message"]["type"], "cancel_agent_request");
-                assert!(subscribed);
-                break;
+            let message = &serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap()["message"];
+            match message["type"].as_str().unwrap() {
+                "session.events.set_subscription.request" => {
+                    assert_eq!(message["notifications"], false);
+                    assert!(message["events"].as_array().unwrap().iter().any(|event| event == "clipboard.sync.update"));
+                    subscribed = true;
+                }
+                "fetch_workspaces_request" | "fetch_agents_request" | "daemon.get_status.request" => {
+                    bootstrap_ids.push(message["requestId"].clone());
+                }
+                other => panic!("unexpected startup request: {other}"),
             }
         }
+
+        // A restored conversation and two identical explorer reads reach the connection
+        // while the daemon is still handling its initial snapshots.
+        cmd_tx.send(UiCommand::FetchTimeline {
+            agent_id: "test-agent".into(), before: None, limit: 50, hover: false,
+        }).unwrap();
+        for _ in 0..2 {
+            cmd_tx.send(UiCommand::ListFiles { cwd: "/test".into(), path: None }).unwrap();
+        }
+        let timeline = loop {
+            let frame = daemon.next().await.unwrap().unwrap();
+            if frame.is_ping() {
+                continue;
+            }
+            let envelope: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let message = &envelope["message"];
+            assert_eq!(message["type"], "fetch_agent_timeline_request");
+            assert_eq!(message["agentId"], "test-agent");
+            break message["requestId"].clone();
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), daemon.next()).await.is_err(),
+            "background traffic reached the daemon while initial reads were pending",
+        );
+
+        bootstrap_ids.push(timeline);
+        for id in bootstrap_ids {
+            let reply = json!({
+                "type": "session", "message": {"type": "rpc_error", "payload": {
+                    "requestId": id, "error": "test response"
+                }}
+            });
+            daemon.send(Message::Text(reply.to_string().into())).await.unwrap();
+        }
+
+        let mut counts = std::collections::HashMap::new();
+        while counts.values().sum::<usize>() < 6 {
+            let frame = daemon.next().await.unwrap().unwrap();
+            if frame.is_ping() {
+                continue;
+            }
+            let envelope: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let message = &envelope["message"];
+            let kind = message["type"].as_str().unwrap().to_owned();
+            *counts.entry(kind).or_insert(0) += 1;
+            let reply = json!({
+                "type": "session", "message": {"type": "rpc_error", "payload": {
+                    "requestId": message["requestId"], "error": "test response"
+                }}
+            });
+            daemon.send(Message::Text(reply.to_string().into())).await.unwrap();
+        }
+        assert_eq!(counts.get("file_explorer_request"), Some(&1));
+        assert!(tokio::time::timeout(Duration::from_millis(100), daemon.next()).await.is_err());
     };
     tokio::time::timeout(Duration::from_secs(30), test).await.expect("a JSON command");
     client.abort();
