@@ -21,6 +21,8 @@ use crate::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const TAG: Option<&str> = option_env!("HEXU_UI_RELEASE");
 /// Names a server that stands in for GitHub, for tests. Any build is older than its releases.
 const STAND_IN: &str = "HEXU_UI_GITHUB";
+const MANIFEST_OVERRIDE: &str = "HEXU_UI_MANIFEST_URL";
+const MANIFEST_URL: &str = "https://hexu.ai/releases.json";
 const REPO: &str = "hexuai/hexu-ui";
 const PACKAGES: &str = "hexuai/hexu";
 const CLI_REPO: &str = "hexuai/hexu-cli";
@@ -39,7 +41,8 @@ fn download_root(base: &str, repo: &str, tag: &str) -> String {
 }
 
 const FIRST_CHECK: Duration = Duration::from_secs(10);
-const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const INTERVAL: Duration = Duration::from_secs(15 * 60);
+const GITHUB_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// After a check that failed, for example without a network.
 const RETRY: Duration = Duration::from_secs(30 * 60);
 /// Floor for server-supplied rate-limit retry delays on background checks.
@@ -753,6 +756,126 @@ struct ApiCache {
 struct ReleaseCache {
     ui: ApiCache,
     packages: ApiCache,
+    manifest: Option<ManifestCache>,
+}
+
+struct ManifestCache {
+    url: String,
+    etag: Option<String>,
+    fallback: Option<(Instant, std::result::Result<AssetLookup, ApiError>)>,
+}
+
+impl ManifestCache {
+    fn new(url: String) -> Self {
+        Self { url, etag: None, fallback: None }
+    }
+}
+
+fn manifest_url(override_url: Option<String>, stand_in: bool) -> Option<String> {
+    override_url.or_else(|| (!stand_in).then(|| MANIFEST_URL.to_owned()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize)]
+struct Manifest {
+    schema: String,
+    packages: Option<ManifestRelease>,
+    ui: Option<ManifestRelease>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize)]
+struct ManifestRelease {
+    tag: String,
+    version: String,
+    prerelease: bool,
+    assets: Vec<ManifestAsset>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ManifestAsset {
+    Filename(String),
+    Named(ApiAsset),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ManifestRelease {
+    fn ui_tag(&self, prefix: &str, asset: &str) -> Option<String> {
+        let version = self.tag.strip_prefix(prefix)?;
+        if !is_valid_tag(&self.tag)
+            || version != self.version
+            || semver::Version::parse(version).is_err()
+            || self.prerelease
+            || !self.assets.iter().any(|entry| match entry {
+                ManifestAsset::Filename(name) | ManifestAsset::Named(ApiAsset { name }) => name == asset,
+            })
+        {
+            return None;
+        }
+        Some(format!("hexu-ui-v{version}"))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Manifest {
+    fn select(&self, asset: &str) -> Option<AssetLookup> {
+        if self.schema != "hexu.releases@1" {
+            return None;
+        }
+        let packages = self.packages.as_ref()
+            .filter(|_| packaged(asset))
+            .and_then(|entry| entry.ui_tag("hexu-packages-v", asset));
+        let ui = self.ui.as_ref().and_then(|entry| entry.ui_tag("hexu-ui-v", asset));
+        let (tag, repo) = select_asset_source(packages, ui)?;
+        Some(AssetLookup { tag, repo, degraded: None })
+    }
+}
+
+enum ManifestResponse {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Unchanged,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Release(AssetLookup, Option<String>),
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fetch_manifest(_cache: &ManifestCache, _asset: &str) -> Result<ManifestResponse> {
+    Err("Release checks are unavailable in the browser.".to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_manifest(cache: &ManifestCache, asset: &str) -> Result<ManifestResponse> {
+    const TIMEOUT: Duration = Duration::from_secs(15);
+    const MAX_MANIFEST: u64 = 64 * 1024;
+    let config = ureq::Agent::config_builder()
+        .https_only(cache.url.starts_with("https://"))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .user_agent("hexu-ui")
+        .timeout_global(Some(TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut request = agent.get(&cache.url);
+    if let Some(etag) = &cache.etag {
+        request = request.header("if-none-match", etag);
+    }
+    let response = request.call().map_err(failed("release manifest"))?;
+    match response.status().as_u16() {
+        304 if cache.etag.is_some() => return Ok(ManifestResponse::Unchanged),
+        200 => {}
+        status => return Err(format!("release manifest: HTTP {status}")),
+    }
+    let etag = header_str(response.headers(), "etag").map(str::to_owned);
+    let mut body = Vec::new();
+    response.into_body().into_with_config().limit(MAX_MANIFEST).reader()
+        .read_to_end(&mut body)
+        .map_err(failed("release manifest"))?;
+    let manifest: Manifest = serde_json::from_slice(&body).map_err(failed("release manifest"))?;
+    let lookup = manifest.select(asset).ok_or_else(|| format!("release manifest: no compatible release for {asset}"))?;
+    Ok(ManifestResponse::Release(lookup, etag))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -939,11 +1062,21 @@ pub fn latest_tag(base: &str) -> Result<String> {
     is_valid_tag(tag).then(|| tag.to_owned()).ok_or_else(|| format!("{url}: no release"))
 }
 
+#[derive(Clone)]
 struct AssetLookup {
     tag: String,
     repo: &'static str,
     /// Set when one of the release listings could not be checked.
     degraded: Option<ApiError>,
+}
+
+fn select_asset_source(packages: Option<String>, ui: Option<String>) -> Option<(String, &'static str)> {
+    match (packages, ui) {
+        (Some(package), Some(legacy)) if is_newer(&legacy, &package) => Some((legacy, REPO)),
+        (Some(package), _) => Some((package, PACKAGES)),
+        (None, Some(legacy)) => Some((legacy, REPO)),
+        (None, None) => None,
+    }
 }
 
 fn latest_ui_fallback(base: &str) -> Result<String> {
@@ -970,15 +1103,12 @@ fn lookup_tag_for_asset(
             .map(|version| format!("hexu-ui-v{version}"));
         let ui_tag = releases.as_ref().ok().and_then(|rows| select_latest_ui_tag(rows, asset));
         let degraded = packages.err().or_else(|| releases.err());
-        let (tag, repo) = match (package_tag, ui_tag) {
-            (Some(package), Some(legacy)) if is_newer(&legacy, &package) => (legacy, REPO),
-            (Some(package), _) => (package, PACKAGES),
-            (None, Some(legacy)) => (legacy, REPO),
-            (None, None) => return Err(degraded.unwrap_or_else(|| ApiError {
+        let Some((tag, repo)) = select_asset_source(package_tag, ui_tag) else {
+            return Err(degraded.unwrap_or_else(|| ApiError {
                 message: format!("No published package for {asset}"),
                 retry_after: None,
                 rate_limited: false,
-            })),
+            }));
         };
         return Ok(AssetLookup { tag, repo, degraded });
     }
@@ -1003,6 +1133,34 @@ fn lookup_tag_for_asset(
             }
         }
     }
+}
+
+fn github_fallback(
+    base: &str,
+    asset: &str,
+    cache: &mut ReleaseCache,
+) -> std::result::Result<AssetLookup, ApiError> {
+    if let Some((due, result)) = cache.manifest.as_ref().and_then(|m| m.fallback.as_ref())
+        && Instant::now() < *due
+    {
+        return result.clone();
+    }
+    let result = lookup_tag_for_asset(base, asset, cache);
+    if let Some(manifest) = &mut cache.manifest {
+        let error = match &result {
+            Ok(lookup) => lookup.degraded.as_ref(),
+            Err(error) => Some(error),
+        };
+        // Keep the old API cadence, including when the manifest fails every 15 minutes.
+        let delay = error.and_then(|error| error.retry_after)
+            .unwrap_or(GITHUB_INTERVAL)
+            .max(GITHUB_INTERVAL);
+        // A malformed server header must not overflow Instant.
+        let now = Instant::now();
+        let due = now.checked_add(delay).unwrap_or(now + GITHUB_INTERVAL);
+        manifest.fallback = Some((due, result.clone()));
+    }
+    result
 }
 
 /// Resolves the newest non-draft, non-prerelease release containing `asset` (supporting both
@@ -1247,6 +1405,7 @@ pub(crate) fn note_return(program: &Path, version: &str) {
 /// Outcome of checking for a newer release of this hexu-ui package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CheckOutcome {
+    Unchanged,
     UpToDate { tag: String },
     Available { tag: String },
     Installed { tag: String },
@@ -1323,11 +1482,52 @@ fn check_with_cache(
     strict_track_fallback: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> std::result::Result<CheckOutcome, CheckError> {
-    let lookup = lookup_tag_for_asset(base, package.asset_name(), cache).map_err(|err| CheckError {
+    let asset = package.asset_name();
+    let mut next_etag = None;
+    let mut lookup = None;
+    if let Some(manifest) = &mut cache.manifest {
+        match fetch_manifest(manifest, asset) {
+            Ok(ManifestResponse::Unchanged) => return Ok(CheckOutcome::Unchanged),
+            Ok(ManifestResponse::Release(found, etag)) => {
+                next_etag = etag;
+                lookup = Some(found);
+            }
+            Err(error) => log::debug!("{error}; using GitHub release discovery"),
+        }
+        manifest.etag = None;
+    }
+    let lookup = match lookup {
+        Some(found) => Ok(found),
+        None => github_fallback(base, asset, cache),
+    }.map_err(|err| CheckError {
         message: err.message,
         retry_after: err.retry_after,
         already_reported: false,
     })?;
+    let outcome = apply_lookup(package, base, own, own_pkg_version, state, versions, install,
+        lookup, strict_track_fallback, tell);
+    // Retry an interrupted or failed install even when discovery has not changed.
+    if let Some(manifest) = &mut cache.manifest
+        && matches!(&outcome, Ok(result) if *result != CheckOutcome::Busy)
+    {
+        manifest.etag = next_etag;
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_lookup(
+    package: &Package,
+    base: &str,
+    own: &str,
+    own_pkg_version: &str,
+    state: &Path,
+    versions: Option<&Versions>,
+    install: bool,
+    lookup: AssetLookup,
+    strict_track_fallback: bool,
+    tell: impl Fn(ReleaseStatus),
+) -> std::result::Result<CheckOutcome, CheckError> {
     let tag = lookup.tag;
     if !is_update_available(&tag, own, own_pkg_version) {
         // When running a dedicated `hexu-ui-v*` build, a degraded fallback to `/releases/latest`
@@ -1461,14 +1661,14 @@ impl WakeHub {
 }
 
 /// Computes the next wait duration after a failed background check, honoring any server-supplied
-/// `Retry-After` / `X-RateLimit-Reset` delay and backing off exponentially up to [`INTERVAL`].
+/// `Retry-After` / `X-RateLimit-Reset` delay and backing off exponentially up to [`GITHUB_INTERVAL`].
 fn backoff_delay(consecutive_failures: u32, retry_after: Option<Duration>) -> Duration {
     if let Some(delay) = retry_after {
-        return delay.clamp(MIN_RETRY, INTERVAL);
+        return delay.clamp(MIN_RETRY, GITHUB_INTERVAL);
     }
     let shift = consecutive_failures.saturating_sub(1).min(4);
     let secs = RETRY.as_secs().saturating_mul(1u64 << shift);
-    Duration::from_secs(secs).min(INTERVAL)
+    Duration::from_secs(secs).min(GITHUB_INTERVAL)
 }
 
 /// Looks for new releases in the background, also when they are not to be installed.
@@ -1504,15 +1704,17 @@ impl Releases {
         let stand_in = std::env::var(STAND_IN).ok();
         let scripted = cfg!(feature = "bench") && std::env::var_os("HEXU_UI_SCRIPT").is_some();
         let own = watch_own_tag(TAG, stand_in.as_deref(), scripted)?;
+        let manifest = manifest_url(std::env::var(MANIFEST_OVERRIDE).ok(), std::env::var_os(STAND_IN).is_some());
         let base = stand_in.unwrap_or_else(|| "https://github.com".into());
         let (package, state) = (Package::of_this_process()?, state_dir()?);
-        Self::watch_with_config(package, base, own, state, is_on, FIRST_CHECK, found, ctx)
+        Self::watch_with_config(package, base, manifest, own, state, is_on, FIRST_CHECK, found, ctx)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn watch_with_config(
         package: Package,
         base: String,
+        manifest: Option<String>,
         own: &'static str,
         state: PathBuf,
         is_on: bool,
@@ -1543,7 +1745,9 @@ impl Releases {
             }
             let mut wait = first_check;
             let mut failures = 0u32;
-            let mut cache = ReleaseCache::default();
+            let interval = if manifest.is_some() { INTERVAL } else { GITHUB_INTERVAL };
+            let mut cache = ReleaseCache { manifest: manifest.map(ManifestCache::new), ..Default::default() };
+            let mut previous_intent = None;
             let mut last_status = ReleaseStatus::Idle;
             while let Some((trigger, seq)) = hub.wait_next(wait) {
                 #[cfg(windows)]
@@ -1563,6 +1767,14 @@ impl Releases {
                     versions.unskip();
                     let _ = found.send(Found::Skipped(None));
                 }
+                let skipped = versions.as_ref().and_then(Versions::skipped).map(|skipped| skipped.tag);
+                let intent = (install, skipped);
+                if let Some(manifest) = &mut cache.manifest
+                    && (trigger == Wake::ManualInstall || previous_intent.as_ref() != Some(&intent))
+                {
+                    manifest.etag = None;
+                }
+                previous_intent = Some(intent);
                 let emitted = std::cell::RefCell::new(last_status.clone());
                 let tell = |status: ReleaseStatus| {
                     *emitted.borrow_mut() = status.clone();
@@ -1584,21 +1796,28 @@ impl Releases {
                     true,
                     &tell,
                 ) {
+                    Ok(CheckOutcome::Unchanged) => {
+                        failures = 0;
+                        wait = interval;
+                        if manual {
+                            tell(last_status.clone());
+                        }
+                    }
                     Ok(CheckOutcome::Installed { tag }) => {
                         failures = 0;
-                        wait = INTERVAL;
+                        wait = interval;
                         let _ = found.send(Found::Ready(Some(tag.clone())));
                         tell(ReleaseStatus::Installed { latest: tag });
                         ctx.request_repaint();
                     }
                     Ok(CheckOutcome::Available { tag }) => {
                         failures = 0;
-                        wait = INTERVAL;
+                        wait = interval;
                         tell(ReleaseStatus::Available { latest: tag });
                     }
                     Ok(CheckOutcome::UpToDate { tag }) => {
                         failures = 0;
-                        wait = INTERVAL;
+                        wait = interval;
                         let had_stale = matches!(
                             last_status,
                             ReleaseStatus::Failed(_)
@@ -1606,12 +1825,16 @@ impl Releases {
                                 | ReleaseStatus::Downloading(_)
                                 | ReleaseStatus::Checking
                         );
+                        let status = ReleaseStatus::UpToDate { latest: tag };
                         if manual || had_stale {
-                            tell(ReleaseStatus::UpToDate { latest: tag });
+                            tell(status);
+                        } else {
+                            // A subsequent manual check can receive a 304.
+                            *emitted.borrow_mut() = status;
                         }
                     }
                     Ok(CheckOutcome::Busy) => {
-                        wait = INTERVAL;
+                        wait = interval;
                         if manual {
                             tell(ReleaseStatus::Idle);
                         }
@@ -1619,7 +1842,12 @@ impl Releases {
                     Err(error) => {
                         log::warn!("no update: {}", error.message);
                         failures = failures.saturating_add(1);
-                        wait = backoff_delay(failures, error.retry_after);
+                        wait = if cache.manifest.as_ref().is_some_and(|m| m.fallback.is_some()) {
+                            // GitHub has its own cooldown. Keep probing for manifest recovery.
+                            RETRY
+                        } else {
+                            backoff_delay(failures, error.retry_after)
+                        };
                         if manual && !error.already_reported {
                             tell(ReleaseStatus::Failed(error.message));
                         }
@@ -1805,6 +2033,150 @@ pub(crate) mod tests {
     }
 
     const NEW: &[u8] = b"#!/bin/sh\n[ \"$1\" = --version ]\n";
+
+    /// Serve a fixed sequence of responses and record the conditional header on each request.
+    fn serve_manifest(responses: Vec<(&'static str, String)>) -> (ManifestCache, Receiver<Option<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/releases.json", listener.local_addr().unwrap());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                assert_eq!(lines.next().unwrap().unwrap(), "GET /releases.json HTTP/1.1");
+                let etag = lines.map_while(|line| line.ok().filter(|line| !line.is_empty()))
+                    .filter_map(|line| {
+                        let (header, value) = line.split_once(':')?;
+                        header.eq_ignore_ascii_case("if-none-match").then(|| value.trim().to_owned())
+                    })
+                    .next();
+                tx.send(etag).unwrap();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+            }
+        });
+        (ManifestCache::new(url), rx)
+    }
+
+    fn manifest_json(asset: &str) -> serde_json::Value {
+        serde_json::json!({
+            "schema": "hexu.releases@1",
+            "ui": {
+                "tag": "hexu-ui-v1.1.22",
+                "version": "1.1.22",
+                "prerelease": false,
+                "assets": [{"name": asset, "url": "http://127.0.0.1:1/untrusted"}],
+            },
+            "packages": {
+                "tag": "hexu-packages-v1.1.22",
+                "version": "1.1.22",
+                "prerelease": false,
+                "assets": ["hexu-ui-linux-x64.AppImage"],
+            },
+        })
+    }
+
+    #[test]
+    fn manifest_selects_compatible_stable_assets() {
+        assert_eq!(manifest_url(None, true), None);
+        assert_eq!(manifest_url(None, false).as_deref(), Some(MANIFEST_URL));
+        assert_eq!(manifest_url(Some("override".to_owned()), true).as_deref(), Some("override"));
+
+        let select = |json: serde_json::Value, asset| {
+            serde_json::from_value::<Manifest>(json).unwrap().select(asset)
+                .map(|release| (release.tag, release.repo))
+        };
+        assert_eq!(select(manifest_json("hexu-ui"), "hexu-ui"),
+            Some(("hexu-ui-v1.1.22".into(), REPO)));
+        assert_eq!(select(manifest_json("hexu-ui-linux-x64.AppImage"), "hexu-ui-linux-x64.AppImage"),
+            Some(("hexu-ui-v1.1.22".into(), PACKAGES)));
+        assert!(select(manifest_json("hexu-ui"), "hexu-ui-windows-x64.exe").is_none());
+        for (field, value) in [
+            ("tag", serde_json::json!("hexu-packages-v1.1.22")),
+            ("tag", serde_json::json!("hexu-ui-v../1.1.22")),
+            ("version", serde_json::json!("1.1.23")),
+            ("prerelease", serde_json::json!(true)),
+        ] {
+            let mut json = manifest_json("hexu-ui");
+            json["ui"][field] = value;
+            assert!(select(json, "hexu-ui").is_none(), "{field}");
+        }
+        let mut json = manifest_json("hexu-ui");
+        json["schema"] = serde_json::json!("hexu.releases@2");
+        assert!(select(json, "hexu-ui").is_none());
+    }
+
+    #[test]
+    fn manifest_installs_verified_github_asset_and_304_makes_no_more_requests() {
+        let (folder, package) = Folder::new("manifest-install");
+        let (manifest, requests) = serve_manifest(vec![
+            ("200 OK\r\nETag: \"manifest-1\"", manifest_json("hexu-ui").to_string()),
+            ("304 Not Modified", String::new()),
+        ]);
+        let tag = "hexu-ui-v1.1.22";
+        let (base, seen) = serve(tag, vec![("hexu-ui".into(), NEW.into()), ("SHA256SUMS".into(), sum(NEW))]);
+        let state = folder.0.join("state");
+        let mut cache = ReleaseCache { manifest: Some(manifest), ..Default::default() };
+        let mut check = || check_with_cache(
+            &package, &base, "hexu-ui-v1.1.21", "1.1.21", &state, None, true, &mut cache, true, |_| {},
+        );
+        assert_eq!(check(), Ok(CheckOutcome::Installed { tag: tag.into() }));
+        assert_eq!(folder.program().as_bytes(), NEW);
+        assert_eq!(check(), Ok(CheckOutcome::Unchanged));
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), [None, Some("\"manifest-1\"".into())]);
+        let root = format!("/{REPO}/releases/download/{tag}");
+        assert_eq!(*seen.lock().unwrap(), [
+            format!("{root}/hexu-ui.sha256"), format!("{root}/SHA256SUMS"), format!("{root}/hexu-ui"),
+        ]);
+    }
+
+    #[test]
+    fn manifest_install_rejects_github_checksum_mismatch() {
+        let (folder, package) = Folder::new("manifest-bad-sum");
+        let (manifest, _requests) = serve_manifest(vec![
+            ("200 OK\r\nETag: \"manifest-1\"", manifest_json("hexu-ui").to_string()),
+        ]);
+        let (base, _) = serve("hexu-ui-v1.1.22", vec![
+            ("hexu-ui".into(), NEW.into()), ("SHA256SUMS".into(), sum(b"another binary")),
+        ]);
+        let mut cache = ReleaseCache { manifest: Some(manifest), ..Default::default() };
+        let error = check_with_cache(
+            &package, &base, "hexu-ui-v1.1.21", "1.1.21", &folder.0.join("state"),
+            None, true, &mut cache, true, |_| {},
+        ).unwrap_err();
+        assert!(error.message.contains("SHA-256"), "{}", error.message);
+        assert_eq!(folder.program(), "old");
+        assert!(cache.manifest.unwrap().etag.is_none());
+    }
+
+    #[test]
+    fn invalid_manifest_uses_github_fallback_at_its_own_cadence() {
+        let (folder, package) = Folder::new("manifest-fallback");
+        let oversized = format!("{}{}", manifest_json("hexu-ui"), " ".repeat(64 * 1024));
+        let (manifest, requests) = serve_manifest(vec![
+            ("200 OK\r\nETag: \"bad\"", oversized),
+            ("200 OK", "{".into()),
+            ("200 OK", manifest_json("different-asset").to_string()),
+            ("404 Not Found", String::new()),
+            ("304 Not Modified", String::new()),
+            ("200 OK", manifest_json("hexu-ui").to_string()),
+        ]);
+        let (base, seen) = serve("hexu-ui-v1.1.21", Vec::new());
+        let mut cache = ReleaseCache { manifest: Some(manifest), ..Default::default() };
+        let mut check = || check_with_cache(
+            &package, &base, "hexu-ui-v1.1.20", "1.1.20", &folder.0.join("state"),
+            None, false, &mut cache, true, |_| {},
+        );
+        for _ in 0..5 {
+            assert_eq!(check(), Ok(CheckOutcome::Available { tag: "hexu-ui-v1.1.21".into() }));
+        }
+        assert_eq!(check(), Ok(CheckOutcome::Available { tag: "hexu-ui-v1.1.22".into() }));
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), [None; 6]);
+        assert_eq!(*seen.lock().unwrap(), [format!("/repos/{REPO}/releases?per_page=100")]);
+    }
 
     #[test]
     fn a_new_release_replaces_the_program_once() {
@@ -2419,14 +2791,14 @@ pub(crate) mod tests {
             Some(Duration::from_secs(300))
         );
 
-        // Exponential backoff doubles from RETRY and caps at INTERVAL, while Retry-After clamps to [MIN_RETRY, INTERVAL].
+        // Exponential backoff doubles from RETRY and caps at GITHUB_INTERVAL, while Retry-After clamps to [MIN_RETRY, GITHUB_INTERVAL].
         assert_eq!(backoff_delay(1, None), RETRY);
         assert_eq!(backoff_delay(2, None), RETRY * 2);
         assert_eq!(backoff_delay(3, None), RETRY * 4);
-        assert_eq!(backoff_delay(10, None), INTERVAL);
+        assert_eq!(backoff_delay(10, None), GITHUB_INTERVAL);
         assert_eq!(backoff_delay(1, Some(Duration::from_secs(5))), MIN_RETRY);
         assert_eq!(backoff_delay(1, Some(Duration::from_secs(300))), Duration::from_secs(300));
-        assert_eq!(backoff_delay(1, Some(Duration::from_secs(999_999))), INTERVAL);
+        assert_eq!(backoff_delay(1, Some(Duration::from_secs(999_999))), GITHUB_INTERVAL);
     }
 
     #[test]
@@ -2641,6 +3013,7 @@ pub(crate) mod tests {
         let mut releases = Releases::watch_with_config(
             package,
             base,
+            None,
             "hexu-ui-v1.0.0",
             state,
             false,
