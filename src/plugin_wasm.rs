@@ -285,7 +285,7 @@ pub(crate) fn preview(path: Option<std::ffi::OsString>) -> eframe::Result {
         "Hexu plugin preview",
         eframe::NativeOptions::default(),
         Box::new(move |cc| {
-            cc.egui_ctx.set_fonts(crate::theme::fonts_of(false));
+            cc.egui_ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
             crate::theme::apply_theme(
                 &cc.egui_ctx,
                 ThemeKind::default(),

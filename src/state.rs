@@ -836,7 +836,7 @@ impl AppState {
             changes: crate::pane::Changes::default(),
             theme,
             palette: Palette::for_theme(drawn),
-            mono_font: crate::mono_font::Switch::new(&config.mono_font, drawn.has_classic_font()),
+            mono_font: crate::mono_font::Switch::new(&config.mono_font, drawn.face()),
             config,
             sidebar_tree: SidebarTree::default(),
             text_rendering,

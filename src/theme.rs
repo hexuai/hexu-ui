@@ -276,9 +276,13 @@ impl ThemeKind {
         }
     }
 
-    /// Whether the interface is set in the classic font, see [`fonts_of`].
-    pub const fn has_classic_font(self) -> bool {
-        matches!(self, Self::Windows2000 | Self::WinXp | Self::MacOs9)
+    /// What the interface is set in, see [`fonts_of`].
+    pub const fn face(self) -> Face {
+        match self {
+            Self::Windows2000 | Self::WinXp | Self::MacOs9 => Face::Tahoma,
+            Self::NextStep | Self::Kde2 | Self::Cde | Self::BeOs => Face::Helvetica,
+            _ => Face::Standard,
+        }
     }
 
     /// Swatch color, matching `theme.ts` for Paseo themes.
@@ -783,6 +787,9 @@ impl Palette {
                 status_danger: Color32::from_rgb(0xFF, 0xB3, 0xAB),
                 status_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
                 dot_running: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+                dot_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
+                dot_danger: Color32::from_rgb(0xFF, 0xB3, 0xAB),
+                dot_success: Color32::from_rgb(0x9C, 0xE8, 0xA6),
                 dot_idle: QUIET,
                 ..self
             };
@@ -803,6 +810,9 @@ impl Palette {
                 status_danger: Color32::from_rgb(0xFF, 0xEC, 0xEA),
                 status_warning: Color32::from_rgb(0xFF, 0xE8, 0xAD),
                 dot_running: Color32::from_rgb(0xC4, 0xE0, 0xFF),
+                dot_warning: Color32::from_rgb(0xFF, 0xE8, 0xAD),
+                dot_danger: Color32::from_rgb(0xFF, 0xEC, 0xEA),
+                dot_success: Color32::from_rgb(0xCE, 0xFC, 0xD4),
                 dot_idle: QUIET,
                 ..self
             };
@@ -823,6 +833,9 @@ impl Palette {
             status_danger: Color32::from_rgb(0xFF, 0xF2, 0xF0),
             status_warning: Color32::from_rgb(0xFF, 0xF6, 0xD8),
             dot_running: Color32::from_rgb(0xC4, 0xE0, 0xFF),
+            dot_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
+            dot_danger: Color32::from_rgb(0xFF, 0xC8, 0xC2),
+            dot_success: Color32::from_rgb(0xB8, 0xF4, 0xC0),
             dot_idle: LINK,
             ..on_fill
         }
@@ -995,10 +1008,15 @@ impl Palette {
         self.win2k || self.workstation.is_some()
     }
 
-    /// The workstations were set in Helvetica and its kin, which the standard interface font is closer
-    /// to.
-    pub const fn has_classic_font(&self) -> bool {
-        self.classic_controls() && self.workstation.is_none()
+    /// What the interface is set in, see [`fonts_of`].
+    pub const fn face(&self) -> Face {
+        if self.workstation.is_some() {
+            Face::Helvetica
+        } else if self.classic_controls() {
+            Face::Tahoma
+        } else {
+            Face::Standard
+        }
     }
 
     /// `shadow` as this theme casts it.
@@ -1018,9 +1036,11 @@ impl Palette {
         (r > b) != (bright_r > bright_b)
     }
 
-    /// A faint fill of the accent, in the hue of the marks drawn on it.
+    /// A faint fill of the accent, in the hue of the marks drawn on it. NeXTSTEP has only grays.
     pub fn accent_tint(&self, share: f32) -> Color32 {
-        let ink = if self.has_two_accents() { self.accent_bright } else { self.accent };
+        let ink = if self.workstation == Some(Workstation::NextStep) {
+            self.foreground
+        } else if self.has_two_accents() { self.accent_bright } else { self.accent };
         ink.gamma_multiply(share)
     }
 
@@ -1854,10 +1874,27 @@ pub fn apply_theme_resolved(
     apply_palette(ctx, kind.name(), p, text_rendering);
 }
 
-/// Selects the shared classic or standard interface fonts.
-pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
-    if is_classic {
-        win2k::fonts()
+/// The typefaces of the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Standard,
+    /// Of Windows. Mac OS 9 uses it as well.
+    Tahoma,
+    /// Of the Unix workstations, KDE 2 and, nearly, BeOS.
+    Helvetica,
+}
+
+impl Face {
+    /// `desktop` with the changes for text in this face.
+    pub fn rendering(self, desktop: &fastframe_text::TextRendering) -> fastframe_text::TextRendering {
+        if self == Self::Standard { *desktop } else { win2k::text_rendering(desktop) }
+    }
+}
+
+/// The interface fonts with `face` in front, where this computer has it.
+pub fn fonts_of(face: Face) -> egui::FontDefinitions {
+    if face != Face::Standard {
+        win2k::fonts(face)
     } else {
         #[cfg(target_arch = "wasm32")]
         {
@@ -1874,8 +1911,8 @@ pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
 }
 
 /// Draws text as the desktop does, after a change of that.
-pub fn apply_text_rendering(ctx: &egui::Context, desktop: &fastframe_text::TextRendering, is_classic: bool) {
-    let rendering = if is_classic { win2k::text_rendering(desktop) } else { *desktop };
+pub fn apply_text_rendering(ctx: &egui::Context, desktop: &fastframe_text::TextRendering, face: Face) {
+    let rendering = face.rendering(desktop);
     ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
 }
 
@@ -1886,8 +1923,7 @@ pub fn apply_palette(
     p: Palette,
     text_rendering: &fastframe_text::TextRendering,
 ) {
-    let rendering =
-        if p.has_classic_font() { win2k::text_rendering(text_rendering) } else { *text_rendering };
+    let rendering = p.face().rendering(text_rendering);
     // Sync fastframe-ui look + theme appearance.
     let ff_theme = fastframe_ui::Theme::new(
         name,
@@ -2213,6 +2249,10 @@ mod tests {
                 let quiet = [on.foreground_muted, on.foreground_extra_muted, on.accent, on.accent_bright, on.meter()];
                 for color in quiet.into_iter().chain([on.status_success, on.status_warning, on.status_danger]) {
                     assert!(contrast(color, under) >= 4.5, "{theme:?} {color:?}");
+                }
+                let is_dark = contrast(Color32::WHITE, under) >= 4.5;
+                for color in [on.dot_running, on.dot_success, on.dot_warning, on.dot_danger] {
+                    assert!(!is_dark || contrast(color, under) >= 3.0, "{theme:?} {color:?}");
                 }
             }
         }

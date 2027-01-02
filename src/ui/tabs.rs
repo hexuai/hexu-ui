@@ -2991,7 +2991,14 @@ fn show_tab(
     let title = entry.snapshot.display_title();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, tab.height), Sense::click_and_drag());
     crate::render_cache::record_widget(&resp);
-    let cy = rect.center().y;
+    let classic = p.classic_controls() && !tab.vertical;
+    // A classic tab reaches down to its sheet, and one behind another is lower.
+    let cy = if classic {
+        let top = rect.top() + if active { 1.0 } else { 3.0 };
+        ((top + bar_bottom(ui, rect.center().y)) * 0.5).round()
+    } else {
+        rect.center().y
+    };
     let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, cy), Vec2::splat(20.0));
     if resp.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
@@ -3049,7 +3056,6 @@ fn show_tab(
     let lit = resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
     let hot = active || lit;
     // Until the pill is there, the tab under the pointer stays lit.
-    let classic = p.classic_controls() && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
         p.accent_tint(0.14)
@@ -4001,6 +4007,36 @@ mod tests {
         assert_eq!(flatten_strip(&entries, 4, Some((0, 1))), ["c", "b", "a", "a"]);
         assert_eq!(move_in_list(&entries, 4, "a", "b", false), ["c", "a", "b"]);
         assert_eq!(move_in_list(&entries, 4, "a", "missing", true), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn labels_are_in_the_middle_of_a_classic_tab_which_reaches_down_to_its_sheet() {
+        use crate::theme::ThemeKind;
+        for kind in [ThemeKind::HexuDark, ThemeKind::Windows2000, ThemeKind::WinXp, ThemeKind::MacOs9, ThemeKind::Kde2] {
+            let (ctx, mut state) = state_with_workspaces(2);
+            state.palette = Palette::for_theme(kind);
+            let mut label = None;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 80.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let palette = state.palette;
+                    show_tabs(ui, &mut state, &palette, ui.max_rect(), 0.0..=920.0, 40.0);
+                });
+                out.textures_delta.clear();
+                label = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("main task 0") => {
+                        Some(text.galley.rect.translate(text.pos.to_vec2()).center().y)
+                    }
+                    _ => None,
+                });
+            }
+            let below = label.expect("the title of the first tab") - 40.0;
+            let expected = if kind == ThemeKind::HexuDark { -1.5..1.5 } else { 1.5..5.0 };
+            assert!(expected.contains(&below), "{kind:?}: {below}");
+        }
     }
 
     #[test]

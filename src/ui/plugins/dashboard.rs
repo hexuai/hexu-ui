@@ -1146,7 +1146,7 @@ mod tests {
         dash.prepare(&view, 1, 2, &Value::Null, now);
         let height = dash.rows[1].height - dash.rows[1].gap;
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
         let run = || {
             ctx.run_ui(Default::default(), |ui| {

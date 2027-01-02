@@ -4992,7 +4992,7 @@ mod tests {
     #[test]
     fn a_cached_job_shares_text_and_rewraps_like_a_fresh_job() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let mut cache = CachedJob::default();
         let output = ctx.run_ui(Default::default(), |ui| {
             crate::ui::widgets::begin_frame(ui.ctx());
@@ -5017,7 +5017,7 @@ mod tests {
     #[test]
     fn zen_motion_only_fades_the_new_glyphs_as_a_reply_streams() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let p = Palette::for_theme(crate::theme::ThemeKind::HexuDark);
         let mut md = CachedMarkdown::from_text("Old".into());
         let alphas = |md: &mut CachedMarkdown| {
@@ -5138,7 +5138,7 @@ mod tests {
     #[test]
     fn a_table_is_measured_anew_when_a_theme_brings_other_fonts() {
         let ctx = egui::Context::default();
-        let mut wide = crate::theme::fonts_of(false);
+        let mut wide = crate::theme::fonts_of(crate::theme::Face::Standard);
         for data in wide.font_data.values_mut() {
             Arc::make_mut(data).tweak.scale = 1.5;
         }
@@ -5163,7 +5163,7 @@ mod tests {
         };
         let mut md = CachedMarkdown::from_text(source.to_owned());
         let before = show(&mut md);
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let after = show(&mut md);
         assert_ne!(before, after);
         assert_eq!(after, show(&mut CachedMarkdown::from_text(source.to_owned())));
@@ -5334,7 +5334,7 @@ mod tests {
     #[test]
     fn inline_code_has_no_fill_behind_the_space_it_wraps_at() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let output = ctx.run_ui(Default::default(), |ui| {
             let spans = [
                 InlineSpan::Text("See ".to_owned()),
@@ -5575,7 +5575,7 @@ mod tests {
     #[test]
     fn appended_table_rows_reuse_only_finished_heights_at_matching_widths() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let show = |md: &mut CachedMarkdown, width, size, theme| {
             let p = Palette::for_theme(theme);
             let input = egui::RawInput {

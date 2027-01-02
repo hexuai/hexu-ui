@@ -24,7 +24,7 @@ pub fn dictation_disc(
 ) -> bool {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
-    if (p.is_square()) && !transcribing {
+    if p.classic_controls() && !transcribing {
         let label = if recording { "Finish dictation" } else { "Dictate" };
         let keys = state.config.keybindings.display_for(ShortcutAction::ToggleDictation);
         let button = IconButton::new(Icon::MicVocal, label).shortcut(&keys).active(recording);
@@ -266,6 +266,11 @@ pub(super) fn send_action_disc(
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
     }
+    if let Some(ink) = paint_luna_or_platinum_button(ui, p, rect, &resp, enabled) {
+        paint_icon(ui, icon, center, 16.0, if enabled { ink } else { p.dot_idle });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
+    }
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let ready = flow::presence(resp.id.with("ready"), enabled);
     let accent = p.accent.lerp_to_gamma(p.accent_hover, glow);
@@ -281,6 +286,24 @@ pub(super) fn send_action_disc(
     });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     tooltip(resp, p, label, Some(keys)).clicked() && enabled
+}
+
+/// Paints a push button of Windows XP or Mac OS 9 and returns its ink. `None` in other themes.
+fn paint_luna_or_platinum_button(ui: &Ui, p: &Palette, rect: Rect, resp: &egui::Response, enabled: bool) -> Option<Color32> {
+    use crate::winxp::{self, XpButtonKind};
+    if p.macos9 {
+        return Some(crate::macos9::button(ui.painter(), rect, resp, false, false));
+    }
+    if !p.winxp {
+        return None;
+    }
+    if enabled {
+        let held = resp.is_pointer_button_down_on() && resp.hovered();
+        winxp::paint_button(ui.painter(), rect, XpButtonKind::Standard, resp.hovered(), held, resp.has_focus(), false);
+    } else {
+        winxp::paint_disabled_button(ui.painter(), rect);
+    }
+    Some(p.foreground)
 }
 
 /// Paints a raised button with an icon, which is faint while the button does nothing.
@@ -306,6 +329,11 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
     }
     if let Some(station) = p.workstation {
         let ink = station.button(ui.painter(), rect, &resp, false, false).unwrap_or(p.foreground);
+        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, ink);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+        return tooltip(resp, p, "Stop", Some("Esc")).clicked();
+    }
+    if let Some(ink) = paint_luna_or_platinum_button(ui, p, rect, &resp, true) {
         ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, ink);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
         return tooltip(resp, p, "Stop", Some("Esc")).clicked();

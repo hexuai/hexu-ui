@@ -84,8 +84,9 @@ pub fn button(p: &Painter, rect: Rect, resp: &Response, primary: bool, selected:
         let (x2, y2) = (g.right, g.bottom);
         let outline = if primary { INK } else { DARK };
         let (near, far) = if sunken { (MID, LIGHT) } else { (LIGHT, MID) };
+        g.fill(1.0, 1.0, x2 - 1.0, y2 - 1.0, FACE);
         if primary {
-            g.fill(1.0, 1.0, x2 - 1.0, y2 - 1.0, DARK);
+            g.inset(1.0, DARK, DARK);
         }
         g.fill(1.0, 0.0, x2 - 1.0, 0.0, outline);
         g.fill(1.0, y2, x2 - 1.0, y2, outline);
@@ -405,6 +406,20 @@ mod tests {
         assert_eq!(diagonal, [MID, DARK, LIGHT, INK, INK, MIDLIGHT, LIGHT]);
         let row: String = (3..10).map(|x| if pixel(&mesh, x as f32, 3.0) == Some(INK) { '#' } else { ' ' }).collect();
         assert_eq!(row, "##   ##");
+    }
+
+    #[test]
+    fn a_button_starts_with_the_fill_that_its_label_is_read_on() {
+        for primary in [false, true] {
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(102.0, 26.0));
+                let resp = ui.allocate_rect(rect, egui::Sense::click());
+                button(ui.painter(), rect, &resp, primary, false);
+            });
+            out.textures_delta.clear();
+            let mesh = out.shapes.iter().find_map(|s| if let Shape::Mesh(mesh) = &s.shape { Some(mesh) } else { None }).unwrap();
+            assert!(crate::theme::contrast(mesh.vertices[0].color, INK) > 10.0, "primary: {primary}");
+        }
     }
 
     #[test]

@@ -6807,7 +6807,7 @@ mod tests {
         state.set_manager_agent_id(Some("manager".into()));
         state.rebuild_sorted_workspaces();
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         ctx.enable_accesskit();
         let mut tree = crate::sidebar_tree::SidebarTree::default();
         let mut selected_rows = |state: &mut AppState| {

@@ -834,7 +834,7 @@ mod tests {
     fn every_form_keeps_its_text_inside_the_dialog() {
         for (kind, family, values) in forms() {
             let (ctx, mut state) = page();
-            ctx.set_fonts(crate::theme::fonts_of(false));
+            ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
             let account = &mut state.subscriptions.accounts[0];
             account.label = "a-very-long-account-name-of-a-whole-team@department.example.com".into();
             account.proxy = Some("http://user:•••@a-proxy-with-a-long-name.department.example.com:8080".into());

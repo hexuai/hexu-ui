@@ -42,7 +42,7 @@ struct Track {
 
 impl Track {
     fn new(p: &Palette, rect: Rect, radius: u8) -> Self {
-        if p.workstation.is_some() {
+        if p.classic_controls() {
             return Self { rect: rect.expand(LINE * 0.5), radius: 0.0 };
         }
         Self { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 }
@@ -255,8 +255,7 @@ fn left_at(agent: &str, works: bool, now: f64) -> f64 {
 }
 
 /// Paints the light of `agent` on the 1 point border of its message box `rect`, or in the
-/// workstation themes as a
-/// flat line around it. `now` is the clock that spinners share.
+/// classic themes as a flat line around it. `now` is the clock that spinners share.
 pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, radius: u8, now: f64) {
     let works = status == AgentStatus::Running;
     let since = left_at(agent, works, now);

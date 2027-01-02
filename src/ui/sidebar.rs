@@ -843,9 +843,9 @@ pub(super) fn show_pinned_manager_row(
     } else {
         paint_hover(ui, row_palette, resp.id, rect, radius, hot);
     }
-    if !selected && !hot && !p.win2k {
-        ui.painter()
-            .rect_filled(rect, radius, p.accent_bright.gamma_multiply(0.08));
+    let tint = if p.win2k { egui::Color32::TRANSPARENT } else { p.accent_tint(0.08) };
+    if !selected && !hot {
+        ui.painter().rect_filled(rect, radius, tint);
     }
     if resp.has_focus() {
         ui.painter().rect_stroke(
@@ -900,11 +900,12 @@ pub(super) fn show_pinned_manager_row(
         }
     };
     if let Some((badge_text, badge_color)) = status_meta {
-        let on_selection = selected || !p.win2k;
-        let fill = if on_selection {
+        let fill = if selected {
             super::widgets::selected_fill(row_palette)
+        } else if hot {
+            super::widgets::hover_fill(p)
         } else {
-            egui::Color32::TRANSPARENT
+            tint
         };
         let text_color = row_palette.status_text(badge_color, p.surface_sidebar.blend(fill));
         let painted = paint_cached_text(
@@ -6371,6 +6372,34 @@ mod tests {
                 "Manager row must stay visible in view {view:?}"
             );
         }
+
+        // The status is readable on the row in every theme, which has only a tint while another view is open.
+        state.manager.ensuring = true;
+        for (theme, view) in crate::theme::ThemeKind::ALL.into_iter().flat_map(|t| [(t, ActiveView::Settings), (t, ActiveView::Conversation)]) {
+            state.palette = Palette::for_theme(theme);
+            state.active_view = view;
+            let p = state.palette;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_pinned_manager_row(ui, &state, &p, None, 0.0);
+            });
+            out.textures_delta.clear();
+            let under = if state.is_manager_chat_selected() {
+                crate::ui::widgets::selected_fill(&p.in_row(true))
+            } else if p.win2k {
+                egui::Color32::TRANSPARENT
+            } else {
+                p.accent_tint(0.08)
+            };
+            let color = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Opening" => {
+                    Some(text.override_text_color.unwrap_or(text.fallback_color))
+                }
+                _ => None,
+            });
+            let contrast = crate::theme::contrast(color.expect("the status"), p.surface_sidebar.blend(under));
+            assert!(contrast >= 4.0, "{theme:?} {view:?}: {contrast}");
+        }
+        state.manager.ensuring = false;
 
         // Click the pinned row with Manager's workspace excluded from the Workspaces tree.
         let workspace_id = "manager-workspace";

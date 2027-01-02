@@ -5923,7 +5923,7 @@ mod tests {
     #[test]
     fn middle_elision_fills_the_line_at_every_width() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let name = "a-very-long-file-name-that-needs-truncation-in-the-dock.test.tsx";
         frame(&ctx, Vec::new(), |ui| {
             for width in 100..300 {

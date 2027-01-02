@@ -3269,7 +3269,7 @@ mod tests {
     #[test]
     fn answer_buttons_stay_inside_a_narrow_card() {
         let (ctx, mut state) = test_ctx_and_state();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         state.agents.get_mut("agent-0").expect("agent").snapshot.status = "idle".into();
         for theme in [ThemeKind::Light, ThemeKind::WinXp] {
             let p = Palette::for_theme(theme);
