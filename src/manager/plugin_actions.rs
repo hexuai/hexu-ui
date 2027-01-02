@@ -265,13 +265,13 @@ impl AppState {
                 if id == PLUGIN || (matches!(action, "disable" | "remove") && plugin.required == Some(true)) {
                     return Err("Cannot interrupt Manager or remove a required plugin.");
                 }
-                self.send_cmd(match action {
-                    "enable" => UiCommand::PluginEnable { plugin_id },
-                    "disable" => UiCommand::PluginDisable { plugin_id },
-                    "reload" => UiCommand::PluginReload { plugin_id },
-                    "remove" => UiCommand::PluginRemove { plugin_id },
+                match action {
+                    "enable" => self.send_cmd(UiCommand::PluginEnable { plugin_id }),
+                    "disable" => self.send_cmd(UiCommand::PluginDisable { plugin_id }),
+                    "reload" => self.send_cmd(UiCommand::PluginReload { plugin_id }),
+                    "remove" => self.remove_plugin_preserving_storage(plugin_id)?,
                     _ => return Err("Unknown plugin request."),
-                });
+                }
             }
         }
         Ok(json!({"requested":action,"pluginId":id}))

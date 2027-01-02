@@ -398,6 +398,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 ShortcutAction::OpenTasks => kanban_on,
                 ShortcutAction::QuickTerminal => qt_usable && qt_overridden,
                 ShortcutAction::NewTabGroup => has_selected_agent,
+                ShortcutAction::ToggleDictation => crate::dictation::CAPTURE_AVAILABLE,
                 _ => true,
             };
             let (triggered, armed_prefix, _) =
@@ -582,6 +583,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             ShortcutAction::OpenTasks => kanban_on,
             ShortcutAction::QuickTerminal => qt_usable && qt_overridden,
             ShortcutAction::NewTabGroup => has_selected_agent,
+            ShortcutAction::ToggleDictation => crate::dictation::CAPTURE_AVAILABLE,
             _ => true,
         }
     };

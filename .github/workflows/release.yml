@@ -247,6 +247,7 @@ jobs:
           newest=$(objdump -T builds/hexu-ui/hexu-ui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
           test "$(dist/hexu-ui-linux-x64 --version)" = "hexu-ui $version"
+          dist/hexu-ui-linux-x64 --help | grep -Fx 'Usage: hexu-ui [OPTIONS] [HEXU_LINK]'
       - name: Verify the PGO cache contents
         id: pgo_ready
         if: ${{ !cancelled() && matrix.host == 'linux-x64' && steps.pgo_cache.outputs.cache-hit != 'true' }}

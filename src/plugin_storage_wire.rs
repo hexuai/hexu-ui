@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) const REMOVE_REQUIRES_STORAGE: &str =
+    "Update the daemon before removing plugins to keep their saved settings.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {

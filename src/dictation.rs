@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use crate::time::{Duration, Instant};
 
+pub(crate) const CAPTURE_AVAILABLE: bool =
+    !cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios"));
+
 /// PCM capture sample rate required by hexu dictation.
 pub const SAMPLE_RATE: f32 = 16_000.0;
 /// Samples per 40 ms analysis frame (16 kHz * 0.04 s).

@@ -318,6 +318,10 @@ impl AppState {
 
     /// Starts one-shot voice dictation, or finishes it if already recording.
     pub fn toggle_dictation(&mut self, ctx: &egui::Context) {
+        if !crate::dictation::CAPTURE_AVAILABLE {
+            self.show_toast(Toast::note("Voice dictation is available in the desktop app."));
+            return;
+        }
         let connected = matches!(self.connection, ConnectionState::Connected(_));
         if self.vibe.active && !self.manager.dictation.open {
             let acts = self

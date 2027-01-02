@@ -262,6 +262,7 @@ pub struct LiveWsBackend {
     pending: HashMap<String, PendingReq>,
     next_id: u64,
     connected: bool,
+    plugin_storage: bool,
 }
 
 impl LiveWsBackend {
@@ -274,6 +275,7 @@ impl LiveWsBackend {
             pending: HashMap::new(),
             next_id: 1,
             connected: false,
+            plugin_storage: false,
         }
     }
 
@@ -556,6 +558,18 @@ impl LiveWsBackend {
                 }));
             }
             UiCommand::PluginList => self.request_plugins(),
+            command @ (UiCommand::PluginEnable { .. } | UiCommand::PluginDisable { .. }
+            | UiCommand::PluginReload { .. } | UiCommand::PluginRemove { .. }) if self.connected => {
+                if matches!(command, UiCommand::PluginRemove { .. }) && !self.plugin_storage {
+                    let message = crate::protocol::plugin_storage::REMOVE_REQUIRES_STORAGE;
+                    let _ = tx.send(DaemonEvent::ErrorBanner(message.into()));
+                } else {
+                    let request = self.next_req_id("plugin");
+                    if let Some(payload) = crate::client::encode_command(command, &request) {
+                        self.send_raw(&payload);
+                    }
+                }
+            }
             UiCommand::PluginRpc { plugin_id, method, input } => {
                 self.plugin_rpc(plugin_id, method, &input, None);
             }
@@ -673,6 +687,13 @@ impl LiveWsBackend {
                     let _ = tx.send(DaemonEvent::PluginsListed(plugins));
                 }
             }
+            "plugin.enable.response" | "plugin.disable.response"
+            | "plugin.reload.response" | "plugin.remove.response" => {
+                if let Some(error) = msg.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let _ = tx.send(DaemonEvent::ErrorBanner(format!("Plugin error: {error}")));
+                }
+                self.request_plugins();
+            }
             "plugin.rpc.invoke.response" => {
                 if let Some(id) = msg.get("requestId").and_then(Value::as_str)
                     && let Some(PendingReq::Plugin { plugin_id, method, call }) = self.pending.remove(id)
@@ -698,6 +719,7 @@ impl LiveWsBackend {
                     && let Ok(info) = serde_json::from_value::<ServerInfo>(msg.clone())
                 {
                     self.connected = true;
+                    self.plugin_storage = info.features.plugin_storage;
                     let _ = tx.send(DaemonEvent::Connected(info));
                     self.request_snapshots();
                     let request = self.next_req_id("get-config");

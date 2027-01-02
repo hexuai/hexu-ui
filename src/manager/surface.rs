@@ -778,11 +778,11 @@ impl AppState {
                 if plugin.required == Some(true) && action != "enable_plugin" {
                     return Err("Clear the required flag before disabling or removing this plugin.");
                 }
-                self.send_cmd(match action {
-                    "enable_plugin" => UiCommand::PluginEnable { plugin_id },
-                    "disable_plugin" => UiCommand::PluginDisable { plugin_id },
-                    _ => UiCommand::PluginRemove { plugin_id },
-                });
+                match action {
+                    "enable_plugin" => self.send_cmd(UiCommand::PluginEnable { plugin_id }),
+                    "disable_plugin" => self.send_cmd(UiCommand::PluginDisable { plugin_id }),
+                    _ => self.remove_plugin_preserving_storage(plugin_id)?,
+                }
                 Ok(json!({ "pluginId": p["pluginId"], "requested": action }))
             }
             "reload_plugin" => {
@@ -2014,6 +2014,11 @@ mod tests {
         assert_eq!(disabled["ok"], true);
         assert_eq!(disabled["data"]["enabled"], false);
 
+        let remove = json!({ "domain": "system", "action": "remove_plugin", "pluginId": "sortie", "confirm": true });
+        assert_eq!(dispatch(&mut state, &mut sent, &ctx, remove)["ok"], false);
+        if let ConnectionState::Connected(info) = &mut state.connection {
+            info.features.plugin_storage = true;
+        }
         for action in ["install_plugin", "link_plugin", "remove_plugin", "enable_plugin", "disable_plugin"] {
             let mut req = json!({"domain":"system","action":action,"pluginId":"sortie","path":"/tmp/sortie"});
             assert_eq!(dispatch(&mut state, &mut sent, &ctx, req.clone())["ok"], false);

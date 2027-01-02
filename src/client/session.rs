@@ -296,6 +296,7 @@ pub(super) fn handle_inbound_session_value(
                 });
                 let server_id = info.server_id.clone();
                 requests.handshake_accepted = true;
+                requests.plugin_storage = info.features.plugin_storage;
                 requests.connected_server_id = Some(server_id.clone());
                 let force_full = std::mem::take(&mut requests.needs_full_refresh_on_reconnect);
                 if force_full {

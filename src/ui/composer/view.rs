@@ -315,17 +315,17 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     }
 
                     let mic_at = Pos2::new(bar.right() - DISC - 4.0 - DISC * 0.5, cy);
-                    if dictation_disc(ui, state, &p, mic_at, composer_id) {
+                    if crate::dictation::CAPTURE_AVAILABLE && dictation_disc(ui, state, &p, mic_at, composer_id) {
                         let ctx = ui.ctx().clone();
                         state.toggle_dictation(&ctx);
                     }
 
-                    // Multi-tab broadcast picker button right before the mic and send discs
+                    let controls_start = bar.right() - if crate::dictation::CAPTURE_AVAILABLE { 2.0 * DISC } else { DISC };
                     let bc_width = show_broadcast_picker(
                         ui,
                         state,
                         &p,
-                        bar.right() - 2.0 * DISC - 10.0,
+                        controls_start - 10.0,
                         cy,
                         composer_id,
                         broadcast_count,
@@ -333,11 +333,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     );
 
                     let freeze_width = super::freeze::show(
-                        ui, state, &agent_id, composer_id, Pos2::new(bar.right() - 2.0 * DISC - bc_width - 14.0, cy),
+                        ui, state, &agent_id, composer_id, Pos2::new(controls_start - bc_width - 14.0, cy),
                     );
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
-                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - freeze_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
+                        Pos2::new((controls_start - bc_width - freeze_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
                     );
                     let mut toolbar = ui.new_child(
                         egui::UiBuilder::new()
