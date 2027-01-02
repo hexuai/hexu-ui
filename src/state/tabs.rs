@@ -202,6 +202,9 @@ impl AppState {
             order.retain(|tab| tab != id);
         }
         self.tab_groups.remove_tab(id);
+        if self.active_agent_by_workspace.get(left).is_some_and(|open| open == id) {
+            self.active_agent_by_workspace.remove(left);
+        }
         if self.selected_agent_id.as_deref() != Some(id) {
             let shown = self.active_view == ActiveView::Conversation;
             if let Some(content) = self.drop_agent_panes(id)

@@ -718,6 +718,7 @@ fn an_agent_another_window_moved_is_not_selected_in_its_old_workspace() {
     assert!(!state.is_split(), "the moved agent keeps no pane next to b");
     assert_eq!(state.tab_groups.groups[0].members, ["b"]);
     assert_eq!(state.agent_for_workspace("old").as_deref(), Some("b"));
+    assert!(!state.active_agent_by_workspace.contains_key("old"), "the switcher would show its last message");
     assert_eq!(state.agent_for_workspace("new").as_deref(), Some("a"));
 }
 
