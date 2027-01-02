@@ -534,6 +534,9 @@ mod imp {
                             PaneContent::Terminal { id, workspace_id } => json!({"kind": "terminal", "id": id, "workspaceId": workspace_id}),
                             PaneContent::Browser { id } => json!({"kind": "browser", "id": id}),
                             PaneContent::Cua { workspace_id } => json!({"kind": "cua", "workspaceId": workspace_id}),
+                            PaneContent::File { id } => json!({"kind": "file", "id": id}),
+                            PaneContent::Hive { workspace_id } => json!({"kind": "hive", "workspaceId": workspace_id}),
+                            PaneContent::Arena { workspace_id } => json!({"kind": "arena", "workspaceId": workspace_id}),
                             PaneContent::Unknown => json!({"kind": "unknown"}),
                         });
                         json!({"id": pid, "content": content})
