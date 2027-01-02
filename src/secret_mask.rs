@@ -40,6 +40,9 @@ fn is_secret(token: &str) -> bool {
         ("xoxb-", 20),
         ("xoxp-", 20),
         ("AIza", 35),
+        ("ntn_", 20),
+        ("lin_api_", 20),
+        ("sntrys_", 20),
     ];
     PREFIXES.iter().any(|(prefix, minimum)| {
         token

@@ -632,6 +632,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         || !state.drop_workspace_confirm.is_empty()
         || state.command_center.open
         || state.daemon_control.has_modal()
+        || state.connectors_ui.has_modal()
         || browser::is_dialog_open(state);
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);

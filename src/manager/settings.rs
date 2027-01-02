@@ -1151,7 +1151,7 @@ mod tests {
         for key in doc.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "hosts" | "daemonUrl" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn"
+                "hosts" | "daemonUrl" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn" | "connectors"
             ) {
                 continue;
             }
@@ -1374,6 +1374,7 @@ esac
             ("keybindings", "Managed via keybindings.overrides map"),
             ("ownerAvatar", "Tagged enum exposed as whole setting ownerAvatar"),
             ("bugReports.agent", "Nested agent choice object exposed via bugReports.agent"),
+            ("connectors", "External connector bindings and secret references; managed via Settings -> Connectors"),
         ];
 
         fn collect_leaves(prefix: &str, value: &Value, out: &mut Vec<String>) {

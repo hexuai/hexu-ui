@@ -232,6 +232,9 @@ pub struct DaemonConfig {
     pub workspace_sandbox: Option<WorkspaceSandboxSettings>,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
+    /// Configured MCP servers reported by the daemon (used by Connectors).
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, Value>,
     /// What the host sets for each provider, passed on as it is written there.
     pub providers: Value,
 }

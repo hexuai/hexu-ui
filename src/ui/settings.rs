@@ -1,4 +1,5 @@
 mod animations;
+pub mod connectors;
 pub mod daemon_control;
 mod doctor;
 mod keybindings;
@@ -99,6 +100,7 @@ enum SettingsSection {
     Git,
     BugReports,
     Plugins,
+    Connectors,
     Mcp,
     Connection,
     LocalDaemon,
@@ -109,7 +111,7 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Appearance,
         Self::Typography,
         Self::Animations,
@@ -123,6 +125,7 @@ impl SettingsSection {
         Self::Manager,
         Self::Skills,
         Self::Plugins,
+        Self::Connectors,
         Self::Mcp,
         Self::Budgets,
         Self::Git,
@@ -140,7 +143,7 @@ impl SettingsSection {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications | Self::Updates => SettingsLevel::Simple,
             Self::Animations | Self::Sidebar | Self::Keybindings | Self::TimelineTasks | Self::Voice | Self::Agents
-            | Self::Manager | Self::Skills | Self::Plugins | Self::Mcp | Self::Budgets | Self::Connection | Self::LocalDaemon
+            | Self::Manager | Self::Skills | Self::Plugins | Self::Connectors | Self::Mcp | Self::Budgets | Self::Connection | Self::LocalDaemon
             | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Performance | Self::Doctor => SettingsLevel::Expert,
             Self::Experimental => SettingsLevel::Experimental,
@@ -155,7 +158,7 @@ impl SettingsSection {
         match self {
             Self::Appearance | Self::Animations | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
             Self::Chat | Self::TimelineTasks | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
-            Self::Agents | Self::Manager | Self::Skills | Self::Plugins | Self::Mcp | Self::Budgets | Self::Git => ("settings/work/closed", "Agent workflow"),
+            Self::Agents | Self::Manager | Self::Skills | Self::Plugins | Self::Connectors | Self::Mcp | Self::Budgets | Self::Git => ("settings/work/closed", "Agent workflow"),
             Self::Connection | Self::LocalDaemon => ("settings/hosts/closed", "Hosts"),
             Self::Updates | Self::BugReports | Self::Performance | Self::Doctor | Self::Experimental => ("settings/system/closed", "System"),
         }
@@ -179,6 +182,7 @@ impl SettingsSection {
             Self::Git => "Git",
             Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
+            Self::Connectors => "Connectors",
             Self::Mcp => "MCP",
             Self::Connection => "Connection",
             Self::LocalDaemon => "Local daemon",
@@ -207,6 +211,7 @@ impl SettingsSection {
             Self::Git => Icon::GitBranch,
             Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
+            Self::Connectors => Icon::Link,
             Self::Mcp => Icon::Network,
             Self::Connection => Icon::Plug,
             Self::LocalDaemon => Icon::SquareTerminal,
@@ -235,6 +240,7 @@ impl SettingsSection {
             "keybindings" | "shortcuts" | "keyboard" => Self::Keybindings,
             "providers" | "agent_profiles" | "profiles" => Self::Agents,
             "dictation" => Self::Voice,
+            "integrations" => Self::Connectors,
             "worktrees" => Self::Git,
             "hosts" => Self::Connection,
             "daemon" => Self::LocalDaemon,
@@ -642,6 +648,11 @@ pub fn open_plugins_section() {
     open_section(SettingsSection::Plugins);
 }
 
+/// Makes the Connectors section the one the Settings screen opens on.
+pub fn open_connectors_section() {
+    open_section(SettingsSection::Connectors);
+}
+
 /// Makes the Connection section the one the Settings screen opens on.
 pub fn open_connection_section() {
     open_section(SettingsSection::Connection);
@@ -743,6 +754,8 @@ pub(super) fn show_settings_screen(
     hexu_updates: &mut updates::HexuUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
+    connectors_ui: &mut connectors::ConnectorsUiState,
+    connectors_ctx: connectors::ConnectorsContext<'_>,
     mcp: &mut super::mcp_settings::State,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
@@ -851,6 +864,8 @@ pub(super) fn show_settings_screen(
                 hexu_updates,
                 daemon,
                 voice,
+                connectors_ui,
+                connectors_ctx,
                 mcp,
                 plugins_view,
                 lan_view,
@@ -923,6 +938,8 @@ pub(super) fn show_settings_screen(
                 hexu_updates,
                 daemon,
                 voice,
+                connectors_ui,
+                connectors_ctx,
                 mcp,
                 plugins_view,
                 lan_view,
@@ -1098,6 +1115,8 @@ fn show_section_body(
     hexu_updates: &mut updates::HexuUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
+    connectors_ui: &mut connectors::ConnectorsUiState,
+    connectors_ctx: connectors::ConnectorsContext<'_>,
     mcp: &mut super::mcp_settings::State,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
@@ -1180,6 +1199,9 @@ fn show_section_body(
             action.bug_report = todo;
         }
         SettingsSection::Plugins => plugin_settings::show(ui, config, p, plugins_view, action),
+        SettingsSection::Connectors => {
+            connectors::show(ui, p, config, connectors_ui, connectors_ctx, action);
+        }
         SettingsSection::Mcp => {
             action.mcp_command = super::mcp_settings::show(
                 ui, p, mcp, daemon.connected && daemon.features.mcp_lifecycle && !cfg!(target_arch = "wasm32"),
@@ -4008,8 +4030,9 @@ mod tests {
     fn every_page_has_its_level_and_category() {
         use SettingsLevel::{Expert, Simple, Standard};
         use SettingsSection::{
-            Agents, Animations, Appearance, TimelineTasks, BugReports, Budgets, Chat, Connection, Doctor, Git, Keybindings,
-            LocalDaemon, Manager, Mcp, Notifications, Performance, Plugins, Sidebar, Skills, Typography, Updates, Voice,
+            Agents, Animations, Appearance, TimelineTasks, BugReports, Budgets, Chat, Connection, Connectors, Doctor,
+            Git, Keybindings, LocalDaemon, Manager, Mcp, Notifications, Performance, Plugins, Sidebar, Skills,
+            Typography, Updates, Voice,
         };
         let config: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.settings_level, Standard);
@@ -4018,7 +4041,7 @@ mod tests {
             (Standard, "Display", &[Animations, Sidebar, Keybindings]),
             (Simple, "Conversations", &[Chat, Notifications]),
             (Standard, "Conversations", &[TimelineTasks, Voice]),
-            (Standard, "Agent workflow", &[Agents, Manager, Skills, Plugins, Mcp, Budgets]),
+            (Standard, "Agent workflow", &[Agents, Manager, Skills, Plugins, Connectors, Mcp, Budgets]),
             (Expert, "Agent workflow", &[Git]),
             (Standard, "Hosts", &[Connection, LocalDaemon]),
             (Simple, "System", &[Updates]),
@@ -4090,8 +4113,11 @@ mod tests {
             }
             named.push(section);
         }
+        let manifest: Value = serde_json::from_str(include_str!("../manager/surfaces.json")).unwrap();
+        let user_only = manifest["USER_ONLY_SURFACES"]["ui/settings::SettingsSection"].as_object();
         for section in SettingsSection::ALL {
-            assert!(named.contains(&section), "the guide leaves out {section:?}");
+            let is_user_only = user_only.is_some_and(|map| map.contains_key(section.label()));
+            assert!(named.contains(&section) || is_user_only, "the guide leaves out {section:?}");
         }
     }
 

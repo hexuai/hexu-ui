@@ -315,6 +315,8 @@ pub struct AppState {
     pub profile_revision: u64,
     /// Unsaved daemon settings draft.
     pub(crate) mcp_settings: crate::ui::mcp_settings::State,
+    /// Volatile in-memory state for Settings -> Connectors (never persisted to disk).
+    pub(crate) connectors_ui: crate::ui::settings::connectors::ConnectorsUiState,
     pub daemon_drafts: crate::ui::daemon_settings::Drafts,
     /// Local speech model catalog and polling state for Settings → Voice.
     pub voice_models: crate::ui::voice_settings::VoiceModelsState,
@@ -786,6 +788,7 @@ impl AppState {
             daemon_config: None,
             profile_revision: 0,
             mcp_settings: Default::default(),
+            connectors_ui: Default::default(),
             daemon_drafts: Default::default(),
             voice_models: Default::default(),
             voice_drafts: Default::default(),
@@ -1624,6 +1627,21 @@ impl AppState {
         }
         self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_add(1);
         self.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+
+    /// Syncs any locally staged connectors to the connected daemon via standard `mcpServers` MCP patch.
+    pub(crate) fn sync_staged_connectors(&mut self) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            return;
+        }
+        if let Some(patch) = self
+            .config
+            .connectors
+            .take_staged_sync_patch(&mut self.connectors_ui.volatile_tokens)
+        {
+            self.config.save();
+            self.submit_daemon_config_patch(patch);
+        }
     }
 
     pub fn clear_host_state(&mut self) {
