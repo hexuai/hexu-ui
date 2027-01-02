@@ -1430,13 +1430,10 @@ impl AppState {
         }
     }
 
-    /// Auto-focuses the right-side Memory viewer when selecting the Manager chat and switches
-    /// back to normal workspace Explorer syncing when leaving it.
+    /// Makes Memory the Explorer tab of the Manager chat, and Files that of the chat after it.
+    /// Never opens the Explorer: a click on a notice or in a split pane selects a chat too.
     pub(crate) fn sync_explorer_after_agent_selection(&mut self) {
         if self.is_manager_chat_selected() {
-            if !self.focus_mode {
-                self.show_right_explorer = true;
-            }
             self.explorer.active_tab = ExplorerTab::Memory;
             self.ensure_manager_memories_loaded();
             self.changes.pane(Pane::Explorer);
@@ -5373,9 +5370,10 @@ mod tests {
             .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
         state.manager.agent_id = Some("mgr-1".into());
 
-        // Selecting Manager auto-focuses Explorer Memory tab and triggers memory list fetch.
+        // Selecting Manager picks the Memory tab and fetches the list, but leaves the Explorer closed.
+        state.show_right_explorer = false;
         state.select_agent("mgr-1".into());
-        assert!(state.show_right_explorer);
+        assert!(!state.show_right_explorer);
         assert_eq!(state.explorer.active_tab, ExplorerTab::Memory);
         let list_call = {
             let mut found = None;
