@@ -33,6 +33,10 @@ pub trait Host: Send + Sync {
     /// `view` is the `UIView` that the UI draws in. It lives as long as the window.
     fn attach_view(&self, view: *mut c_void);
     fn show_connection(&self);
+    /// Present a web page with the active app palette.
+    fn open_web_url(&self, _url: &str, _bar_rgb: u32, _control_rgb: u32, _dark: bool) -> bool {
+        false
+    }
     /// Reports connection attempt transitions to the native SwiftUI shell.
     fn connection_changed(&self, _attempt: u64, _status: ConnectionStatus) {}
     /// Top, left, bottom and right, in points. `None` before the view has a window.
@@ -197,6 +201,14 @@ fn notify_connection(attempt: u64, status: ConnectionStatus) {
     if let Some(host) = HOST.get() {
         host.connection_changed(attempt, status);
     }
+}
+
+pub(crate) fn open_web_url(url: &str, palette: &crate::theme::Palette) -> bool {
+    let bar = palette.surface_sidebar;
+    let control = palette.accent;
+    let bar_rgb = u32::from_be_bytes([0, bar.r(), bar.g(), bar.b()]);
+    let control_rgb = u32::from_be_bytes([0, control.r(), control.g(), control.b()]);
+    HOST.get().is_some_and(|host| host.open_web_url(url, bar_rgb, control_rgb, palette.dark))
 }
 
 pub(crate) fn show_connection() {
