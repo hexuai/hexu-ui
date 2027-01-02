@@ -1609,6 +1609,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     state.config.save();
                 }
             });
+            super::work_cards::switcher(ui, &p, &mut state.work_cards);
             kanban::search(ui, &p, "board_filter", &mut filter, "Filter tasks", focus_search);
         });
 

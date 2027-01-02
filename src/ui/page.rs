@@ -280,6 +280,9 @@ fn page_key(state: &AppState) -> u64 {
     state.sweep_version.hash(&mut h);
     state.subscriptions_revision.hash(&mut h);
     state.statistics.revision.hash(&mut h);
+    if state.active_view == ActiveView::Tasks {
+        state.work_cards.work_view.hash(&mut h);
+    }
     if state.active_view == ActiveView::Statistics {
         state.statistics_page.view_key().hash(&mut h);
     }

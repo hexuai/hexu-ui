@@ -495,20 +495,21 @@ pub(super) fn poll(state: &mut AppState, ctx: &egui::Context) {
     }
 }
 
+pub(super) fn switcher(ui: &mut Ui, p: &Palette, board: &mut WorkCards) {
+    if let Some(work_view) = segmented_control(
+        ui,
+        p,
+        &[(false, "Agents"), (true, "Work cards")],
+        board.work_view,
+    ) {
+        board.work_view = work_view;
+        board.reload = work_view && !board.workspace.is_empty();
+        ui.ctx().request_repaint();
+    }
+}
+
 pub(super) fn show_tasks(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        if let Some(work_view) = segmented_control(
-            ui,
-            &p,
-            &[(false, "Agents"), (true, "Work cards")],
-            state.work_cards.work_view,
-        ) {
-            state.work_cards.work_view = work_view;
-            state.work_cards.reload = work_view && !state.work_cards.workspace.is_empty();
-        }
-    });
     if state.work_cards.work_view {
         show(ui, state, &p);
     } else if state.config.timeline_tasks.use_kanban_board() {
@@ -521,14 +522,21 @@ pub(super) fn show_tasks(ui: &mut Ui, state: &mut AppState) {
 fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if !matches!(state.connection, ConnectionState::Connected(_)) || !state.has_plugin(PLUGIN) {
         state.work_cards.reset();
-        empty_state(
-            ui,
-            p,
-            Icon::SquareKanban,
-            "Work cards unavailable",
-            "Connect to a daemon with the Kanban plugin enabled.",
-            None,
-        );
+        egui::Frame::new()
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                page_header(ui, p, "Tasks", "Work cards", |ui| {
+                    switcher(ui, p, &mut state.work_cards)
+                });
+                empty_state(
+                    ui,
+                    p,
+                    Icon::SquareKanban,
+                    "Work cards unavailable",
+                    "Connect to a daemon with the Kanban plugin enabled.",
+                    None,
+                );
+            });
         return;
     }
     if state.work_cards.request.is_none() {
@@ -633,7 +641,8 @@ fn render(
     egui::Frame::new()
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
-            page_header(ui, p, "Tasks", "Work cards", |ui| {
+            page_header(ui, p, "Tasks", "", |ui| {
+                switcher(ui, p, board);
                 if kanban::search(
                     ui,
                     p,
