@@ -790,7 +790,8 @@ async fn warm_handover_reconnects_immediately_without_emitting_disconnected() {
                         "status": "server_info",
                         "serverId": "srv_handover",
                         "hostname": "test-host",
-                        "version": "1.0.0"
+                        "version": "1.0.0",
+                        "features": { "warmHandover": true }
                     }
                 }
             })
@@ -852,7 +853,8 @@ async fn warm_handover_reconnects_immediately_without_emitting_disconnected() {
                         "status": "server_info",
                         "serverId": "srv_handover",
                         "hostname": "test-host",
-                        "version": "1.0.1"
+                        "version": "1.0.1",
+                        "features": { "warmHandover": true }
                     }
                 }
             })
@@ -876,6 +878,96 @@ async fn warm_handover_reconnects_immediately_without_emitting_disconnected() {
                         saw_second_connected = true;
                     }
                     _ => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), test)
+        .await
+        .unwrap();
+    client.abort();
+}
+
+#[tokio::test]
+async fn stock_daemon_without_warm_handover_feature_uses_standard_reconnect() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        handshake::server::{Request, Response},
+        http::HeaderValue,
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    let accept_ws = |stream| async {
+        tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+            let headers = response.headers_mut();
+            headers.insert("sec-websocket-protocol", HeaderValue::from_static("turbopaseo"));
+            headers.insert("x-turbopaseo-protocol", HeaderValue::from_static("1"));
+            Ok(response)
+        })
+        .await
+        .unwrap()
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = unbounded();
+    let client = tokio::spawn(run_client_loop(
+        url,
+        None,
+        cmd_rx,
+        event_tx,
+        egui::Context::default(),
+        None,
+    ));
+
+    let test = async {
+        let (stream1, _) = listener.accept().await.unwrap();
+        let mut ws1 = accept_ws(stream1).await;
+        let _hello = ws1.next().await.unwrap().unwrap();
+        // Stock Paseo daemon omits features.warmHandover.
+        ws1.send(Message::Text(
+            serde_json::json!({
+                "type": "session",
+                "message": {
+                    "type": "status",
+                    "payload": {
+                        "status": "server_info",
+                        "serverId": "srv_stock",
+                        "hostname": "stock-host",
+                        "version": "0.23.0",
+                        "features": {}
+                    }
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        loop {
+            if let Ok(DaemonEvent::Connected(_)) = event_rx.try_recv() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        ws1.send(Message::Close(Some(CloseFrame {
+            code: CloseCode::Restart,
+            reason: "warm_handover".into(),
+        })))
+        .await
+        .unwrap();
+        drop(ws1);
+
+        // Standard reconnect emits Disconnected rather than silent handover bypass.
+        let mut saw_disconnected = false;
+        while !saw_disconnected {
+            while let Ok(ev) = event_rx.try_recv() {
+                if matches!(ev, DaemonEvent::Disconnected { .. }) {
+                    saw_disconnected = true;
                 }
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

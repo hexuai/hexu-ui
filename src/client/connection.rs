@@ -229,6 +229,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
     let mut reconnect_errors = std::mem::take(&mut link.owed);
     let mut handover_deadline: Option<Instant> = None;
     let mut handover_retry_wait: Option<Duration> = None;
+    let mut handover_error_backoff = Duration::from_millis(15);
     'retry: loop {
         for cmd in &offline {
             if let UiCommand::Reconnect {
@@ -238,6 +239,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
             {
                 handover_deadline = None;
                 handover_retry_wait = None;
+                handover_error_backoff = Duration::from_millis(15);
                 requests.reset_for_host_switch(*new_url != url);
                 url.clone_from(new_url);
                 password.clone_from(new_pw);
@@ -328,6 +330,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 let mut attention_changed = false;
                 let mut disconnected_emitted = false;
                 requests.forget_requests();
+                requests.warm_handover_supported = false;
                 requests.handover_pending = false;
                 requests.handover_retry_after_ms = None;
                 requests.pinned_daemon_public_key_b64 = pinned_key;
@@ -1452,10 +1455,12 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         requests.resume_seq,
                                         requests.cached_directory.clone(),
                                     );
-                                    let is_handover_close = requests.handover_pending
-                                        || frame.as_ref().is_some_and(|f| {
-                                            u16::from(f.code) == 1012 && f.reason == "warm_handover"
-                                        });
+                                    let is_handover_close = requests.warm_handover_supported
+                                        && (requests.handover_pending
+                                            || frame.as_ref().is_some_and(|f| {
+                                                u16::from(f.code) == 1012
+                                                    && f.reason == "warm_handover"
+                                            }));
                                     if is_handover_close {
                                         let retry_ms = requests
                                             .handover_retry_after_ms
@@ -1466,6 +1471,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         handover_reconnect = true;
                                         handover_retry_wait = Some(Duration::from_millis(retry_ms));
                                         handover_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                        handover_error_backoff = Duration::from_millis(15);
                                         log::info!(target: super::LOG_TARGET, "daemon warm handover close; reconnecting immediately");
                                         break;
                                     }
@@ -1481,7 +1487,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 }
                                 Some(Ok(_)) => {}
                                 Some(Err(err)) => {
-                                    if requests.handover_pending {
+                                    if requests.warm_handover_supported && requests.handover_pending {
                                         let retry_ms = requests
                                             .handover_retry_after_ms
                                             .take()
@@ -1491,6 +1497,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         handover_reconnect = true;
                                         handover_retry_wait = Some(Duration::from_millis(retry_ms));
                                         handover_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                        handover_error_backoff = Duration::from_millis(15);
                                         log::info!(target: super::LOG_TARGET, "daemon socket ended after handover notice; reconnecting immediately");
                                         break;
                                     }
@@ -1501,7 +1508,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                     break;
                                 }
                                 None => {
-                                    if requests.handover_pending {
+                                    if requests.warm_handover_supported && requests.handover_pending {
                                         let retry_ms = requests
                                             .handover_retry_after_ms
                                             .take()
@@ -1511,6 +1518,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         handover_reconnect = true;
                                         handover_retry_wait = Some(Duration::from_millis(retry_ms));
                                         handover_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                        handover_error_backoff = Duration::from_millis(15);
                                         log::info!(target: super::LOG_TARGET, "daemon stream ended after handover notice; reconnecting immediately");
                                         break;
                                     }
@@ -1898,11 +1906,18 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 }
             }
             Err(error) => {
-                if handover_deadline.is_some_and(|deadline| Instant::now() < deadline) {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                    continue 'retry;
+                if let Some(deadline) = handover_deadline {
+                    let now = Instant::now();
+                    if now < deadline {
+                        let wait = handover_error_backoff.min(deadline - now);
+                        handover_error_backoff =
+                            (handover_error_backoff * 2).min(Duration::from_millis(240));
+                        tokio::time::sleep(wait).await;
+                        continue 'retry;
+                    }
                 }
                 handover_deadline = None;
+                handover_error_backoff = Duration::from_millis(15);
                 if error == MISSING_RELAY_KEY {
                     // Only another address helps.
                     backoff = Duration::from_secs(24 * 60 * 60);
