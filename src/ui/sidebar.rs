@@ -7093,6 +7093,37 @@ mod tests {
     }
 
     #[test]
+    fn the_header_of_a_page_names_its_host() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        save_hosts(&mut state);
+        connect(&mut state, "devbox.lan");
+        let mut case = crate::bug_reports::Case::default();
+        (case.id, case.title) = ("hexu-ui-1".into(), "It broke".into());
+        state.bug_reports = crate::bug_reports::BugReports::with(vec![case], Vec::new(), Vec::new());
+        let mut time = 0.0;
+        let mut hosts = |state: &mut AppState| {
+            footer_frame(&ctx, state, &mut time, Vec::new());
+            let texts = footer_frame(&ctx, state, &mut time, Vec::new()).1;
+            texts.into_iter().filter(|(text, _)| text.starts_with("Host · ")).map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        assert!(hosts(&mut state).is_empty(), "a chat has its workspace in the sidebar");
+
+        for view in [ActiveView::Schedules, ActiveView::Settings, ActiveView::BugReports] {
+            state.open_view(view);
+            assert_eq!(hosts(&mut state), ["Host · Devbox · Online · devbox.lan"], "{view:?}");
+        }
+        state.bug_reports.open_case = Some("hexu-ui-1".into());
+        assert_eq!(hosts(&mut state), ["Host · Devbox · Online · devbox.lan"], "one bug report");
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        assert_eq!(hosts(&mut state), ["Host · Devbox · Offline"]);
+
+        state.config.hosts.truncate(1);
+        assert!(hosts(&mut state).is_empty(), "there is no other host");
+    }
+
+    #[test]
     fn only_bug_reports_warn_about_another_computer() {
         let (_, mut state) = crate::ui::tests::test_ctx_and_state();
         connect(&mut state, &crate::redact::host_name());
