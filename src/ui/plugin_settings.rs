@@ -30,7 +30,7 @@ use egui::{
     Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
-use index::{Filter, Index, Item, Row};
+use index::{Filter, Index, Item, Row, Sort};
 use std::path::Path;
 
 /// The room between the edge of a card and its rows.
@@ -461,7 +461,7 @@ fn compiled_adds(loaded: &AotPluginStatusView) -> Vec<(Option<Place>, String)> {
 struct Browse {
     query: String,
     filter: Filter,
-    context_first: bool,
+    sort: Sort,
     confirm: Option<String>,
     open: Open,
     index: Option<std::sync::Arc<Index>>,
@@ -481,12 +481,12 @@ impl Browse {
         if let Some(index) = &self.index
             && index.revision == view.gallery.revision
             && index.filter == self.filter
-            && index.context_first == self.context_first
+            && index.sort == self.sort
             && index.query == self.query
         {
             return index.clone();
         }
-        let index = std::sync::Arc::new(Index::build(view, self.filter, &self.query, self.context_first));
+        let index = std::sync::Arc::new(Index::build(view, self.filter, &self.query, self.sort));
         if self
             .open
             .details
@@ -668,8 +668,9 @@ pub(super) fn show(
                 }
             }
         }
-        if tool_chip(ui, p, None, "Context size", browse.context_first, "Sort by injected bytes, largest first").clicked() {
-            browse.context_first = !browse.context_first;
+        let context_first = browse.sort == Sort::ContextSize;
+        if tool_chip(ui, p, None, "Context size", context_first, "Sort by injected bytes, largest first").clicked() {
+            browse.sort = if context_first { Sort::Default } else { Sort::ContextSize };
         }
     });
     ui.add_space(14.0);

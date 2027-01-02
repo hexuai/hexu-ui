@@ -329,8 +329,6 @@
     }
   },
   "USER_ONLY_SURFACES": {
-    "ui/plugin_settings::Browse": "Context sorting is a local display preference.",
-    "skills::Sort": "Context sorting is a local display preference.",
     "ask::Ask": {
       "SetRelay": "Changes whether the local host is accessible through a relay.",
       "CheckRelay": "Polls relay status during interactive pairing.",
@@ -425,6 +423,15 @@
     "ui/spydr::Action": {
       "RetrySave": "Retries writing the local Hive file after a disk error.",
       "Fold": "Changes only what this list or menu shows."
+    },
+    "skills::Sort": {
+      "Name": "Skills sort order is a local display preference.",
+      "LastUsed": "Skills sort order is a local display preference.",
+      "ContextSize": "Skills sort order is a local display preference."
+    },
+    "ui/plugin_settings/index::Sort": {
+      "Default": "Plugin sort order is a local display preference.",
+      "ContextSize": "Plugin sort order is a local display preference."
     },
     "ui/settings/daemon_control::ConfirmAction": {
       "Stop": "Stops or replaces the service that runs every agent, Manager included.",
