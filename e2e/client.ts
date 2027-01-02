@@ -129,6 +129,9 @@ export interface AppSnapshot {
     winxp: boolean;
     macos9: boolean;
     nextstep: boolean;
+    kde2: boolean;
+    cde: boolean;
+    beos: boolean;
     glass: boolean;
     uiFontSize: number;
     codeFontSize: number;

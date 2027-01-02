@@ -25,7 +25,7 @@ use crate::ui::{
     timeline, titlebar, vibe, visual_ask, widgets, win2k_window, winxp_window,
 };
 use crate::win2k;
-use crate::{flow, high_contrast, media, mermaid, winxp};
+use crate::{flow, high_contrast, media, mermaid, winxp, workstation};
 use egui::{Align2, Color32, Rect, Ui, Vec2};
 use crate::time::{Duration, Instant};
 
@@ -36,7 +36,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     crate::browser::set_link_open_target(&ctx, state.config.link_open_target);
     crate::browser::set_remote_host(&ctx, state.is_remote_host());
-    let phone = cfg!(target_os = "ios") || state.phone_mode;
+    let mobile = cfg!(target_os = "ios") || state.phone_mode;
+    let area = ui.available_rect_before_wrap();
+    let form = mobile.then(|| phone::FormFactor::for_width(area.width()));
+    let phone = form == Some(phone::FormFactor::PhoneCompact);
+    let expanded = mobile && !phone;
+    let (navigation_width, hinge_gap) = phone::navigation_widths(area, state.fold_hinge);
+    if mobile {
+        ui.spacing_mut().interact_size.y = phone::TOUCH;
+    }
     if super::spelling::configure(&ctx, state.config.spellcheck) {
         state.show_toast(Toast::failed("Could not save the personal dictionary"));
     }
@@ -48,11 +56,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         win2k::undress(&ctx);
     }
     crate::macos9::set_active(macos9);
-    let nextstep = state.palette.nextstep;
-    if !nextstep && crate::nextstep::is_active() {
+    let station = state.palette.workstation;
+    if workstation::active().is_some_and(|last| station != Some(last)) {
         win2k::undress(&ctx);
     }
-    crate::nextstep::set_active(nextstep);
+    workstation::set_active(station);
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
@@ -70,11 +78,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
-    let is_classic = state.palette.has_classic_font();
-    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, is_classic) {
+    let face = state.palette.face();
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, face) {
         if let Some(rendering) = state.mono_font.rendering.take() {
             state.text_rendering = rendering;
-            theme::apply_text_rendering(&ctx, &rendering, is_classic);
+            theme::apply_text_rendering(&ctx, &rendering, face);
         }
         state.changes.everything();
         ctx.request_repaint();
@@ -221,7 +229,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor, Align2::CENTER_TOP);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k || winxp || macos9 || nextstep {
+        if win2k || winxp || macos9 || station.is_some() {
             win2k::dress(&ctx);
         }
         high_contrast::dress(&ctx);
@@ -272,7 +280,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0), Align2::CENTER_BOTTOM);
-        if win2k || winxp || macos9 || nextstep {
+        if win2k || winxp || macos9 || station.is_some() {
             win2k::dress(&ctx);
         }
         high_contrast::dress(&ctx);
@@ -466,8 +474,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let shell_right = ui.available_rect_before_wrap().right();
     let chrome = state.zen_panels.visibility();
     state.sidebar_drop_rect = None;
-    let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
-    let sidebar_open = sidebar_available && chrome > 0.0;
+    let sidebar_available = expanded || (!mobile && state.show_left_sidebar && !state.focus_mode);
+    let sidebar_open = sidebar_available && (expanded || chrome > 0.0);
     if !sidebar_open && !(phone && state.show_left_sidebar) {
         state.clear_sidebar_hover();
     }
@@ -476,13 +484,29 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     let left_tabs_available = !phone && !sidebar_available && !state.focus_mode && state.config.tabs_on_left;
     let tabs_on_left = left_tabs_available && chrome > 0.0;
-    let explorer_available = !phone && state.show_right_explorer && !state.focus_mode;
-    let explorer_open = explorer_available && chrome > 0.0;
+    let explorer_available = (form == Some(phone::FormFactor::TabletExpanded) && hinge_gap == 0.0)
+        || (!mobile && state.show_right_explorer && !state.focus_mode);
+    let explorer_open = explorer_available && (expanded || chrome > 0.0);
     let sidebar_from = motion::mark(ui);
     let mut paint_sides = |ui: &mut Ui| {
         if sidebar_open {
             let mut tree = std::mem::take(&mut state.sidebar_tree);
-            sidebar::show_left_sidebar(ui, state, &mut tree);
+            if expanded {
+                egui::Panel::left("mobile_navigation")
+                    .resizable(false)
+                    .exact_size(navigation_width)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| sidebar::show_sidebar(ui, state, &mut tree, true));
+                if hinge_gap > 0.0 {
+                    egui::Panel::left("mobile_hinge")
+                        .resizable(false)
+                        .exact_size(hinge_gap)
+                        .frame(egui::Frame::new().fill(state.palette.surface_sidebar))
+                        .show(ui, |_| {});
+                }
+            } else {
+                sidebar::show_left_sidebar(ui, state, &mut tree);
+            }
             state.sidebar_tree = tree;
         } else if tabs_on_left {
             tabs::show_left_tabs(ui, state);
@@ -502,11 +526,18 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let explorer_from = paint_sides(ui);
     let explorer_to = motion::mark(ui);
 
+    #[cfg(test)]
+    if expanded {
+        ctx.data_mut(|data| data.insert_temp(
+            egui::Id::unique("mobile_main_rect"), ui.available_rect_before_wrap()
+        ));
+    }
+
     let p = state.palette;
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if (win2k || winxp || macos9 || nextstep) && !phone {
+            if (win2k || winxp || macos9 || station.is_some()) && !phone {
                 return show_sheet(ui, state, &p, tabs_on_left, shell_right);
             }
             let spacing = ui.spacing().item_spacing;
@@ -718,13 +749,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.panes.end(&ctx);
     super::cua::handle_live_hover_and_cursor(&ctx, state);
 
-    if win2k || winxp || macos9 || nextstep {
+    if win2k || winxp || macos9 || station.is_some() {
         win2k::dress(&ctx);
     }
     high_contrast::dress(&ctx);
     if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9
         || state.palette.high_contrast != high_contrast
-        || state.palette.nextstep != nextstep
+        || state.palette.workstation != station
     {
         ctx.request_discard("the theme draws its controls differently");
     }

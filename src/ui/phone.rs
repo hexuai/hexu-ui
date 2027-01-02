@@ -9,6 +9,47 @@ use egui::{
 use fastframe_fonts::Weight;
 
 pub(crate) const TOUCH: f32 = 44.0;
+/// Layout class for a mobile window measured in logical points.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FormFactor {
+    PhoneCompact,
+    FoldableDualPane,
+    TabletExpanded,
+}
+
+impl FormFactor {
+    pub(crate) fn for_width(width: f32) -> Self {
+        if width >= 960.0 {
+            Self::TabletExpanded
+        } else if width >= 600.0 {
+            Self::FoldableDualPane
+        } else {
+            Self::PhoneCompact
+        }
+    }
+}
+
+/// Returns navigation and gap widths. A crease has a minimum 12-point gutter.
+pub(crate) fn navigation_widths(area: Rect, hinge: Option<[f32; 2]>) -> (f32, f32) {
+    #[cfg(target_os = "ios")]
+    if let Some([navigation, gap]) = crate::ios::adaptive_navigation(
+        [area.width().floor() as u32, area.height().floor() as u32],
+        hinge.map(|[x, width]| [(x - area.left()).floor() as u32, width.ceil() as u32]),
+    ) {
+        return (navigation as f32, gap as f32);
+    }
+    if let Some([x, width]) = hinge
+        && x.is_finite() && width.is_finite() && width >= 0.0
+    {
+        let gap = width.max(12.0);
+        let left = x - (gap - width) * 0.5 - area.left();
+        if left >= TOUCH && left + gap <= area.width() - TOUCH {
+            return (left, gap);
+        }
+    }
+    (240.0, 0.0)
+}
+
 const GUTTER: f32 = 14.0;
 const BUTTON_GAP: f32 = 4.0;
 

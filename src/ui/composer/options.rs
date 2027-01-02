@@ -645,7 +645,7 @@ fn option_menu_toggle_row(
         crate::ui::mode_rates::option_choice_hint(provider, model_id, key, key, control.label());
     let desc = control.description();
     let state_word = if enabled { "On" } else { "Off" };
-    let switch_w = if p.has_classic_font() { 16.0 } else { 28.0 };
+    let switch_w = if p.classic_controls() { 16.0 } else { 28.0 };
     let width = if ui.is_sizing_pass() {
         264.0
     } else {

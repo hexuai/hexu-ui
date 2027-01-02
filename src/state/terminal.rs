@@ -399,7 +399,20 @@ impl AppState {
 
     /// Resolves the active terminal color scheme (independent of the app theme unless `MatchApp`).
     pub fn terminal_palette(&self) -> crate::theme::TerminalPalette {
-        crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
+        use crate::theme::TerminalPalette;
+        if self.phone_mode && self.config.terminal_theme == crate::config::TerminalTheme::default() {
+            let mut terminal = if self.palette.dark && !self.palette.tokyo_night {
+                let mut terminal = TerminalPalette::dark();
+                terminal.background = egui::Color32::from_rgb(0x16, 0x19, 0x1e);
+                terminal
+            } else {
+                TerminalPalette::from_app(&self.palette)
+            };
+            terminal.cursor = self.palette.accent;
+            terminal
+        } else {
+            TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
+        }
     }
 
     /// Returns the terminal slot whose canvas currently owns keyboard focus, if any.

@@ -1124,7 +1124,8 @@ pub fn open_link(
                 return Err(format!("Unsupported file URL: {trimmed}"));
             }
             if !external
-                && link_open_target(ctx) == crate::config::LinkOpenTarget::BuiltInBrowser
+                && (cfg!(target_os = "ios")
+                    || link_open_target(ctx) == crate::config::LinkOpenTarget::BuiltInBrowser)
                 && let Some(url) = safe_web_url(trimmed)
             {
                 request_open_in_hexu_browser(ctx, url);

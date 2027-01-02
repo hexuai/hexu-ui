@@ -193,7 +193,7 @@ struct LayoutCacheKey {
     gruvbox: bool,
     rose_pine: bool,
     high_contrast: bool,
-    nextstep: bool,
+    workstation: Option<crate::workstation::Workstation>,
     eink: bool,
     surface0: Color32,
     code_fill: Color32,
@@ -211,7 +211,7 @@ impl LayoutCacheKey {
             gruvbox: p.gruvbox,
             rose_pine: p.rose_pine,
             high_contrast: p.high_contrast,
-            nextstep: p.nextstep,
+            workstation: p.workstation,
             eink: p.eink,
             surface0: p.surface0,
             code_fill: p.surface2,
@@ -3390,8 +3390,8 @@ fn paint_interactive_task_checkbox(
         }
     } else if p.macos9 {
         crate::macos9::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
-    } else if p.nextstep {
-        crate::nextstep::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
+    } else if let Some(station) = p.workstation {
+        station.choice(painter, rect.center(), visual_done, false, hovered || focused, down);
     } else if p.winxp {
         winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
     } else {
@@ -4363,7 +4363,7 @@ fn build_inline_job(
                 font_id: inline_code_font(size),
                 background: p.surface2,
                 background_margin: Margin::symmetric(4, 1),
-                background_corner_radius: CornerRadius::same(if p.win2k || p.nextstep { 0 } else { 4 }),
+                background_corner_radius: CornerRadius::same(if p.is_square() { 0 } else { 4 }),
                 expand_bg: 0.0,
                 ..base.clone()
             },
@@ -4992,7 +4992,7 @@ mod tests {
     #[test]
     fn a_cached_job_shares_text_and_rewraps_like_a_fresh_job() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let mut cache = CachedJob::default();
         let output = ctx.run_ui(Default::default(), |ui| {
             crate::ui::widgets::begin_frame(ui.ctx());
@@ -5017,7 +5017,7 @@ mod tests {
     #[test]
     fn zen_motion_only_fades_the_new_glyphs_as_a_reply_streams() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let p = Palette::for_theme(crate::theme::ThemeKind::HexuDark);
         let mut md = CachedMarkdown::from_text("Old".into());
         let alphas = |md: &mut CachedMarkdown| {
@@ -5138,7 +5138,7 @@ mod tests {
     #[test]
     fn a_table_is_measured_anew_when_a_theme_brings_other_fonts() {
         let ctx = egui::Context::default();
-        let mut wide = crate::theme::fonts_of(false);
+        let mut wide = crate::theme::fonts_of(crate::theme::Face::Standard);
         for data in wide.font_data.values_mut() {
             Arc::make_mut(data).tweak.scale = 1.5;
         }
@@ -5163,7 +5163,7 @@ mod tests {
         };
         let mut md = CachedMarkdown::from_text(source.to_owned());
         let before = show(&mut md);
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let after = show(&mut md);
         assert_ne!(before, after);
         assert_eq!(after, show(&mut CachedMarkdown::from_text(source.to_owned())));
@@ -5334,7 +5334,7 @@ mod tests {
     #[test]
     fn inline_code_has_no_fill_behind_the_space_it_wraps_at() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let output = ctx.run_ui(Default::default(), |ui| {
             let spans = [
                 InlineSpan::Text("See ".to_owned()),
@@ -5575,7 +5575,7 @@ mod tests {
     #[test]
     fn appended_table_rows_reuse_only_finished_heights_at_matching_widths() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let show = |md: &mut CachedMarkdown, width, size, theme| {
             let p = Palette::for_theme(theme);
             let input = egui::RawInput {

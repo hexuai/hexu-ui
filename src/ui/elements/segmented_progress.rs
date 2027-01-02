@@ -64,7 +64,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &SegmentedProgressSpec) -> Eleme
     let denom = spec.total.unwrap_or(sum).max(sum);
     let avail_w = ui.available_width().max(80.0);
     let bar_h = spec.bar_height;
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same((bar_h * 0.5).round().clamp(2.0, 8.0) as u8)
@@ -78,7 +78,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &SegmentedProgressSpec) -> Eleme
         let cell_w = ((avail_w - gap * (block_count.saturating_sub(1) as f32))
             / block_count as f32)
             .max(2.0);
-        let cell_radius = if p.win2k || p.nextstep {
+        let cell_radius = if p.is_square() {
             CornerRadius::ZERO
         } else {
             CornerRadius::same(2)

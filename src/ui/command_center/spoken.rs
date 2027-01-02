@@ -595,6 +595,11 @@ fn read_theme(state: &AppState, words: &[String], at: usize) -> Option<(usize, S
         ("[win] xp", ThemeKind::WinXp),
         ("macos 9", ThemeKind::MacOs9),
         ("os 9", ThemeKind::MacOs9),
+        ("kde", ThemeKind::Kde2),
+        ("kde two", ThemeKind::Kde2),
+        ("c d e", ThemeKind::Cde),
+        ("motif", ThemeKind::Cde),
+        ("be os", ThemeKind::BeOs),
         ("anti gravity", ThemeKind::Antigravity),
     ];
     let name_at = |at: usize| {

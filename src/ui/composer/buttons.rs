@@ -8,7 +8,6 @@ use crate::ui::widgets::{
     IconButton, cached_no_wrap_galley, hover_fill, neutral_fill, paint_icon, paint_spinner, paint_truncated_text,
     paint_win2k_icon, tooltip,
 };
-use crate::nextstep;
 use crate::win2k::{self, Edge, Win2kIcon};
 use crate::{flow, motion};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -25,7 +24,7 @@ pub fn dictation_disc(
 ) -> bool {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
-    if (p.win2k || p.nextstep) && !transcribing {
+    if p.classic_controls() && !transcribing {
         let label = if recording { "Finish dictation" } else { "Dictate" };
         let keys = state.config.keybindings.display_for(ShortcutAction::ToggleDictation);
         let button = IconButton::new(Icon::MicVocal, label).shortcut(&keys).active(recording);
@@ -261,9 +260,14 @@ pub(super) fn send_action_disc(
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
     }
-    if p.nextstep {
-        nextstep::button(ui.painter(), rect, &resp, false, false);
-        paint_icon(ui, icon, center, 16.0, if enabled { p.foreground } else { nextstep::DARK });
+    if let Some(station) = p.workstation {
+        let ink = station.button(ui.painter(), rect, &resp, false, false).unwrap_or(p.foreground);
+        paint_icon(ui, icon, center, 16.0, if enabled { ink } else { p.dot_idle });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
+    }
+    if let Some(ink) = paint_luna_or_platinum_button(ui, p, rect, &resp, enabled) {
+        paint_icon(ui, icon, center, 16.0, if enabled { ink } else { p.dot_idle });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
     }
@@ -282,6 +286,24 @@ pub(super) fn send_action_disc(
     });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     tooltip(resp, p, label, Some(keys)).clicked() && enabled
+}
+
+/// Paints a push button of Windows XP or Mac OS 9 and returns its ink. `None` in other themes.
+fn paint_luna_or_platinum_button(ui: &Ui, p: &Palette, rect: Rect, resp: &egui::Response, enabled: bool) -> Option<Color32> {
+    use crate::winxp::{self, XpButtonKind};
+    if p.macos9 {
+        return Some(crate::macos9::button(ui.painter(), rect, resp, false, false));
+    }
+    if !p.winxp {
+        return None;
+    }
+    if enabled {
+        let held = resp.is_pointer_button_down_on() && resp.hovered();
+        winxp::paint_button(ui.painter(), rect, XpButtonKind::Standard, resp.hovered(), held, resp.has_focus(), false);
+    } else {
+        winxp::paint_disabled_button(ui.painter(), rect);
+    }
+    Some(p.foreground)
 }
 
 /// Paints a raised button with an icon, which is faint while the button does nothing.
@@ -305,9 +327,14 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
         return tooltip(resp, p, "Stop", Some("Esc")).clicked();
     }
-    if p.nextstep {
-        nextstep::button(ui.painter(), rect, &resp, false, false);
-        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, p.foreground);
+    if let Some(station) = p.workstation {
+        let ink = station.button(ui.painter(), rect, &resp, false, false).unwrap_or(p.foreground);
+        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, ink);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+        return tooltip(resp, p, "Stop", Some("Esc")).clicked();
+    }
+    if let Some(ink) = paint_luna_or_platinum_button(ui, p, rect, &resp, true) {
+        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, ink);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
         return tooltip(resp, p, "Stop", Some("Esc")).clicked();
     }

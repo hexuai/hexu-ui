@@ -142,12 +142,12 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &StatusGridSpec) -> ElementEvent
         .collect();
 
     let avail_w = ui.available_width().max(180.0);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)
     };
-    let pill_radius = if p.win2k || p.nextstep {
+    let pill_radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(6)

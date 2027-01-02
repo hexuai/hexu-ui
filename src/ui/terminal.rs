@@ -666,6 +666,140 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: S
 }
 
 #[cfg(hexu_ui_ghostty)]
+#[derive(Clone, Copy, Default)]
+struct ShortcutTray {
+    open: bool,
+    modifiers: u16,
+}
+
+#[cfg(hexu_ui_ghostty)]
+impl ShortcutTray {
+    fn update_latch(&mut self, modifier: u16) {
+        #[cfg(target_os = "ios")]
+        {
+            use crate::ios::TerminalLatch;
+            let action = match modifier {
+                key_mods::CTRL => TerminalLatch::ToggleControl,
+                key_mods::ALT => TerminalLatch::ToggleAlt,
+                _ => TerminalLatch::Reset,
+            };
+            let pending = (self.modifiers & key_mods::CTRL != 0, self.modifiers & key_mods::ALT != 0);
+            if let Some((ctrl, alt)) = crate::ios::terminal_latch(pending, action) {
+                self.modifiers = u16::from(ctrl) * key_mods::CTRL | u16::from(alt) * key_mods::ALT;
+                return;
+            }
+        }
+        self.modifiers = if modifier == 0 { 0 } else { self.modifiers ^ modifier };
+    }
+
+    fn consume(&mut self) -> u16 {
+        let modifiers = std::mem::take(&mut self.modifiers);
+        #[cfg(target_os = "ios")]
+        {
+            let pending = (modifiers & key_mods::CTRL != 0, modifiers & key_mods::ALT != 0);
+            if let Some((ctrl, alt)) = crate::ios::terminal_latch(pending, crate::ios::TerminalLatch::Consume) {
+                return u16::from(ctrl) * key_mods::CTRL | u16::from(alt) * key_mods::ALT;
+            }
+        }
+        modifiers
+    }
+}
+
+#[cfg(hexu_ui_ghostty)]
+fn apply_shortcut_latch(events: &mut Vec<egui::Event>, tray: &mut ShortcutTray) {
+    use egui::{Event, ImeEvent, Modifiers};
+
+    for (index, event) in events.iter_mut().enumerate() {
+        match event {
+            Event::Key { key, pressed: true, modifiers, .. } if modifier_bit_for_key(*key) == 0 => {
+                let pending = tray.consume();
+                modifiers.ctrl |= pending & key_mods::CTRL != 0;
+                modifiers.alt |= pending & key_mods::ALT != 0;
+                return;
+            }
+            Event::Text(text) | Event::Ime(ImeEvent::Commit(text)) if !text.is_empty() => {
+                let pending = tray.consume();
+                if text.len() != 1 {
+                    return;
+                }
+                let Some(key) = Key::from_name(&text.to_ascii_uppercase()) else {
+                    return;
+                };
+                let modifiers = Modifiers {
+                    ctrl: pending & key_mods::CTRL != 0,
+                    alt: pending & key_mods::ALT != 0,
+                    ..Modifiers::NONE
+                };
+                let key_event = |pressed| Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                };
+                let text_event = Event::Text(std::mem::take(text));
+                if matches!(event, Event::Ime(_)) {
+                    events.splice(index + 1..index + 1, [key_event(true), text_event, key_event(false)]);
+                } else {
+                    events.splice(index..=index, [key_event(true), text_event, key_event(false)]);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(hexu_ui_ghostty)]
+fn show_shortcuts(ui: &mut Ui, tray: &mut ShortcutTray) -> Option<KeyInput<'static>> {
+    use super::phone::TOUCH;
+    let button = |label| egui::Button::new(label).min_size(Vec2::splat(TOUCH));
+    if ui.add(button("Terminal shortcuts").selected(tray.open)).clicked() {
+        tray.open = !tray.open;
+        tray.update_latch(0);
+    }
+    let mut pressed = None;
+    if tray.open {
+        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (label, modifier) in [("Ctrl", key_mods::CTRL), ("Alt", key_mods::ALT)] {
+                    if ui.add(button(label).selected(tray.modifiers & modifier != 0)).clicked() {
+                        tray.update_latch(modifier);
+                    }
+                }
+                for (label, key, text, modifiers, unshifted) in [
+                    ("Esc", KeyCode::Escape, "", 0, None),
+                    ("Tab", KeyCode::Tab, "", 0, None),
+                    ("↑", KeyCode::ArrowUp, "", 0, None),
+                    ("↓", KeyCode::ArrowDown, "", 0, None),
+                    ("←", KeyCode::ArrowLeft, "", 0, None),
+                    ("→", KeyCode::ArrowRight, "", 0, None),
+                    ("|", KeyCode::Backslash, "|", key_mods::SHIFT, Some('\\')),
+                    ("/", KeyCode::Slash, "/", 0, Some('/')),
+                    ("~", KeyCode::Backquote, "~", key_mods::SHIFT, Some('`')),
+                    ("-", KeyCode::Minus, "-", 0, Some('-')),
+                    ("Ctrl+C", KeyCode::C, "c", key_mods::CTRL, Some('c')),
+                    ("Ctrl+D", KeyCode::D, "d", key_mods::CTRL, Some('d')),
+                    ("Ctrl+Z", KeyCode::Z, "z", key_mods::CTRL, Some('z')),
+                    ("Ctrl+L", KeyCode::L, "l", key_mods::CTRL, Some('l')),
+                ] {
+                    if ui.add(button(label)).clicked() {
+                        pressed = Some(KeyInput {
+                            key,
+                            mods: tray.consume() | modifiers,
+                            unshifted,
+                            text,
+                            ..Default::default()
+                        });
+                    }
+                }
+            });
+        });
+    }
+    pressed
+}
+
+#[cfg(hexu_ui_ghostty)]
 fn show_session_in_slot(
     ui: &mut Ui,
     state: &mut AppState,
@@ -677,6 +811,19 @@ fn show_session_in_slot(
     super::terminal_handoff::show(ui, state, &id);
     let chrome = state.palette;
     let term = look.terminal;
+    let shortcut_id = ui.make_persistent_id(("terminal_shortcuts", slot, &id));
+    let tray_focus = ui.input(|input| input.focused);
+    let mut tray = ShortcutTray::default();
+    let mobile = state.phone_mode;
+    let shortcut = if mobile {
+        tray = ui.ctx().data(|data| data.get_temp(shortcut_id)).unwrap_or_default();
+        if !tray_focus {
+            tray.update_latch(0);
+        }
+        show_shortcuts(ui, &mut tray)
+    } else {
+        None
+    };
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let pane = ui.available_rect_before_wrap();
     let area = cell_area(ui.ctx(), pane);
@@ -838,6 +985,11 @@ fn show_session_in_slot(
         grid.set_cell_size(cell_width, cell_height);
     }
     let mut output = Vec::new();
+    if let Some(key) = shortcut.filter(|_| dock.ready || reconnecting) {
+        output.push(grid.key(key));
+        output.push(grid.key(KeyInput { action: KeyAction::Release, ..key }));
+        response.request_focus();
+    }
     let mods = ui.input(|input| terminal_mods(input.modifiers));
     let pointer = grid.pointer();
     // As in other terminals, Shift takes the mouse back from the program.
@@ -1130,11 +1282,14 @@ fn show_session_in_slot(
             )
         });
         let events = ui.input(|input| input.events.clone());
-        let events = if reconnecting {
+        let mut events = if reconnecting {
             events
         } else {
             with_typed_ahead(&mut dock.typed_ahead, dock.ready, events)
         };
+        if tray.modifiers != 0 && can_encode_input {
+            apply_shortcut_latch(&mut events, &mut tray);
+        }
         let ctx = ui.ctx().clone();
         encode_events_with_ime(
             grid,
@@ -1157,6 +1312,10 @@ fn show_session_in_slot(
         );
     } else {
         dock.held_keys.clear();
+    }
+
+    if mobile {
+        ui.ctx().data_mut(|data| data.insert_temp(shortcut_id, tray));
     }
 
     // Drive incremental terminal search while the inline find bar is open.
@@ -3075,6 +3234,17 @@ mod tests {
         assert_eq!(observes(&frame(&mut state, vec![])), 1);
         replay(&mut state);
         assert_eq!(typed(&frame(&mut state, vec![])), "ls");
+    }
+
+    #[cfg(hexu_ui_ghostty)]
+    #[test]
+    fn mobile_modifier_latches_apply_to_a_software_keyboard_commit_once() {
+        let mut tray = super::ShortcutTray { open: true, modifiers: crate::terminal::key_mods::CTRL };
+        let mut events = vec![egui::Event::Ime(egui::ImeEvent::Commit("c".into()))];
+        super::apply_shortcut_latch(&mut events, &mut tray);
+        assert!(matches!(&events[0], egui::Event::Ime(egui::ImeEvent::Commit(text)) if text.is_empty()));
+        assert!(matches!(&events[1], egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. } if modifiers.ctrl));
+        assert_eq!(tray.modifiers, 0);
     }
 
     #[cfg(hexu_ui_ghostty)]

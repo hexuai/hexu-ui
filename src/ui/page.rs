@@ -76,8 +76,8 @@ pub(super) fn paint_sheet(painter: &egui::Painter, p: &Palette, sheet: Rect, top
         win2k::paint_bevel(painter, sheet, win2k::FACE, Edge::Raised);
     } else if p.macos9 {
         crate::macos9::frame(painter, sheet, p.surface1, false);
-    } else if p.nextstep {
-        crate::nextstep::frame(painter, sheet, p.surface1, Edge::Raised);
+    } else if let Some(station) = p.workstation {
+        station.frame(painter, sheet, p.surface1, Edge::Raised);
     } else if p.winxp {
         let soft = if top == winxp::WINDOW { winxp::SURFACE_SOFT } else { top };
         let stops = [(0.0, top), (0.04, soft), (1.0, winxp::FACE)];
@@ -404,7 +404,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
             let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
             let show_composer = !state.is_split() || state.split_has_agent_pane();
             if show_composer {
-                let composer_fill = if p.macos9 || p.nextstep {
+                let composer_fill = if p.macos9 || p.workstation.is_some() {
                     p.surface_sidebar
                 } else if p.win2k {
                     win2k::FACE

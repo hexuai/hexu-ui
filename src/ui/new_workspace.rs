@@ -47,8 +47,10 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
     }
     let p = state.palette;
     let mut create = false;
+    // The sheet of Windows XP fades.
+    let fill = if p.winxp { egui::Color32::TRANSPARENT } else { p.surface0 };
     let composer = egui::Panel::bottom("hexu_new_composer_panel")
-        .frame(egui::Frame::new().fill(p.surface0))
+        .frame(egui::Frame::new().fill(fill))
         .show_separator_line(false)
         .show(ui, |ui| {
             super::turn_navigation::show_fork_context(ui, state, &p);
@@ -56,7 +58,7 @@ pub fn show_new_workspace(ui: &mut Ui, state: &mut AppState) -> f32 {
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(p.surface0))
+        .frame(egui::Frame::new().fill(fill))
         .show(ui, |ui| {
             let draft = &state.new_workspace;
             let terminal = state.launches_terminal();

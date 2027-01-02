@@ -310,6 +310,13 @@ impl AppState {
             self.show_toast(Toast::warning("This address cannot be opened").detail(raw_url));
             return;
         };
+        #[cfg(target_os = "ios")]
+        if url::Url::parse(&url).is_ok_and(|address| matches!(address.scheme(), "http" | "https")) {
+            if !crate::ios::open_web_url(&url, &self.palette) {
+                self.show_toast(Toast::warning("Could not present the browser"));
+            }
+            return;
+        }
         // Normal web links always use the default hexu-ui browser profile, never an isolated account profile.
         self.return_to_default_browser_profile();
         let ws_id = self

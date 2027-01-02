@@ -93,14 +93,10 @@ impl HexuUiWebApp {
         });
 
         let text_rendering = fastframe_text::detect();
-        let is_classic = theme_kind.has_classic_font();
-        let mut fonts = theme::fonts_of(is_classic);
+        let face = theme_kind.face();
+        let mut fonts = theme::fonts_of(face);
         mono_font::add_to(&mut fonts, mono_font::INCLUDED);
-        if is_classic {
-            win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
-        } else {
-            text_rendering.apply_to(&mut fonts);
-        }
+        face.rendering(&text_rendering).apply_to(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
         ui::accept_slow_clicks(&cc.egui_ctx);
 

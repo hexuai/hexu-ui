@@ -82,7 +82,7 @@ impl PlotTransform {
 
 /// Paints a theme-aware outer plot card frame.
 pub fn paint_plot_frame(painter: &Painter, p: &Palette, outer: Rect, focused: bool) {
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)

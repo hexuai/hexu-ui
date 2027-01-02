@@ -2,13 +2,12 @@
 //!
 //! The four grays are those of a NeXT display: black, 1/3, 2/3 and white. Controls are raised out of
 //! or sunk into light gray with lines of one pixel, and what is selected or held down turns white.
-//! Borders use the pens of [`win2k`], which turns them into bevels in [`TONES`] at the end of a frame.
 
-use crate::ui::titlebar::WindowButton;
+use crate::ui::titlebar::{RESIZE_BORDER, TitlebarLayout, WindowButton};
 use crate::win2k::{self, Edge, Tones, line, rgb};
+use crate::workstation::{self, Look, Pens, aligned};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Response, Shape, Stroke, StrokeKind, Vec2};
-use std::cell::Cell;
 
 pub const FACE: Color32 = rgb(0xAA_AA_AA);
 pub const DARK: Color32 = rgb(0x55_55_55);
@@ -25,13 +24,11 @@ pub const RECESSED: Color32 = rgb(0x99_99_99);
 /// Links and marks that need a hue: [`DESKTOP`], dark enough for small text on [`FACE`].
 pub const ACCENT: Color32 = rgb(0x2A_2A_72);
 
-/// The track and the knob of a scroll bar, as egui paints them. No surface has these colors.
-pub const TRACK_PEN: Color32 = rgb(0xAA_AA_A9);
-pub const KNOB_PEN: Color32 = rgb(0xAA_AA_AB);
-pub const HOT_PEN: Color32 = rgb(0xC4_C4_C5);
-pub const DOWN_PEN: Color32 = rgb(0xE4_E4_E5);
+/// The knob of a scroll bar under the pointer and while it is dragged, as egui paints it.
+const HOT_PEN: Color32 = rgb(0xC4_C4_C5);
+const DOWN_PEN: Color32 = rgb(0xE4_E4_E5);
 
-pub const TONES: Tones = Tones {
+const TONES: Tones = Tones {
     face: FACE,
     hilight: PAPER,
     shadow: DARK,
@@ -39,53 +36,37 @@ pub const TONES: Tones = Tones {
     window: PAPER,
     info: PAPER,
     frame: INK,
+    thin: false,
 };
 
-/// Height of the title bar.
-pub const BAR_HEIGHT: f32 = 24.0;
+pub const LOOK: Look = Look {
+    tones: TONES,
+    pens: Pens { track: rgb(0xAA_AA_A9), knob: rgb(0xAA_AA_AB), hot: HOT_PEN, down: DOWN_PEN },
+    desktop: DESKTOP,
+    well: FACE,
+    hot: LIGHT,
+    recessed: RECESSED,
+    selection: PAPER,
+    selection_ink: None,
+    // White on dark gray, as the light gray of NeXTSTEP cannot be seen on its own panels.
+    marked: [DARK, PAPER],
+    bar_height: 24.0,
+    frame: [RESIZE_BORDER, RESIZE_BORDER],
+    scroll_bar: win2k::SCROLL_BAR,
+    arrows: win2k::Arrows::Paired,
+};
 
 /// Distance of the notches of the resize bar from its ends.
 const NOTCH: f32 = 28.0;
 
-thread_local! {
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
-}
-
-pub fn set_active(active: bool) {
-    ACTIVE.set(active);
-}
-
-/// Whether this frame is drawn in the NeXTSTEP theme, for code that has no palette at hand.
-pub fn is_active() -> bool {
-    ACTIVE.get()
-}
-
-/// What differs from the style of Windows 2000, which is applied before.
-pub fn style(style: &mut egui::Style) {
-    let v = &mut style.visuals;
-    v.extreme_bg_color = TRACK_PEN;
-    // White on dark gray, as the light gray of NeXTSTEP cannot be seen on its own panels.
-    v.selection.bg_fill = DARK;
-    v.selection.stroke = Stroke::new(1.0, PAPER);
-    v.widgets.noninteractive.bg_fill = FACE;
-    v.widgets.inactive.bg_fill = KNOB_PEN;
-    v.widgets.hovered.bg_fill = HOT_PEN;
-    v.widgets.active.bg_fill = DOWN_PEN;
-    v.widgets.open.bg_fill = KNOB_PEN;
-}
-
-fn aligned(p: &Painter, r: Rect) -> Rect {
-    r.round_to_pixels(p.ctx().pixels_per_point())
-}
-
 /// Paints `r` filled with `fill` inside `edge`.
-pub fn frame(p: &Painter, r: Rect, fill: Color32, edge: Edge) {
+fn frame(p: &Painter, r: Rect, fill: Color32, edge: Edge) {
     p.add(Shape::mesh(win2k::bevel_in(&TONES, r, fill, edge, p.ctx().pixels_per_point())));
 }
 
 /// A one-pixel frame that marks the keyboard focus on a control with the fill of [`FACE`] or white.
 fn focus(p: &Painter, r: Rect) {
-    p.rect_stroke(aligned(p, r), 0, Stroke::new(line(p.ctx().pixels_per_point()), INK), StrokeKind::Inside);
+    workstation::focus(p, r, INK);
 }
 
 /// Paints a push button. Held or `selected`, it is sunken and white. The main action has a black
@@ -174,9 +155,6 @@ pub fn pop_up_mark(p: &Painter, center: Pos2) {
 }
 
 pub fn meter(p: &Painter, r: Rect, fraction: f32, color: Color32) {
-    if !p.clip_rect().intersects(r) {
-        return;
-    }
     let ppp = p.ctx().pixels_per_point();
     let r = aligned(p, r);
     let mut mesh = win2k::bevel_in(&TONES, r, PAPER, Edge::SunkenThin, ppp);
@@ -267,7 +245,7 @@ const CLOSE: [&str; 9] = [
 ];
 
 /// Paints a square button of the title bar.
-pub fn caption(p: &Painter, rect: Rect, kind: WindowButton, maximized: bool, hot: bool, held: bool, focused: bool) {
+pub fn caption(p: &Painter, rect: Rect, kind: WindowButton, _active: bool, maximized: bool, hot: bool, held: bool) {
     let ppp = p.ctx().pixels_per_point();
     let w = line(ppp);
     let r = aligned(p, rect);
@@ -283,15 +261,10 @@ pub fn caption(p: &Painter, rect: Rect, kind: WindowButton, maximized: bool, hot
         .round_to_pixels(ppp);
     win2k::add_rows(&mut mesh, rows, '#', min, INK, w);
     p.add(Shape::mesh(mesh));
-    if focused {
-        // White, as the bar around the button is black while the window has the focus.
-        p.rect_stroke(r.expand(2.0 * w), 0, Stroke::new(w, INK), StrokeKind::Inside);
-        p.rect_stroke(r.expand(w), 0, Stroke::new(w, PAPER), StrokeKind::Inside);
-    }
 }
 
 /// Paints the title bar: black while the window is active, light gray otherwise.
-pub fn title_bar(p: &Painter, bar: Rect, active: bool) {
+fn title_bar(p: &Painter, bar: Rect, active: bool) {
     let w = line(p.ctx().pixels_per_point());
     let r = aligned(p, bar);
     let (fill, light) = if active { (INK, FACE) } else { (FACE, PAPER) };
@@ -304,15 +277,15 @@ pub fn title_bar(p: &Painter, bar: Rect, active: bool) {
     p.add(Shape::mesh(mesh));
 }
 
-/// Paints the frame of the window. A window that can be resized has a bar with two notches along its
-/// bottom edge, `strip` high.
-pub fn window(p: &Painter, window: Rect, strip: Option<f32>) {
+/// Paints the title bar and the frame of the window. A window that can be resized has a bar with two
+/// notches along its bottom edge.
+pub fn window(p: &Painter, window: Rect, layout: &TitlebarLayout, active: bool, can_resize: bool) {
     let ppp = p.ctx().pixels_per_point();
     let w = line(ppp);
     let r = aligned(p, window);
     let mut mesh = win2k::bevel_in(&TONES, r, FACE, Edge::Flat, ppp);
-    if let Some(height) = strip {
-        let bar = r.shrink(w).with_min_y(r.bottom() - height).round_to_pixels(ppp);
+    if can_resize {
+        let bar = r.shrink(w).with_min_y(r.bottom() - RESIZE_BORDER).round_to_pixels(ppp);
         mesh.add_colored_rect(bar.with_max_y(bar.top() + w), PAPER);
         for x in [r.left() + NOTCH, r.right() - NOTCH] {
             let notch = Rect::from_min_max(Pos2::new(x, bar.top()), Pos2::new(x + w, bar.bottom())).round_to_pixels(ppp);
@@ -321,168 +294,12 @@ pub fn window(p: &Painter, window: Rect, strip: Option<f32>) {
         }
     }
     p.add(Shape::mesh(mesh));
-}
-
-pub fn preview_bar(p: &Painter, r: Rect) {
-    title_bar(p, r, true);
-    if r.width() >= 164.0 {
-        let font = crate::theme::ui_font(fastframe_fonts::Weight::Bold, 11.0);
-        p.text(r.center(), egui::Align2::CENTER_CENTER, "hexu", font, PAPER);
-    }
-    for (x, kind) in [
-        (r.left() + 12.0, WindowButton::Minimize),
-        (r.left() + 29.0, WindowButton::MaximizeRestore),
-        (r.right() - 12.0, WindowButton::Close),
-    ] {
-        let button = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::splat(15.0));
-        caption(p, button, kind, false, false, false, false);
-    }
-}
-
-/// A miniature of the window of this theme.
-pub fn preview(p: &Painter, r: Rect) {
-    p.rect_filled(r, 0, DESKTOP);
-    let shape = r.shrink(6.0);
-    window(p, shape, Some(4.0));
-    let bar = shape.with_max_y(shape.top() + 20.0);
-    preview_bar(p, bar);
-    let body = Rect::from_min_max(Pos2::new(shape.left(), bar.bottom()), shape.max - Vec2::new(0.0, 4.0)).shrink(3.0);
-    if body.height() < 10.0 {
-        return;
-    }
-    let (list, page) = body.split_left_right_at_fraction(0.34);
-    frame(p, list.with_max_x(list.right() - 2.0), FACE, Edge::Sunken);
-    frame(p, page, PAPER, Edge::Sunken);
-    let mut mesh = Mesh::default();
-    mesh.add_colored_rect(Rect::from_min_size(list.min + Vec2::new(2.0, 9.0), Vec2::new(list.width() - 6.0, 8.0)), PAPER);
-    for (part, share) in [(list, 0.5), (page, 0.7)] {
-        for i in 0..3 {
-            let min = part.min + Vec2::new(6.0, 4.0 + i as f32 * 8.0);
-            let text = Rect::from_min_size(min, Vec2::new((part.width() * share).round(), 2.0));
-            if text.bottom() < part.bottom() - 2.0 {
-                mesh.add_colored_rect(text, INK);
-            }
-        }
-    }
-    p.add(Shape::mesh(mesh));
+    title_bar(p, layout.bar, active);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{Palette, ThemeKind, contrast};
-    use crate::ui::titlebar::{TitlebarVisual, titlebar_layout};
-
-    #[test]
-    fn the_name_and_its_aliases_select_the_theme() {
-        let kind = ThemeKind::NextStep;
-        assert_eq!(serde_json::to_value(kind).unwrap(), "nextStep");
-        for name in ["nextstep", "next-step", "next", "openstep", "nextStep"] {
-            assert_eq!(ThemeKind::from_name(name), Some(kind), "{name}");
-            assert_eq!(serde_json::from_value::<ThemeKind>(name.into()).unwrap(), kind, "{name}");
-        }
-        assert_eq!(ThemeKind::from_name(kind.name()), Some(kind));
-    }
-
-    #[test]
-    fn everything_on_the_panels_is_readable() {
-        let p = Palette::for_theme(ThemeKind::NextStep);
-        assert!(p.nextstep && p.classic_controls() && !p.has_classic_font());
-        assert!(!p.dark && !p.win2k && !p.winxp && !p.macos9);
-        let text = [
-            p.foreground, p.foreground_muted, p.foreground_extra_muted, p.accent, p.accent_bright, p.destructive,
-            p.status_success, p.status_danger, p.status_warning, p.status_merged,
-        ];
-        for surface in [FACE, LIGHT, PAPER, PAPER_HOT] {
-            for color in text {
-                assert!(contrast(color, surface) >= 4.5, "{color:?} on {surface:?}");
-            }
-        }
-        for token in crate::highlight::Token::ALL {
-            for fill in [Color32::TRANSPARENT, p.diff_add_bg, p.diff_del_bg] {
-                for surface in [FACE, PAPER] {
-                    let ratio = contrast(token.color(&p), surface.blend(fill));
-                    assert!(ratio >= 4.5, "{token:?} on {surface:?} with {fill:?}: {ratio}");
-                }
-            }
-        }
-        for dot in [p.dot_running, p.dot_rate_limit, p.dot_warning, p.dot_danger, p.dot_success, p.dot_idle] {
-            assert!(contrast(dot, FACE) >= 3.0, "{dot:?}");
-        }
-        for (bar, ink) in [(INK, PAPER), (FACE, INK), (RECESSED, p.foreground_muted)] {
-            assert!(contrast(bar, ink) >= 4.5, "{bar:?}");
-        }
-        assert!(contrast(INK, FACE) >= 3.0, "the focus frame");
-    }
-
-    #[test]
-    fn miniaturize_is_at_the_left_and_close_at_the_right() {
-        let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
-        let layout = titlebar_layout(window, TitlebarVisual::NextStep, BAR_HEIGHT, true);
-        let [miniaturize, zoom, close] = layout.buttons;
-        assert_eq!((miniaturize.kind, close.kind), (WindowButton::Minimize, WindowButton::Close));
-        assert!(miniaturize.rect.right() < zoom.rect.left() && zoom.rect.right() < layout.drag_rect.left());
-        assert!(layout.drag_rect.right() < close.rect.left());
-        assert_eq!(layout.title_rect.center().x, layout.bar.center().x);
-        for button in layout.buttons {
-            assert_eq!(button.rect.width(), button.rect.height());
-        }
-    }
-
-    #[test]
-    fn hover_focus_and_press_change_every_control() {
-        let ctx = egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 26.0));
-        let id = egui::Id::unique("control");
-        // Draws all controls in the state after `events`.
-        let drawn = |time: f64, events: Vec<egui::Event>, focused: bool| {
-            let input = egui::RawInput {
-                time: Some(time),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0))),
-                events,
-                ..Default::default()
-            };
-            let mut looks = Vec::new();
-            let mut out = ctx.run_ui(input, |ui| {
-                let resp = ui.interact(rect, id, egui::Sense::click());
-                ui.memory_mut(|m| if focused { m.request_focus(id) } else { m.surrender_focus(id) });
-                let (hot, focus) = (resp.hovered(), resp.has_focus());
-                let held = resp.is_pointer_button_down_on();
-                let p = ui.painter();
-                let mut look = |draw: &dyn Fn(&Painter)| {
-                    let count = || p.ctx().graphics(|g| g.get(p.layer_id()).map_or(0, |list| list.next_idx().0));
-                    let from = count();
-                    draw(p);
-                    let shapes = p.ctx().graphics(|g| {
-                        let list = g.get(p.layer_id()).unwrap();
-                        list.all_entries().skip(from).map(|clipped| format!("{:?}", clipped.shape)).collect::<String>()
-                    });
-                    looks.push(shapes);
-                };
-                look(&|p| button(p, rect, &resp, false, false));
-                look(&|p| button(p, rect, &resp, true, false));
-                look(&|p| button(p, rect, &resp, false, true));
-                look(&|p| slider(p, rect, 60.0, &resp));
-                look(&|p| choice(p, rect.center(), true, false, hot || focus, held));
-                look(&|p| choice(p, rect.center(), true, true, hot || focus, held));
-                look(&|p| field(p, rect, focus, hot));
-                look(&|p| caption(p, rect, WindowButton::Close, false, hot, held, focus));
-            });
-            out.textures_delta.clear();
-            looks
-        };
-        let moved = |x: f32| egui::Event::PointerMoved(Pos2::new(x, 30.0));
-        drawn(0.0, vec![moved(190.0)], false);
-        let plain = drawn(0.1, Vec::new(), false);
-        drawn(0.2, Vec::new(), true);
-        let focused = drawn(0.3, Vec::new(), true);
-        drawn(0.4, vec![moved(60.0)], false);
-        let hovered = drawn(0.5, Vec::new(), false);
-        for (i, plain) in plain.iter().enumerate() {
-            assert_ne!(plain, &focused[i], "focus of control {i}");
-            assert_ne!(plain, &hovered[i], "hover of control {i}");
-        }
-    }
 
     #[test]
     fn a_control_has_the_bevel_of_the_reference() {

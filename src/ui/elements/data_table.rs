@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &DataTableSpec) -> ElementEvent 
     let col_widths = compute_column_widths(&spec, avail_w);
     let mut event = ElementEvent::None;
 
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)

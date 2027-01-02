@@ -1,5 +1,8 @@
 //! Embedding API of the iOS app, which is a separate repository. The app implements [`Host`].
 
+mod watch;
+pub use watch::{WatchItem, WatchRequest, WatchSnapshot, set_watch_enabled, submit_watch_action};
+
 use crate::native_app::{HexuApp, StartupPreload};
 use crate::{
     config::AppConfig,
@@ -28,11 +31,35 @@ pub enum ConnectionStatus {
     Cancelled = 6,
 }
 
+#[derive(Clone, Copy)]
+pub enum TerminalLatch {
+    ToggleControl,
+    ToggleAlt,
+    Reset,
+    Consume,
+}
+
 /// What the UI asks of the app.
 pub trait Host: Send + Sync {
     /// `view` is the `UIView` that the UI draws in. It lives as long as the window.
     fn attach_view(&self, view: *mut c_void);
     fn show_connection(&self);
+    /// Present a web page with the active app palette.
+    fn open_web_url(&self, _url: &str, _bar_rgb: u32, _control_rgb: u32, _dark: bool) -> bool {
+        false
+    }
+    fn terminal_latch(&self, _pending: (bool, bool), _action: TerminalLatch) -> Option<(bool, bool)> {
+        None
+    }
+    /// Resolve the native viewport using the host's shared geometry policy, when available.
+    fn adaptive_navigation(&self, _size: [u32; 2], _hinge: Option<[u32; 2]>) -> Option<[u32; 2]> {
+        None
+    }
+    fn project_watch_request(&self, _request: WatchRequest<'_>) -> Option<WatchItem> {
+        None
+    }
+    fn publish_watch_snapshot(&self, _snapshot: &WatchSnapshot) {}
+    fn watch_action_result(&self, _token: u32, _accepted: bool) {}
     /// Reports connection attempt transitions to the native SwiftUI shell.
     fn connection_changed(&self, _attempt: u64, _status: ConnectionStatus) {}
     /// Top, left, bottom and right, in points. `None` before the view has a window.
@@ -78,6 +105,7 @@ static TRACKER: Mutex<ConnectionTracker> = Mutex::new(ConnectionTracker {
     last_status: None,
 });
 static KEYBOARD_HEIGHT: AtomicU32 = AtomicU32::new(0);
+static FOLD_HINGE: Mutex<Option<[f32; 2]>> = Mutex::new(None);
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
 
 /// Runs the UI on the main thread. Call it once: a later `host` is ignored.
@@ -199,13 +227,42 @@ fn notify_connection(attempt: u64, status: ConnectionStatus) {
     }
 }
 
+#[cfg(hexu_ui_ghostty)]
+pub(crate) fn terminal_latch(pending: (bool, bool), action: TerminalLatch) -> Option<(bool, bool)> {
+    HOST.get()?.terminal_latch(pending, action)
+}
+
+pub(crate) fn adaptive_navigation(size: [u32; 2], hinge: Option<[u32; 2]>) -> Option<[u32; 2]> {
+    HOST.get()?.adaptive_navigation(size, hinge)
+}
+
+/// Re-evaluate the layout after native coordinate space changes.
+pub fn viewport_changed() {
+    repaint();
+}
+
+pub(crate) fn open_web_url(url: &str, palette: &crate::theme::Palette) -> bool {
+    let bar = palette.surface_sidebar;
+    let control = palette.accent;
+    let bar_rgb = u32::from_be_bytes([0, bar.r(), bar.g(), bar.b()]);
+    let control_rgb = u32::from_be_bytes([0, control.r(), control.g(), control.b()]);
+    HOST.get().is_some_and(|host| host.open_web_url(url, bar_rgb, control_rgb, palette.dark))
+}
+
 pub(crate) fn show_connection() {
     if let Some(host) = HOST.get() {
         host.show_connection();
     }
 }
 
+/// Reports a vertical display feature in viewport points. Pass `None` when unfolded flat.
+pub fn set_fold_hinge(hinge: Option<[f32; 2]>) {
+    *FOLD_HINGE.lock().unwrap_or_else(|error| error.into_inner()) = hinge;
+    repaint();
+}
+
 pub(crate) fn poll(state: &mut AppState) {
+    state.fold_hinge = *FOLD_HINGE.lock().unwrap_or_else(|error| error.into_inner());
     let (action, active_attempt, last_status) = {
         let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
         let action = tracker.pending.take();
@@ -242,6 +299,8 @@ pub(crate) fn poll(state: &mut AppState) {
             }
         }
     }
+
+    watch::poll(state, active_attempt);
 
     if active_attempt == 0 {
         return;

@@ -158,6 +158,10 @@ mod tokyo_night;
 mod catppuccin;
 mod high_contrast;
 mod nextstep;
+mod workstation;
+mod kde2;
+mod cde;
+mod beos;
 mod eink;
 mod win2k;
 mod winxp;
@@ -211,11 +215,7 @@ fn load_fonts(
     pixels_per_point: f32,
 ) -> StartupFonts {
     use fastframe_fonts::Weight;
-    if theme.has_classic_font() {
-        win2k::text_rendering(text_rendering).apply_to(&mut definitions);
-    } else {
-        text_rendering.apply_to(&mut definitions);
-    }
+    theme.face().rendering(text_rendering).apply_to(&mut definitions);
     let ctx = egui::Context::default();
     ctx.set_fonts(definitions.clone());
     theme::apply_theme(&ctx, theme, text_rendering);
@@ -244,7 +244,7 @@ impl StartupPreload {
     /// `eframe`'s window and GPU initialization.
     pub(crate) fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind, pixels_per_point: f32) -> Self {
         let ui_font_size = config.ui_font_size;
-        let is_classic = theme.has_classic_font();
+        let face = theme.face();
         let font_config = config.clone();
         let (kept_tx, kept_rx) = crossbeam_channel::bounded(1);
         let (text_tx, text_rx) = crossbeam_channel::bounded(1);
@@ -253,7 +253,7 @@ impl StartupPreload {
             .name("hexu-ui-init-fonts".into())
             .spawn(move || {
                 // The first frame waits for these, so not at a lower priority.
-                let kept = if is_classic { None } else { font_cache::load() };
+                let kept = if face == theme::Face::Standard { font_cache::load() } else { None };
                 let _ = kept_tx.send(kept.as_ref().map(|(kept, _)| kept.rendering()));
                 let (kept, found) = match kept {
                     Some((kept, fonts)) => (Some(kept), fonts),
@@ -263,13 +263,13 @@ impl StartupPreload {
                         let _ = std::thread::Builder::new().name("hexu-ui-init-face".into()).spawn(|| {
                             fastframe_fonts::FontSetup::default().system_fallbacks(false).definitions()
                         });
-                        (None, theme::fonts_of(is_classic))
+                        (None, theme::fonts_of(face))
                     }
                 };
                 let mut fonts = found.clone();
                 mono_font::add_to(&mut fonts, &font_config.mono_font);
                 let text_rendering = text_rx.recv().unwrap_or_else(|_| fastframe_text::detect());
-                let is_new = kept.is_none() && !is_classic;
+                let is_new = kept.is_none() && face == theme::Face::Standard;
                 let loaded = load_fonts(fonts, theme, &text_rendering, &font_config, pixels_per_point);
                 let _ = fonts_tx.send(StartupFonts { kept, ..loaded });
                 if is_new {
