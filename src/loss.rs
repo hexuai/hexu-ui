@@ -285,6 +285,7 @@ impl AppState {
             }
         }
         self.background_work.insert(agent_id, items);
+        self.changes.pane(crate::pane::Pane::Conversation);
     }
 
     /// Leaves a tab open whose background work could not be listed, as it could not be stopped.

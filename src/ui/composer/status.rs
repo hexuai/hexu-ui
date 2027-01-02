@@ -183,7 +183,7 @@ pub(super) fn show_status_pills(
     }
 
     let background = state.agents.get(agent_id).map_or(0, |a| a.snapshot.background_tasks());
-    if background > 0 {
+    if background > 0 && !in_overview {
         if let Some(bg_action) = show_background_work(ui, state, p, agent_id, background) {
             action = Some(bg_action);
         }

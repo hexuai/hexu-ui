@@ -103,6 +103,7 @@ enum Command {
     AnswerRequest { allow: bool },
     ToggleFocus,
     ToggleOverview,
+    ToggleActivityInspector,
     CycleTheme,
     ToggleZen,
     Density(DensityPreset),
@@ -252,7 +253,7 @@ impl Menu {
                 &[Command::Restart],
             ],
             Self::View => &[
-                &[Command::ToggleSidebar, Command::ToggleExplorer, Command::ToggleOverview, Command::ToggleFocus, Command::ToggleZen],
+                &[Command::ToggleSidebar, Command::ToggleExplorer, Command::ToggleOverview, Command::ToggleActivityInspector, Command::ToggleFocus, Command::ToggleZen],
                 &[Command::ZoomIn, Command::ZoomOut, Command::ZoomReset],
                 &[Command::CycleTheme, Command::ToggleHud, Command::Refresh],
             ],
@@ -307,7 +308,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 89] = [
+    const ALL: [Self; 90] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -379,6 +380,7 @@ impl Command {
         Self::Find,
         Self::ToggleFocus,
         Self::ToggleOverview,
+        Self::ToggleActivityInspector,
         Self::CycleTheme,
         Self::ToggleZen,
         Self::Density(DensityPreset::Compact),
@@ -495,6 +497,7 @@ impl Command {
                 state.selected_workspace_id.is_some() && !state.closed_tabs.is_empty()
             }
             Self::CopyWorkspacePath => state.selected_directory().is_some(),
+            Self::ToggleActivityInspector => super::activity_inspector::command_target(state).is_some(),
             Self::ToggleOverview => {
                 state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some()
             }
@@ -601,6 +604,7 @@ impl Command {
             Self::AnswerRequest { allow: false } => "Deny the waiting request",
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
+            Self::ToggleActivityInspector => "Activity inspector",
             Self::CycleTheme => "Cycle theme",
             Self::ToggleZen => "Zen Mode",
             Self::Density(DensityPreset::Compact) => "Layout density: compact",
@@ -712,6 +716,7 @@ impl Command {
             Self::AnswerRequest { allow: false } => "reject refuse permission no",
             Self::ToggleFocus => "distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
+            Self::ToggleActivityInspector => "session activity logs tool results metrics background jobs",
             Self::CycleTheme => "appearance colors dark light next",
             Self::ToggleZen => "calm focus low dopamine greyscale grayscale monochrome colors animations motion effects",
             Self::Density(_) => "spacing padding row height",
@@ -810,6 +815,7 @@ impl Command {
             Self::AnswerRequest { allow: false } => Icon::CircleX,
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
+            Self::ToggleActivityInspector => Icon::Activity,
             Self::CycleTheme => Icon::Palette,
             Self::ToggleZen => Icon::Leaf,
             Self::Density(_) => Icon::ListChevronsDownUp,
@@ -3952,6 +3958,12 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.answer_approval(allow, ctx.input(|i| i.time));
         }
         Command::ToggleFocus => state.focus_mode = !state.focus_mode,
+        Command::ToggleActivityInspector => {
+            if let Some((pane, id)) = super::activity_inspector::command_target(state) {
+                let id = id.to_owned();
+                super::activity_inspector::toggle(ctx, state, pane, &id);
+            }
+        }
         Command::ToggleOverview => {
             let open = super::overview::is_open(state);
             super::overview::set_open(state, !open);

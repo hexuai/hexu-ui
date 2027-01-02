@@ -67,7 +67,9 @@ pub fn show_timeline_for(
     if is_active_pane {
         state.find.clear_scrolled();
     }
-    if crate::ui::activity_inspector::show(ui, state, &agent_id, pane_id) {
+    let overview_shown =
+        pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
+    if crate::ui::activity_inspector::show(ui, state, &agent_id, pane_id, overview_shown) {
         return;
     }
     find::prepare(state, &agent_id);
@@ -80,8 +82,6 @@ pub fn show_timeline_for(
     let quiet_secs = running
         .then(|| state.agent_quiet_secs(&agent_id, state.frame_now_secs))
         .flatten();
-    let overview_shown =
-        pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
     let fork_turn = crate::ui::turn_navigation::can_fork(state, &agent_id);
     let message_slot = crate::plugin_slots::items(&state.config, &state.aot_plugins, crate::plugin_slots::Slot::Message);
     let timeline = state.timelines.get_mut(&agent_id);

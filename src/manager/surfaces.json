@@ -381,6 +381,7 @@
     "ui/command_center::Command": {
       "CopyWorkspacePath": "Copies to the clipboard. Manager reads the value itself.",
       "FocusComposer": "Moves the keyboard focus of the user.",
+      "ToggleActivityInspector": "Opens the local live activity feed, which may contain private session output.",
       "LocalDaemonStart": "Stops or replaces the service that runs every agent, Manager included.",
       "LocalDaemonStop": "Stops or replaces the service that runs every agent, Manager included.",
       "LocalDaemonRestart": "Stops or replaces the service that runs every agent, Manager included.",
@@ -433,7 +434,8 @@
     }
   },
   "PAGE_CONTROLS": {
-    "ui/activity_inspector::Action": "manager_agent_manage and manager_builtin_action stop agents and their jobs.",
+    "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed selection and details stay in the local window.",
+    "ui/activity_inspector::JobAction": "manager_builtin_action lists and stops background jobs.",
     "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",
     "ui/command_center::Menu": "Groups of Command, which is checked.",
     "ui/command_center::Page": "Each page is an ActiveView, which is checked.",
@@ -454,7 +456,7 @@
     "ui/explorer::ChangeTreeAction": "Folds and selects files. FileAction is checked.",
     "ui/explorer::TabAction": "manager_views_action explorer and manager_layout_action.",
     "ui/manager_dictation::ContextAction": "Attachments of a spoken request to Manager itself.",
-    "ui/overview::Action": "manager_builtin_action clears progress and controls goals.",
+    "ui/overview::Action": "manager_builtin_action clears progress, controls goals, and reads and stops background jobs. The Activity inspector shortcut opens a local feed.",
     "ui/plugins::AccountAction": "manager_subscriptions_action. Signing in needs the user.",
     "ui/plugins::AliasAction": "manager_builtin_action edits aliases.",
     "ui/plugins::BoardAction": "manager_workspace_action, manager_agent_manage and manager_terminal_action.",

@@ -22,6 +22,8 @@ use crate::ui::widgets::{
     paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, pointer_in, row_galley_top, tooltip,
 };
 use crate::win2k;
+
+use super::activity_inspector::{self, JobAction};
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 use std::hash::{Hash, Hasher};
@@ -91,6 +93,8 @@ pub fn is_shown(state: &AppState, width: f32) -> bool {
 
 enum Action {
     Close,
+    Inspector,
+    Jobs(JobAction),
     ClearProgress,
     GoalCommand(GoalCommand),
     ClearGoal,
@@ -126,6 +130,18 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     let Some(agent_id) = state.selected_agent_id.clone() else {
         return;
     };
+    let jobs = state.agents.get(&agent_id).map_or(0, |a| a.snapshot.background_tasks());
+    let requests = card_id().with((&agent_id, "requested-jobs"));
+    let can_read = activity_inspector::reads_jobs(state);
+    let requested = ui.data(|d| d.get_temp::<usize>(requests));
+    if !can_read || jobs == 0 {
+        ui.data_mut(|d| d.remove::<usize>(requests));
+    } else if requested != Some(jobs) {
+        ui.data_mut(|d| d.insert_temp(requests, jobs));
+        if !state.background_work.contains_key(&agent_id) {
+            state.list_background_work(&agent_id);
+        }
+    }
     let p = state.palette;
     let floating = floats(state.config.content_width, view.width());
     let area = card_area(view);
@@ -137,6 +153,9 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     let mut key = FxHasher::default();
     agent_id.hash(&mut key);
     floating.hash(&mut key);
+    jobs.hash(&mut key);
+    can_read.hash(&mut key);
+    activity_inspector::target(ui.ctx()).hash(&mut key);
     prev_height.to_bits().hash(&mut key);
     state.agent_goal(&agent_id).hash(&mut key);
     let part = pane::Part { place: area, key: key.finish(), ..pane::Part::new(Pane::Conversation, id) };
@@ -191,6 +210,8 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     }
     match action {
         Some(Action::Close) => set_open(state, false),
+        Some(Action::Inspector) => activity_inspector::toggle(ui.ctx(), state, None, &agent_id),
+        Some(Action::Jobs(action)) => action.apply(state, &agent_id),
         Some(Action::ClearProgress) => state.clear_agent_progress(&agent_id),
         Some(Action::GoalCommand(cmd)) => {
             state.send_goal_command(&agent_id, cmd);
@@ -250,6 +271,19 @@ fn show_sections(
         let label = state.cua_tab_title();
         if link_row(ui, p, Icon::Monitor, &label, (0, 0)) {
             *action = Some(Action::Desktop);
+        }
+    }
+
+    let jobs = state.agents.get(agent_id).map_or(0, |a| a.snapshot.background_tasks());
+    let inspecting = activity_inspector::target(ui.ctx()).is_some_and(|(pane, id)| pane.is_none() && id == agent_id);
+    let label = if inspecting { "Back to conversation" } else { "Activity inspector" };
+    if link_row_with_count(ui, p, Icon::Activity, label, (0, 0), jobs) {
+        *action = Some(Action::Inspector);
+    }
+    if jobs > 0 {
+        menu_separator(ui, p);
+        if let Some(jobs) = activity_inspector::show_jobs(ui, state, p, agent_id, jobs, 3.0) {
+            *action = Some(Action::Jobs(jobs));
         }
     }
 
@@ -636,6 +670,10 @@ fn more(ui: &mut Ui, p: &Palette, count: usize) {
 }
 
 fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, usize)) -> bool {
+    link_row_with_count(ui, p, icon, label, stats, 0)
+}
+
+fn link_row_with_count(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, usize), count: usize) -> bool {
     let has_changes = stats != (0, 0);
     let strip_space = if has_changes { 10.0 } else { 0.0 };
     let size = Vec2::new(ui.available_width(), menu_row_height() + strip_space);
@@ -646,7 +684,19 @@ fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, us
     let color = if hot { p.foreground } else { p.foreground_muted };
     paint_icon(ui, icon, Pos2::new(rect.left() + 15.0, cy), 14.0, color);
     let right = rect.right() - 8.0;
-    let taken = paint_diff_stats(ui, p, right, cy, stats);
+    let taken = if count > 0 {
+        let count = count.to_string();
+        let font = ui_font(Weight::Medium, 11.0);
+        let galley = ui.painter().layout_no_wrap(count, font, p.foreground_muted);
+        let width = galley.size().x + 12.0;
+        let badge = Rect::from_center_size(Pos2::new(right - width / 2.0, cy), Vec2::new(width, ui_row(18.0)));
+        ui.painter().rect_stroke(badge, 5, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        let at = Pos2::new(badge.left() + 6.0, row_galley_top(ui.painter(), cy, &galley));
+        ui.painter().galley(at, galley, p.foreground_muted);
+        width + 8.0
+    } else {
+        paint_diff_stats(ui, p, right, cy, stats)
+    };
     let left = rect.left() + 30.0;
     let font = ui_font(Weight::Regular, 13.0);
     paint_truncated_text(ui.painter(), left, cy, right - taken - left, label, font, p.foreground);
@@ -660,6 +710,8 @@ fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, us
     resp.widget_info(|| {
         let label = if has_changes {
             format!("{label}, {} lines added, {} lines removed", stats.0, stats.1)
+        } else if count > 0 {
+            format!("{label}, {count} running background jobs")
         } else {
             label.to_owned()
         };
@@ -754,6 +806,31 @@ mod tests {
         assert!(!is_open(&state));
         fit(&mut state, 800.0);
         assert!(!is_open(&state), "it does not come back by itself");
+    }
+
+    #[test]
+    fn overview_only_shows_background_jobs_when_running() {
+        use crate::protocol::BackgroundWorkSummary;
+        use crate::theme::ThemeKind;
+
+        for dark in [false, true] {
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            state.palette = Palette::for_theme_resolved(ThemeKind::Auto, dark);
+            let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 640.0));
+            for count in [0, 2] {
+                state.agents.get_mut("agent-0").unwrap().snapshot.background_work =
+                    Some(BackgroundWorkSummary { count, running_count: Some(count) });
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(view), ..Default::default() }, |ui| {
+                    show_overview(ui, &mut state, view);
+                });
+                let painted = |label: &str| out.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)
+                });
+                assert!(painted("Activity inspector"));
+                assert_eq!(painted("Background jobs · 2 running"), count > 0);
+                out.textures_delta.clear();
+            }
+        }
     }
 
     #[test]
