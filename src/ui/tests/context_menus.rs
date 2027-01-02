@@ -18,6 +18,7 @@ fn connect(state: &mut AppState) -> UnboundedReceiver<UiCommand> {
         checkout_discard_changes: true,
         workspace_mark_unread: true,
         agent_workspace_move: true,
+        agent_workspace_move_target: true,
         ..Default::default()
     };
     state.connection = ConnectionState::Connected(ServerInfo { features, ..Default::default() });
@@ -29,7 +30,7 @@ fn asks(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<Ask> {
         .filter_map(|cmd| match cmd {
             UiCommand::Ask(
                 ask @ (Ask::ReloadAgent { .. }
-                | Ask::MoveToOwnWorkspace { .. }
+                | Ask::MoveAgent { .. }
                 | Ask::MarkWorkspaceRead { .. }
                 | Ask::MarkWorkspaceUnread { .. }
                 | Ask::ChangeFile { .. }),
@@ -136,7 +137,7 @@ fn an_agent_tab_offers_a_workspace_of_its_own_only_when_it_can_move() {
     let at = place(&ctx, &mut state, "Second");
     assert!(has(&open_menu(&ctx, &mut state, at), MOVE));
     pick(&ctx, &mut state, MOVE);
-    assert_eq!(asks(&mut sent), [Ask::MoveToOwnWorkspace { agent_id: ids[1].clone() }]);
+    assert_eq!(asks(&mut sent), [Ask::MoveAgent { agent_id: ids[1].clone(), workspace_id: None }]);
 
     let ConnectionState::Connected(info) = &mut state.connection else { unreachable!() };
     info.features.agent_workspace_move = false;
@@ -150,6 +151,44 @@ fn an_agent_tab_offers_a_workspace_of_its_own_only_when_it_can_move() {
     state.rebuild_sorted_agents();
     assert!(!state.can_move_to_own_workspace(&ids[1]), "a subagent stays with its parent");
     assert!(!state.can_move_to_own_workspace(&ids[0]), "only its own subagent is left with it");
+}
+
+#[test]
+fn an_agent_tab_offers_the_workspaces_with_its_project_and_folder() {
+    const MOVE: &str = "Move to workspace";
+    let (ctx, mut state) = state_with_tabs(1);
+    state.config.animate_interface = false;
+    state.show_left_sidebar = false;
+    let mut sent = connect(&mut state);
+    let id = state.workspace_tabs().remove(0);
+    for (workspace, project, folder) in
+        [("here", "p", "/app"), ("Beside", "p", "/app"), ("Worktree", "p", "/app-fix"), ("Foreign", "q", "/app")]
+    {
+        let ws = crate::protocol::WorkspaceDescriptor {
+            id: workspace.into(), name: workspace.into(), project_id: Some(project.into()),
+            workspace_directory: Some(folder.into()), ..Default::default()
+        };
+        state.workspaces.insert(workspace.into(), ws);
+    }
+    let snapshot = &mut state.agents.get_mut(&id).unwrap().snapshot;
+    snapshot.title = Some("Mover".into());
+    snapshot.workspace_id = Some("here".into());
+    state.rebuild_sorted_agents();
+    state.select_agent(id.clone());
+    let at = place(&ctx, &mut state, "Mover");
+    let labels = open_menu(&ctx, &mut state, at);
+    assert!(has(&labels, MOVE) && !has(&labels, "Move to own workspace"), "{labels:?}");
+    pick(&ctx, &mut state, MOVE);
+    let labels: Vec<_> = texts(&ctx, &mut state).into_iter().map(|(text, _)| text).collect();
+    assert!(has(&labels, "Beside") && !has(&labels, "Worktree") && !has(&labels, "Foreign"), "{labels:?}");
+    assert!(labels.iter().any(|text| text.starts_with("Workspaces with another folder")), "{labels:?}");
+    pick(&ctx, &mut state, "Beside");
+    assert_eq!(asks(&mut sent), [Ask::MoveAgent { agent_id: id.clone(), workspace_id: Some("Beside".into()) }]);
+
+    let ConnectionState::Connected(info) = &mut state.connection else { unreachable!() };
+    info.features.agent_workspace_move_target = false;
+    let labels = open_menu(&ctx, &mut state, at);
+    assert!(has(&labels, "Copy ID") && !has(&labels, MOVE), "this daemon would create a workspace: {labels:?}");
 }
 
 #[test]

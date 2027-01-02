@@ -147,9 +147,14 @@ impl Ask {
                 "title": name,
             }),
             Self::ReloadAgent { agent_id } => return crate::protocol::build_reload_agent(request_id, agent_id),
-            Self::MoveToOwnWorkspace { agent_id } => json!({
+            Self::MoveAgent { agent_id, workspace_id: None } => json!({
                 "type": "agent.workspace.move.request",
                 "agentId": agent_id,
+            }),
+            Self::MoveAgent { agent_id, workspace_id: Some(target) } => json!({
+                "type": "agent.workspace.move.request",
+                "agentId": agent_id,
+                "targetWorkspaceId": target,
             }),
             Self::MarkWorkspaceRead { workspace_id } => json!({
                 "type": "workspace.clear_attention.request",
@@ -430,8 +435,12 @@ mod tests {
             json!({ "type": "refresh_agent_request", "requestId": "r1", "agentId": "a" })
         );
         assert_eq!(
-            sent(&Ask::MoveToOwnWorkspace { agent_id: "a".into() }),
+            sent(&Ask::MoveAgent { agent_id: "a".into(), workspace_id: None }),
             json!({ "type": "agent.workspace.move.request", "requestId": "r1", "agentId": "a" })
+        );
+        assert_eq!(
+            sent(&Ask::MoveAgent { agent_id: "a".into(), workspace_id: Some("w".into()) }),
+            json!({ "type": "agent.workspace.move.request", "requestId": "r1", "agentId": "a", "targetWorkspaceId": "w" })
         );
         assert_eq!(
             sent(&Ask::MarkWorkspaceRead { workspace_id: "w".into() }),

@@ -3,7 +3,7 @@ mod tests;
 
 use super::{ActiveView, AppState, reading_key};
 use crate::display::plural;
-use crate::protocol::{AgentSnapshot, AgentStatus};
+use crate::protocol::{AgentSnapshot, AgentStatus, WorkspaceDescriptor};
 use crate::session::forget;
 use crate::tabs_layout::{PaneContent, TabGroupColor};
 use crate::toast::Toast;
@@ -186,13 +186,32 @@ impl AppState {
     /// which stays with its parent, and an agent that has its workspace to itself.
     pub(crate) fn can_move_to_own_workspace(&self, id: &str) -> bool {
         self.features().agent_workspace_move
-            && self.pinned_manager_agent() != Some(id)
-            && !self.is_panel_managed_agent(id)
-            && self.agents.get(id).is_some_and(|agent| {
-                crate::subagents::parent_id(&agent.snapshot).is_none()
-                    && agent.snapshot.workspace_id.as_deref()
-                        .is_some_and(|workspace| self.agents_in(workspace).iter().any(|other| other != id))
-            })
+            && self.workspace_to_leave(id)
+                .is_some_and(|workspace| self.agents_in(workspace).iter().any(|other| other != id))
+    }
+
+    /// The workspace of an agent that the daemon lets leave it.
+    fn workspace_to_leave(&self, id: &str) -> Option<&str> {
+        if self.pinned_manager_agent() == Some(id) || self.is_panel_managed_agent(id) {
+            return None;
+        }
+        let agent = &self.agents.get(id)?.snapshot;
+        agent.workspace_id.as_deref().filter(|_| crate::subagents::parent_id(agent).is_none())
+    }
+
+    /// The other workspaces of the project that an agent can move to, by name, and whether there are
+    /// more with another folder. The process of an agent cannot leave its folder.
+    pub(crate) fn workspaces_to_move_to(&self, id: &str) -> (Vec<&WorkspaceDescriptor>, bool) {
+        let from = self.workspace_to_leave(id).and_then(|workspace| self.workspaces.get(workspace));
+        let Some(from) = from.filter(|_| self.features().agent_workspace_move_target) else {
+            return Default::default();
+        };
+        let (mut here, elsewhere): (Vec<_>, Vec<_>) = self.workspaces.values()
+            .filter(|ws| ws.id != from.id && ws.project_id == from.project_id)
+            .filter(|ws| ws.background != Some(true) && ws.archiving_at.is_none())
+            .partition(|ws| ws.directory() == from.directory());
+        here.sort_by_key(|ws| (ws.display_name().to_lowercase(), &ws.id));
+        (here, !elsewhere.is_empty())
     }
 
     /// Takes an agent that moved to another workspace out of the tabs and panes of the one it left.

@@ -474,7 +474,7 @@ impl AppState {
                 }
                 Err(reason) => self.show_toast(Toast::failed("Agent not reloaded").detail(reason)),
             },
-            Ask::MoveToOwnWorkspace { agent_id } => match output {
+            Ask::MoveAgent { agent_id, .. } => match output {
                 // A split shows it next to the tabs it left.
                 Ok(_) if self.agents.contains_key(&agent_id) => self.unsplit_all(Some(agent_id)),
                 Ok(_) => {}

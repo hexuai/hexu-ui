@@ -60,6 +60,9 @@ pub struct ServerFeatures {
     pub agent_detach: bool,
     #[serde(default)]
     pub agent_workspace_move: bool,
+    /// Without this the daemon creates a workspace even if the request names one.
+    #[serde(default)]
+    pub agent_workspace_move_target: bool,
     #[serde(default)]
     pub agent_background_work: bool,
     #[serde(default)]

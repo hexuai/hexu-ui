@@ -1699,7 +1699,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                         Ask::ArchiveWorkspace { .. }
                             | Ask::UndoArchive { .. }
                             | Ask::RemoveProject { .. }
-                            | Ask::MoveToOwnWorkspace { .. }
+                            | Ask::MoveAgent { .. }
                     ) {
                         requests.needs_full_refresh_on_reconnect = true;
                     }
@@ -1718,7 +1718,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                             | Ask::InstallManager(_)
                             | Ask::Rename { .. }
                             | Ask::ReloadAgent { .. }
-                            | Ask::MoveToOwnWorkspace { .. }
+                            | Ask::MoveAgent { .. }
                             | Ask::MarkWorkspaceRead { .. }
                             | Ask::MarkWorkspaceUnread { .. }
                             | Ask::ChangeFile { .. }
