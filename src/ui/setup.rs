@@ -9,7 +9,7 @@ use super::settings::{row_rule, section_heading, setting_row, setting_row_with, 
 use super::widgets::{
     ButtonKind, TextButton, busy_button, card, key_cap, muted, neutral_fill, page_column,
     page_shifted, painted_fill, hairline, paint_focus_ring, paint_icon, paint_provider,
-    paint_truncated_text, radio_row, segmented_control, toggle_switch, wrapped_galley,
+    paint_truncated_text, segmented_control, toggle_switch, wrapped_galley,
 };
 use crate::config::{AlertMode, AppConfig, DensityPreset, OnboardingPreset, SendShortcut, SettingsLevel};
 use crate::flow;
@@ -453,6 +453,7 @@ impl Wizard {
             super::settings::open_connection_section();
             state.open_view(ActiveView::Settings);
         }
+        state.config.retain_custom_interface_preset();
     }
 
     /// Applies any theme chosen during the standalone feature tour and optionally opens a tool.
@@ -514,8 +515,7 @@ impl Wizard {
                 self.finish(ui, state);
                 state.select_agent(id);
                 state.config.setup_pending = false;
-                state.config.retain_custom_interface_preset();
-        state.config.save();
+                state.config.save();
                 state.changes.everything();
                 return true;
             }
@@ -2663,14 +2663,15 @@ mod tests {
             ThemeKind::Windows2000,
         ] {
             for width in [320.0, 600.0, 1440.0] {
-                let (ctx, mut state) = super::super::tests::test_ctx_and_state();
-                state.config.apply_onboarding_preset(OnboardingPreset::Standard);
-                state.palette = Palette::for_theme(theme);
-                let mut wizard = Wizard::new(&state.config);
+                let ctx = egui::Context::default();
+                let palette = Palette::for_theme(theme);
+                let mut config = AppConfig::default();
+                config.apply_onboarding_preset(OnboardingPreset::Standard);
+                let mut wizard = Wizard::new(&config);
                 assert_eq!(wizard.step, Step::Features);
                 let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1000.0));
                 let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                    wizard.features_step(ui, &state.palette);
+                    wizard.features_step(ui, &palette);
                 });
                 let mut labels = Vec::new();
                 for clipped in &output.shapes {

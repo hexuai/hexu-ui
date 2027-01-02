@@ -46,7 +46,7 @@ const GROUPS: &[Destination] = &[
     group(
         Appearance,
         "Interface preset",
-        "onboarding user level workflow focused standard everything daredevil custom",
+        "onboarding user level workflow focused standard everything daredevil custom just getting started daily builder orchestrating a fleet",
     ),
     group(
         Appearance,
@@ -634,6 +634,7 @@ mod tests {
             ("titlebar", "Window", Standard),
             ("interface preset", "Interface preset", SettingsLevel::Simple),
             ("daredevil", "Interface preset", SettingsLevel::Simple),
+            ("daily builder", "Interface preset", SettingsLevel::Simple),
             ("theme", "Theme", SettingsLevel::Simple),
             ("density", "Density", SettingsLevel::Simple),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),

@@ -1411,7 +1411,7 @@ fn interface_preset_row(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> boo
     let current = config.active_interface_preset();
     let label = |preset: Option<OnboardingPreset>| preset.map_or("Custom", OnboardingPreset::label);
     let detail = current.map_or(
-        "Choose a bundle for settings visibility, tools, and telemetry, or keep your own mix.",
+        "Use Settings level or search to find individual controls.",
         OnboardingPreset::description,
     );
     let mut changed = false;
@@ -1445,7 +1445,11 @@ fn show_appearance_section(
     plugin_themes: &[(String, AotPluginTheme)],
     action: &mut SettingsAction,
 ) {
+    let catalog_was_enabled = config.experimental_plugin_catalog;
     action.config_changed |= interface_preset_row(ui, p, config);
+    if !catalog_was_enabled && config.experimental_plugin_catalog {
+        action.plugin_action = Some(PluginAction::FetchCatalog);
+    }
     section_gap(ui);
     let pointing = super::ping::active_target(ui.ctx()).is_some() || search::is_pointing(ui);
     let current = config.active_plugin_theme.is_none().then_some(config.theme);
