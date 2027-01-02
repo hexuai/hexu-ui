@@ -61,7 +61,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         title: TITLE,
         tooltip: &tooltip,
         icon: Icon::Swords,
-        selected: state.active_view == ActiveView::Arena,
+        selected: state.active_workspace_tool() == Some(ActiveView::Arena),
         loading: state.arena.session(workspace).round.as_ref().is_some_and(Round::active),
         command_status: Default::default(),
         pinned: true,

@@ -114,11 +114,7 @@ fn pane_tab(state: &AppState, content: &PaneContent) -> Tab {
             tab
         }
         PaneContent::Hive { workspace_id } => spydr_tab(workspace_id.as_deref()),
-        PaneContent::Arena { workspace_id } => {
-            let mut tab = Tab::new(&format!("arena:{}", workspace_id.as_deref().unwrap_or_default()), "arena", "Agent Arena");
-            tab.workspace_id.clone_from(workspace_id);
-            tab
-        }
+        PaneContent::Arena { workspace_id } => arena_tab(workspace_id.as_deref()),
         PaneContent::Unknown => Tab::new("unknown", "unknown", "Unknown pane"),
     }
 }
@@ -129,6 +125,12 @@ fn spydr_tab(workspace: Option<&str>) -> Tab {
         "hive",
         "Hive",
     );
+    tab.workspace_id = workspace.map(str::to_owned);
+    tab
+}
+
+fn arena_tab(workspace: Option<&str>) -> Tab {
+    let mut tab = Tab::new(&format!("arena:{}", workspace.unwrap_or_default()), "arena", "Agent Arena");
     tab.workspace_id = workspace.map(str::to_owned);
     tab
 }
@@ -219,11 +221,11 @@ impl ActiveUiContext {
                     Some(tab)
                 }
                 ActiveView::Spydr => Some(spydr_tab(workspace)),
+                ActiveView::Arena => Some(arena_tab(workspace)),
                 other => {
                     let title = match other {
                         ActiveView::Processes => "Resources",
                         ActiveView::Settings => "Settings",
-                        ActiveView::Arena => "Arena",
                         _ => active_view,
                     };
                     Some(Tab::new(active_view, active_view, title))

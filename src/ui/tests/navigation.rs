@@ -613,6 +613,13 @@ fn sidebar_opens_each_workspaces_hive_and_arena() {
     }
     assert_eq!(state.spydr_tabs.len(), 2);
     assert_eq!(state.arena.pinned_workspaces(), ["w0", "w1"]);
+    state.close_arena_tab();
+    state.select_workspace("w0".into());
+    run_pass(&ctx, &mut state, super::press_with(
+        egui::Key::T, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    ));
+    assert_eq!(state.active_view, ActiveView::Arena);
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("w1"));
 
     let first = PaneContent::Hive { workspace_id: Some("w0".into()) };
     let second = PaneContent::Arena { workspace_id: Some("w1".into()) };

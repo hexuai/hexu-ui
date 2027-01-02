@@ -420,7 +420,7 @@ fn workspace_tab<'a>(state: &AppState, tooltip: &'a str) -> super::workspace_tab
         title: TAB_TITLE,
         tooltip,
         icon: Icon::Hive,
-        selected: state.active_view == ActiveView::Spydr,
+        selected: state.active_workspace_tool() == Some(ActiveView::Spydr),
         loading: false,
         command_status: Default::default(),
         pinned: true,

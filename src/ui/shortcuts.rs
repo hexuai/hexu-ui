@@ -211,8 +211,10 @@ fn execute_shortcut_action(
                 browser::close_active_tab(state);
             } else if state.active_view == ActiveView::Cua {
                 state.close_cua_tab();
-            } else if state.active_view == ActiveView::Spydr {
+            } else if state.active_workspace_tool() == Some(ActiveView::Spydr) {
                 state.close_spydr_tab();
+            } else if state.active_workspace_tool() == Some(ActiveView::Arena) {
+                state.close_arena_tab();
             } else if let Some(cur) = state.selected_agent_id.clone() {
                 state.ask_to_close_tab(&cur);
             }

@@ -2349,7 +2349,7 @@ fn show_nav(
                 recompile: plugin_recompile_state(state, screen.plugin_id),
             })
         } else if let Some(page) = tool.page {
-            let active = state.active_view == page.view();
+            let active = state.active_view == page.view() || state.active_workspace_tool() == Some(page.view());
             (active, NavMenu::Page { page, active, pinned })
         } else {
             continue;

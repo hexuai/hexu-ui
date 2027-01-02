@@ -1471,6 +1471,18 @@ impl AppState {
             && self.spydr_tabs.contains(self.selected_workspace_id.as_deref().unwrap_or_default())
     }
 
+    pub(crate) fn active_workspace_tool(&self) -> Option<ActiveView> {
+        match self.active_view {
+            ActiveView::Spydr | ActiveView::Arena => Some(self.active_view),
+            ActiveView::Conversation => match self.split_layout.as_ref()?.active_content()? {
+                crate::tabs_layout::PaneContent::Hive { .. } => Some(ActiveView::Spydr),
+                crate::tabs_layout::PaneContent::Arena { .. } => Some(ActiveView::Arena),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn close_spydr_tab(&mut self) {
         self.spydr_tabs.remove(self.selected_workspace_id.as_deref().unwrap_or_default());
         self.close_workspace_tool(ActiveView::Spydr);

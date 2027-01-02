@@ -56,7 +56,14 @@ impl AppState {
                 }
             }
             PaneContent::Cua { .. } => self.sync_cua(self.show_right_explorer && !self.focus_mode),
-            PaneContent::File { .. } | PaneContent::Hive { .. } | PaneContent::Arena { .. } | PaneContent::Unknown => {}
+            PaneContent::Hive { workspace_id } => {
+                if let Some(id) = workspace_id {
+                    self.hive_for_workspace_mut(id);
+                }
+                self.spydr_tabs.insert(workspace_id.clone().unwrap_or_default());
+            }
+            PaneContent::Arena { workspace_id } => self.arena.open_in_workspace(workspace_id.as_deref()),
+            PaneContent::File { .. } | PaneContent::Unknown => {}
         }
     }
 
@@ -381,7 +388,13 @@ impl AppState {
 
         self.file_tabs.entries.iter()
             .map(|tab| PaneContent::file(&tab.id))
-            .find(|content| !is_shown(content))
+            .chain(self.spydr_tabs.iter().map(|id| PaneContent::Hive {
+                workspace_id: (!id.is_empty()).then(|| id.clone()),
+            }))
+            .chain(self.arena.pinned_workspaces().into_iter().map(|id| PaneContent::Arena {
+                workspace_id: (!id.is_empty()).then_some(id),
+            }))
+            .find(|content| self.is_valid_pane_content(content) && !is_shown(content))
     }
 
     fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {
