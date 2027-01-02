@@ -2765,7 +2765,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 tree.mark_dirty();
             }
             let bundle_row = MenuRow {
-                label: "Bundle related",
+                label: "Group similar names",
                 selected: state.config.bundle_workspaces,
                 ..Default::default()
             };
@@ -3752,7 +3752,6 @@ fn draw_workspace_row(
         collapse_key,
         collapsed,
         agent_count,
-        project_root,
         host_tag,
         ..
     } = &row.kind
@@ -3767,7 +3766,7 @@ fn draw_workspace_row(
     let sense = reorder.as_ref().map_or(Sense::click(), |row| row.sense(ui));
     let resp = ui.interact(slot, id, sense);
     if let Some(row) = &reorder {
-        row.interact(ui, &resp, row.project().unwrap_or(workspace_id), actions);
+        row.interact(ui, &resp, workspace_id, actions);
     }
     crate::render_cache::record_widget(&resp);
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
@@ -3961,10 +3960,6 @@ fn draw_workspace_row(
         }
     }
 
-    let pinned_project = reorder.as_ref().is_some_and(reorder::Row::pinned_project);
-    if pinned_project {
-        paint_project_pin(ui, p, &mut right, title_y);
-    }
     let left = slot.left() + TEXT_COLUMN_X + indent;
     let unread = matches!(status, AgentStatus::NeedsInput | AgentStatus::Unread);
     let weight = if unread || is_active_ws {
@@ -3998,9 +3993,7 @@ fn draw_workspace_row(
         if waiting_on > 0 {
             label.push_str(&format!(", waiting for {waiting_on}"));
         }
-        if pinned_project {
-            label.push_str(", pinned project");
-        } else if *pinned {
+        if *pinned {
             label.push_str(", pinned workspace");
         }
         if movable {
@@ -4043,21 +4036,7 @@ fn draw_workspace_row(
             }
             _ => {}
         }
-        // Without a header, the project's own actions are here.
-        if let Some(row) = &reorder {
-            project_order_menu(ui, p, row, actions);
-        }
-        let project = project_root.as_ref().zip(ws.project_id.as_ref());
-        match project {
-            Some((dir, project_id)) => {
-                let row = MenuRow { icon: Some(Icon::FolderPlus), label: "New workspace in project", ..Default::default() };
-                if menu_row(ui, p, row).clicked() {
-                    actions.new_workspace_in_dir = Some(dir.clone());
-                }
-                focus_set_rows(ui, state, p, ws.effective_project_name(), project_id, actions);
-            }
-            None => focus_set_rows(ui, state, p, ws.display_name(), workspace_id, actions),
-        }
+        focus_set_rows(ui, state, p, ws.display_name(), workspace_id, actions);
         if !ws_dir.is_empty() {
             let copy_row = MenuRow {
                 icon: Some(Icon::Copy),
@@ -4104,12 +4083,6 @@ fn draw_workspace_row(
         };
         if menu_row(ui, p, archive_row).clicked() {
             actions.archive_workspace = Some(workspace_id.clone());
-        }
-        if let Some((_, project_id)) = project {
-            let row = MenuRow { icon: Some(Icon::Trash), label: "Remove project", danger: true, ..Default::default() };
-            if menu_row(ui, p, row).clicked() {
-                actions.remove_project = Some((project_id.clone(), ws.effective_project_name().to_owned()));
-            }
         }
     });
     if resp.clicked()
@@ -5353,7 +5326,7 @@ mod tests {
     }
 
     #[test]
-    fn project_rows_drag_move_by_keyboard_and_pin_from_either_menu() {
+    fn project_rows_drag_move_by_keyboard_and_pin_from_their_menu() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         state.sidebar_grouping = SidebarGrouping::ByProject;
         state.config.animate_interface = false;
@@ -5401,9 +5374,7 @@ mod tests {
                 frame(&mut state, vec![event]);
             }
             let menu = frame(&mut state, vec![]);
-            if name == "Cedar" {
-                assert!(menu.iter().any(|(title, _)| title == "Pin workspace"));
-            }
+            assert!(!menu.iter().any(|(title, _)| title == "Pin workspace"), "{name} is a project: {menu:?}");
             for event in pointer_click(at(&menu, action), egui::PointerButton::Primary) {
                 frame(&mut state, vec![event]);
             }
