@@ -199,16 +199,18 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let frame = sheet.shrink(4.0);
             crate::macos9::field(ui.painter(), frame, false, false);
             frame.shrink(2.0)
-        } else if p.nextstep {
+        } else if let Some(station) = p.workstation {
             let frame = sheet.shrink(4.0);
-            crate::nextstep::frame(ui.painter(), frame, p.surface_sidebar, crate::win2k::Edge::Sunken);
+            station.frame(ui.painter(), frame, station.look().well, crate::win2k::Edge::Sunken);
             frame.shrink(2.0)
         } else if p.win2k {
             let frame = sheet.shrink(4.0);
             crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
             frame.shrink(2.0)
         } else {
-            sheet.shrink(1.0)
+            let frame = sheet.shrink(4.0);
+            crate::winxp::paint_field_frame(ui.painter(), frame, false, false);
+            frame.shrink(2.0)
         };
         well = ui.new_child(egui::UiBuilder::new().max_rect(inside));
         well.set_clip_rect(inside.intersect(ui.clip_rect()));
@@ -686,7 +688,7 @@ fn tab_button(
     let hovered = resp.hovered() || resp.has_focus();
     if p.classic_controls() {
         super::tabs::paint_classic_tab(ui, p, rect, active, hovered, p.surface_sidebar);
-        if p.winxp || p.macos9 || p.nextstep {
+        if p.winxp || p.macos9 || p.workstation.is_some() {
             paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {
@@ -3868,7 +3870,7 @@ mod tests {
     fn every_tab_ends_before_the_refresh_button() {
         let (ctx, mut state) = super::super::tests::test_ctx_and_state();
         ctx.enable_accesskit();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
         // The number of buttons, and whether the tabs have names.
         let buttons = |state: &mut AppState, width: f32| {
@@ -5115,7 +5117,7 @@ mod tests {
     fn explorer_tab_strip_wide_medium_and_narrow_tiers() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         ctx.enable_accesskit();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
 
         // Make all 10 tabs visible with count badges and a Board unread badge.

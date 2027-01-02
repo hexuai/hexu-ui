@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn the_interface_font_has_the_accent() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         for weight in [fastframe_fonts::Weight::Regular, fastframe_fonts::Weight::Medium] {
             let font = crate::theme::ui_font(weight, 13.0);

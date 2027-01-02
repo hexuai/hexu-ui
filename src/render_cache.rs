@@ -1187,6 +1187,7 @@ pub fn compute_frame_key(
         h = hash_u64(h, tag ^ crate::ui::titlebar::look_key());
         h = fnv_bytes(h, state.last_window_title.as_bytes());
     }
+    h = hash_u64(h, state.palette.workstation.map_or(0, |station| station as u64 + 1));
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
         h = fnv_bytes(h, id.as_bytes());
@@ -1194,7 +1195,7 @@ pub fn compute_frame_key(
     }
     // A plugin's theme can have the surfaces of a built-in one, but not its code and controls.
     let p = &state.palette;
-    for own_look in [p.tokyo_night, p.catppuccin, p.gruvbox, p.rose_pine, p.high_contrast, p.nextstep, p.eink] {
+    for own_look in [p.tokyo_night, p.catppuccin, p.gruvbox, p.rose_pine, p.high_contrast, p.eink] {
         h = hash_u64(h, u64::from(own_look));
     }
     h = hash_u64(
@@ -2457,6 +2458,7 @@ fn ordered_layers(ctx: &egui::Context) -> Vec<LayerId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workstation::Workstation;
 
     #[test]
     fn batching_skips_detail_scans_when_no_texture_boundaries_can_overlap() {
@@ -2634,7 +2636,10 @@ mod tests {
             crate::theme::Palette { gruvbox: true, ..plain },
             crate::theme::Palette { rose_pine: true, ..plain },
             crate::theme::Palette { high_contrast: true, ..plain },
-            crate::theme::Palette { nextstep: true, ..plain },
+            crate::theme::Palette { workstation: Some(Workstation::NextStep), ..plain },
+            crate::theme::Palette { workstation: Some(Workstation::Kde2), ..plain },
+            crate::theme::Palette { workstation: Some(Workstation::Cde), ..plain },
+            crate::theme::Palette { workstation: Some(Workstation::BeOs), ..plain },
             crate::theme::Palette { eink: true, ..plain },
         ] {
             state.palette = own_look;

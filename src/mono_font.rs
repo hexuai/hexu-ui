@@ -1,6 +1,7 @@
 //! The monospaced font of code and terminals: JetBrains Mono, which comes with the app, or one that
 //! is installed on this computer.
 
+use crate::theme::Face;
 use crossbeam_channel::Receiver;
 use egui::epaint::text::{FontData, FontDefinitions, VariationCoords};
 use egui::{Context, FontFamily, FontId};
@@ -189,8 +190,8 @@ fn monospaced(db: &Database) -> Vec<Installed> {
 pub struct Switch {
     name: String,
     loading: Option<Receiver<Loaded>>,
-    is_classic: bool,
-    loaded_classic: bool,
+    face: Face,
+    loaded_face: Face,
     /// How the desktop draws text, if that is new.
     pub rendering: Option<TextRendering>,
     /// How many fonts there were before the one in use.
@@ -199,15 +200,15 @@ pub struct Switch {
 
 impl Switch {
     /// For a window that started with the font called `name`.
-    pub fn new(name: &str, is_classic: bool) -> Self {
-        Self { name: name.to_owned(), loading: None, changes: 0, rendering: None, is_classic, loaded_classic: is_classic }
+    pub fn new(name: &str, face: Face) -> Self {
+        Self { name: name.to_owned(), loading: None, changes: 0, rendering: None, face, loaded_face: face }
     }
 
     /// Called in each frame. Reads the font called `name` once that is another one than before, and
     /// returns whether the next frame is the first with it.
-    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering, is_classic: bool) -> bool {
-        if self.name != name || self.is_classic != is_classic {
-            self.is_classic = is_classic;
+    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering, face: Face) -> bool {
+        if self.name != name || self.face != face {
+            self.face = face;
             self.read(ctx, name);
         }
         self.loading.is_some() && self.poll(ctx, rendering)
@@ -221,7 +222,7 @@ impl Switch {
     /// Looks, after the start, whether other fonts or another way to draw text are in use than the
     /// `kept` ones that the window started with. The next [`Self::follow`] applies them then.
     pub fn check(&mut self, ctx: &Context, kept: crate::font_cache::Kept) {
-        if self.is_classic || self.loading.is_some() {
+        if self.face != Face::Standard || self.loading.is_some() {
             return;
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -246,10 +247,10 @@ impl Switch {
         name.clone_into(&mut self.name);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (name, ctx) = (name.to_owned(), ctx.clone());
-        let is_classic = self.is_classic;
-        let reset = self.loaded_classic != is_classic;
+        let face = self.face;
+        let reset = self.loaded_face != face;
         let read = move || {
-            let fonts = reset.then(|| crate::theme::fonts_of(is_classic));
+            let fonts = reset.then(|| crate::theme::fonts_of(face));
             let _ = tx.send((faces(&name), fonts, None));
             ctx.request_repaint();
         };
@@ -275,7 +276,7 @@ impl Switch {
         lead(&mut fonts, faces);
         self.rendering = new_rendering;
         let rendering = new_rendering.as_ref().unwrap_or(rendering);
-        let rendering = if self.is_classic { crate::win2k::text_rendering(rendering) } else { *rendering };
+        let rendering = self.face.rendering(rendering);
         if reset {
             rendering.apply_to(&mut fonts);
         } else {
@@ -285,7 +286,7 @@ impl Switch {
                 }
             }
         }
-        self.loaded_classic = self.is_classic;
+        self.loaded_face = self.face;
         ctx.set_fonts(fonts);
         self.changes += 1;
         true
@@ -333,7 +334,7 @@ mod tests {
         let mut fonts = FontDefinitions::default();
         add_to(&mut fonts, INCLUDED);
         ctx.set_fonts(fonts);
-        let mut switch = Switch::new(INCLUDED, false);
+        let mut switch = Switch::new(INCLUDED, Face::Standard);
         for pass in 0..4 {
             if pass == 2 {
                 let (tx, rx) = crossbeam_channel::bounded(1);
@@ -342,7 +343,7 @@ mod tests {
                 switch.loading = Some(rx);
             }
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                assert_eq!(switch.follow(ui.ctx(), INCLUDED, &TextRendering::default(), false), pass == 2);
+                assert_eq!(switch.follow(ui.ctx(), INCLUDED, &TextRendering::default(), Face::Standard), pass == 2);
                 widgets::begin_frame(ui.ctx());
                 // The atlas has these in another order after the change.
                 let texts = if pass < 2 { ["code", "Settings"] } else { ["Settings", "code"] };
@@ -399,7 +400,7 @@ mod tests {
             add_to(&mut classic_fonts, INCLUDED);
             crate::win2k::text_rendering(&rendering).apply_to(&mut classic_fonts);
             ctx.set_fonts(classic_fonts);
-            state.mono_font = Switch::new(INCLUDED, true);
+            state.mono_font = Switch::new(INCLUDED, Face::Tahoma);
             state.set_theme(&ctx, ThemeKind::MacOs9);
 
             let draw = |state: &mut crate::state::AppState, prefill_size| {
@@ -424,7 +425,7 @@ mod tests {
 
             // Control when the background load finishes so the test needs no sleeps or system fonts.
             let (tx, rx) = crossbeam_channel::bounded(1);
-            state.mono_font.is_classic = false;
+            state.mono_font.face = Face::Standard;
             state.mono_font.loading = Some(rx);
             state.set_theme(&ctx, target);
             state.apply_next_look(&ctx);
@@ -488,14 +489,14 @@ mod tests {
         ctx.set_fonts(fonts);
         pass(&ctx);
 
-        let mut switch = Switch::new(INCLUDED, false);
+        let mut switch = Switch::new(INCLUDED, Face::Standard);
         let (tx, rx) = crossbeam_channel::bounded(1);
         switch.loading = Some(rx);
-        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "it is still being read");
+        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), Face::Standard), "it is still being read");
         let regular = FontData::from_static(bundled_face(0));
         tx.send(([Some(regular), None, None, None], None, None)).unwrap();
-        assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default(), false));
-        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "only once");
+        assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default(), Face::Standard));
+        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), Face::Standard), "only once");
         pass(&ctx);
 
         assert!(!has_italic(&ctx));

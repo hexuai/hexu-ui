@@ -63,4 +63,4 @@ WIN11_BASE_DIR=/path/to/win11-base-vm \
 | 6. Search & Command Palette | Global palette (`Ctrl+K`), typing query, `Escape` dismissal, in-chat Find (`Ctrl+F`) |
 | 7. Workspace Tools & Terminal | Overview drawer, Changes/Diffs viewer on real Git fixture, File Explorer, Tasks/Disk/Processes/Subagents/Board/Sortie/Memory tabs, integrated Terminal executing real OS shell commands |
 | 8. Plugins & Manager | Alias view, Subscriptions view, Plugins settings, Manager memory, segmented control highlight alignment |
-| 9. Settings, Themes & Bug Reports | Settings sections, FPS HUD, typography/sound/motion config, update banner, Bug Reports log findings + severity + prefill + repo override, 14-theme live switching with pixel luminance & distinct hash checks |
+| 9. Settings, Themes & Bug Reports | Settings sections, FPS HUD, typography/sound/motion config, update banner, Bug Reports log findings + severity + prefill + repo override, 17-theme live switching with pixel luminance & distinct hash checks |

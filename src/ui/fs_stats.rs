@@ -3265,7 +3265,7 @@ mod tests {
     fn figures_that_a_remote_daemon_does_not_send_are_not_shown_as_zero() {
         use crate::fs_stats::{DeviceRate, KernelStorage, PsiIo};
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
         let texts = |kernel: &KernelStorage| {
             let mut page = FsPage::default();
@@ -3304,7 +3304,7 @@ mod tests {
     fn the_worktree_card_names_its_controls_and_what_is_gone() {
         use crate::fs_stats::{RepoWorktrees, WorktreeEntry};
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         ctx.enable_accesskit();
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
         let gone = WorktreeEntry {

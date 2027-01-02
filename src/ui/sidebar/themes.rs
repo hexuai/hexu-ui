@@ -198,7 +198,7 @@ mod tests {
         for animate in [true, false] {
             for kind in [
                 ThemeKind::Windows2000, ThemeKind::WinXp, ThemeKind::MacOs9,
-                ThemeKind::NextStep, ThemeKind::VistaAero, ThemeKind::LiquidGlass,
+                ThemeKind::NextStep, ThemeKind::Kde2, ThemeKind::Cde, ThemeKind::BeOs, ThemeKind::VistaAero, ThemeKind::LiquidGlass,
             ] {
                 let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
                 state.config.animate_interface = animate;

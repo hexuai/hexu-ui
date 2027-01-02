@@ -25,7 +25,7 @@ use crate::ui::{
     timeline, titlebar, vibe, visual_ask, widgets, win2k_window, winxp_window,
 };
 use crate::win2k;
-use crate::{flow, high_contrast, media, mermaid, winxp};
+use crate::{flow, high_contrast, media, mermaid, winxp, workstation};
 use egui::{Align2, Color32, Rect, Ui, Vec2};
 use crate::time::{Duration, Instant};
 
@@ -56,11 +56,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         win2k::undress(&ctx);
     }
     crate::macos9::set_active(macos9);
-    let nextstep = state.palette.nextstep;
-    if !nextstep && crate::nextstep::is_active() {
+    let station = state.palette.workstation;
+    if workstation::active().is_some_and(|last| station != Some(last)) {
         win2k::undress(&ctx);
     }
-    crate::nextstep::set_active(nextstep);
+    workstation::set_active(station);
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
@@ -78,11 +78,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
-    let is_classic = state.palette.has_classic_font();
-    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, is_classic) {
+    let face = state.palette.face();
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, face) {
         if let Some(rendering) = state.mono_font.rendering.take() {
             state.text_rendering = rendering;
-            theme::apply_text_rendering(&ctx, &rendering, is_classic);
+            theme::apply_text_rendering(&ctx, &rendering, face);
         }
         state.changes.everything();
         ctx.request_repaint();
@@ -229,7 +229,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor, Align2::CENTER_TOP);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k || winxp || macos9 || nextstep {
+        if win2k || winxp || macos9 || station.is_some() {
             win2k::dress(&ctx);
         }
         high_contrast::dress(&ctx);
@@ -280,7 +280,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0), Align2::CENTER_BOTTOM);
-        if win2k || winxp || macos9 || nextstep {
+        if win2k || winxp || macos9 || station.is_some() {
             win2k::dress(&ctx);
         }
         high_contrast::dress(&ctx);
@@ -535,7 +535,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if (win2k || winxp || macos9 || nextstep) && !phone {
+            if (win2k || winxp || macos9 || station.is_some()) && !phone {
                 return show_sheet(ui, state, &p, tabs_on_left, shell_right);
             }
             let spacing = ui.spacing().item_spacing;
@@ -747,13 +747,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.panes.end(&ctx);
     super::cua::handle_live_hover_and_cursor(&ctx, state);
 
-    if win2k || winxp || macos9 || nextstep {
+    if win2k || winxp || macos9 || station.is_some() {
         win2k::dress(&ctx);
     }
     high_contrast::dress(&ctx);
     if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9
         || state.palette.high_contrast != high_contrast
-        || state.palette.nextstep != nextstep
+        || state.palette.workstation != station
     {
         ctx.request_discard("the theme draws its controls differently");
     }

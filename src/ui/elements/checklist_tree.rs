@@ -103,7 +103,7 @@ fn paint_mini_progress(ui: &Ui, p: &Palette, rect: Rect, selected: usize, total:
     } else {
         (((selected as f64 / total as f64) * blocks as f64).round() as usize).clamp(1, blocks - 1)
     };
-    let r = if p.win2k || p.nextstep {
+    let r = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(1)
@@ -133,7 +133,7 @@ fn paint_group_checkbox(ui: &Ui, p: &Palette, center: Pos2, selected: usize, tot
     } else if selected > 0 {
         // Indeterminate state: accent box with horizontal dash
         let rect = Rect::from_center_size(center, Vec2::splat(14.0));
-        let r = if p.win2k || p.nextstep {
+        let r = if p.is_square() {
             CornerRadius::ZERO
         } else {
             CornerRadius::same(3)
@@ -212,7 +212,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &ChecklistTreeSpec) -> ElementEv
 
     let query_lower = state.query.trim().to_ascii_lowercase();
     let avail_w = ui.available_width().max(200.0);
-    let radius = if p.win2k || p.nextstep {
+    let radius = if p.is_square() {
         CornerRadius::ZERO
     } else {
         CornerRadius::same(10)

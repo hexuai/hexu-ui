@@ -3542,7 +3542,7 @@ mod tests {
                 let painted = out.shapes.iter().filter_map(|shape| match &shape.shape {
                     Shape::Rect(rect) => Some((rect.rect, rect.fill)),
                     // A bevel mesh starts with the solid fill, followed by its narrow edges.
-                    Shape::Mesh(mesh) if (p.win2k || p.nextstep) && mesh.texture_id == egui::TextureId::default() => {
+                    Shape::Mesh(mesh) if (p.is_square()) && mesh.texture_id == egui::TextureId::default() => {
                         let quad = mesh.vertices.get(..4)?;
                         let fill = quad[0].color;
                         (quad.iter().all(|v| v.color == fill)

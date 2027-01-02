@@ -875,7 +875,7 @@ async function main(): Promise<void> {
     return `hud=${cfgSt.theme.showFpsHud}, findings=${bugSt.bugReports.findingCount}, repo=${prefilled.bugReports.formRepository}`;
   });
 
-  await runCase("9. Settings, Themes & Bug Reports", "Live theme matrix (14 themes) with palette & visual pixel verification", async () => {
+  await runCase("9. Settings, Themes & Bug Reports", "Live theme matrix (17 themes) with palette & visual pixel verification", async () => {
     await client.op({ op: "set_view", view: "Conversation" });
     await client.op({ op: "select_agent", id: "a0" });
     const themes: Array<{ name: string; expectDark?: boolean; flag?: keyof AppSnapshot["theme"] }> = [
@@ -893,6 +893,9 @@ async function main(): Promise<void> {
       { name: "Windows XP", expectDark: false, flag: "winxp" },
       { name: "Mac OS 9", expectDark: false, flag: "macos9" },
       { name: "NeXTSTEP", expectDark: false, flag: "nextstep" },
+      { name: "KDE 2", expectDark: false, flag: "kde2" },
+      { name: "CDE", expectDark: false, flag: "cde" },
+      { name: "BeOS", expectDark: false, flag: "beos" },
     ];
     for (const t of themes) {
       await client.op({ op: "set_theme", theme: t.name });

@@ -50,6 +50,8 @@ const RASTER_TIERS: [u32; 7] = [512, 768, 1024, 1536, 2048, 3072, MAX_RASTER_DIM
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ThemeKey {
     dark: bool,
+    /// The corners of a box and of a group of boxes.
+    radii: [u8; 2],
     high_contrast: bool,
     canvas: [u8; 3],
     surface0: [u8; 3],
@@ -71,6 +73,7 @@ impl ThemeKey {
         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
         Self {
             dark: p.dark,
+            radii: if p.is_square() { [0; 2] } else if p.classic_controls() { [3, 4] } else { [6, 10] },
             high_contrast: p.high_contrast,
             canvas: rgb(p.block_fill()),
             surface0: rgb(p.surface0),
@@ -488,8 +491,8 @@ fn compile_theme_selection(key: ThemeKey) -> ThemeSelection {
             "text.title": hex_rgb(key.foreground),
         },
         "form": {
-            "radius": 6,
-            "container_radius": 10,
+            "radius": key.radii[0],
+            "container_radius": key.radii[1],
             "edge_style": "curved",
             "marker_style": "stealth",
             "edge_label_bg": "auto",
@@ -1451,6 +1454,20 @@ mod tests {
             let non_bg = img.pixels().iter().filter(|&&px| px != bg).count();
             assert!(non_bg > 500, "{kind:?} rendered mostly blank ({non_bg} non-bg px)");
         }
+    }
+
+    #[test]
+    fn boxes_have_the_corners_of_the_theme() {
+        let boxes = |kind| {
+            let p = Palette::for_theme(kind);
+            let (svg, ..) = render_sync_for_test("flowchart LR\n  A[Prompt] --> B[Reply]", &p).unwrap();
+            svg
+        };
+        assert!(boxes(ThemeKind::Light).contains("rx=\"6"));
+        for kind in [ThemeKind::Windows2000, ThemeKind::NextStep, ThemeKind::Kde2, ThemeKind::Cde, ThemeKind::BeOs] {
+            assert!(!boxes(kind).contains("rx=\"6"), "{kind:?}");
+        }
+        assert!(boxes(ThemeKind::WinXp).contains("rx=\"3"));
     }
 
     #[test]

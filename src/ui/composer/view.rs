@@ -451,8 +451,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     if is_focused { 1.0 } else { 0.72 },
                 );
             }
-            // Only the text field has an edge in NeXTSTEP.
-            let lit = if p.nextstep { text_field } else { edge };
+            // Only the text field has an edge in the classic themes.
+            let lit = if p.classic_controls() { text_field } else { edge };
             composer_light::show(ui, &p, &agent_id, status, lit, box_radius(&p), state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {

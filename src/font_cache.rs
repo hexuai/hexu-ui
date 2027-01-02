@@ -207,7 +207,7 @@ impl Kept {
     /// Looks for the fonts and asks the desktop again, and returns both if something is new. Reads all
     /// font files, so it is for a thread of low priority.
     pub fn check(&self) -> Option<(FontDefinitions, TextRendering)> {
-        let (fonts, rendering) = (crate::theme::fonts_of(false), fastframe_text::detect());
+        let (fonts, rendering) = (crate::theme::fonts_of(crate::theme::Face::Standard), fastframe_text::detect());
         let found = Kept::of(&fonts, &rendering, key());
         if found.as_ref() == Some(self) {
             return None;
@@ -346,7 +346,7 @@ mod tests {
     /// Whatever is installed here.
     #[test]
     fn the_fonts_of_this_computer_can_be_remembered() {
-        let fonts = crate::theme::fonts_of(false);
+        let fonts = crate::theme::fonts_of(crate::theme::Face::Standard);
         let kept = Kept::of(&fonts, &fastframe_text::detect(), key()).expect("all origins are known");
         assert!(kept.definitions().expect("nothing changed") == fonts);
         assert!(kept.check().is_none());

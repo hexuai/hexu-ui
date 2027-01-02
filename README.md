@@ -44,7 +44,7 @@ Launch `hexu-ui [OPTIONS] [HEXU_LINK]`. Environment overrides: `PASEO_DAEMON_URL
 | `--url <WS_URL>` | Connect to a daemon at this WebSocket URL |
 | `--password <VALUE>` | Authenticate with this daemon password |
 | `--open-url <LINK>` | Open a `hexu://` or `paseo://` deep link |
-| `--theme <NAME>` | Start with a named theme (27 built-in themes plus `auto`, such as `light`, `dark`, `tokyo-night`, `e-ink`, `vista-aero`, `liquid-glass`, `win2k`, `winxp`, `macos9`) |
+| `--theme <NAME>` | Start with a named theme (30 built-in themes plus `auto`, such as `light`, `dark`, `tokyo-night`, `e-ink`, `vista-aero`, `liquid-glass`, `win2k`, `winxp`, `macos9`, `nextstep`, `kde2`, `cde`, `beos`) |
 | `--titlebar <STYLE>` | Select `custom` or `system` window titlebar |
 | `--size <WIDTHxHEIGHT>` | Set the initial window size in logical pixels |
 | `--renderer <NAME>` | Select `wgpu` (`vulkan`) or `glow` (`gl`, `opengl`) |

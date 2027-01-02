@@ -57,7 +57,7 @@ const CLASSIC_DROP: f32 = 3.0;
 pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
     let scale = ui.pixels_per_point();
     let half = CONTROL_HEIGHT * 0.5;
-    let drop = if crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active() || crate::nextstep::is_active() { CLASSIC_DROP } else { 0.0 };
+    let drop = if crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active() || crate::workstation::active().is_some() { CLASSIC_DROP } else { 0.0 };
     ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half + drop) * scale).round() / scale + half
 }
 
@@ -223,7 +223,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let search_gap = if compact { 2.0 } else { 6.0 };
         let list_gap = if compact { 0.0 } else { 2.0 };
         let nav_row = ui_row(density.sidebar_nav_row_height());
-        let list_well = if p.win2k || p.winxp || p.macos9 || p.nextstep { 4.0 } else { 0.0 };
+        let list_well = if p.win2k || p.winxp || p.macos9 || p.workstation.is_some() { 4.0 } else { 0.0 };
         let search_height = ui_row(CONTROL_HEIGHT) + search_extra + 2.0 * search_gap;
         let workspace_min = 2.0 * section_gap + 1.0
             + search_height
@@ -347,9 +347,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::macos9::field(ui.painter(), well, false, false);
             well.shrink(2.0)
-        } else if p.nextstep {
+        } else if let Some(station) = p.workstation {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
-            crate::nextstep::frame(ui.painter(), well, p.surface_sidebar, crate::win2k::Edge::Sunken);
+            station.frame(ui.painter(), well, station.look().well, crate::win2k::Edge::Sunken);
             well.shrink(2.0)
         } else if p.winxp {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
@@ -843,9 +843,9 @@ pub(super) fn show_pinned_manager_row(
     } else {
         paint_hover(ui, row_palette, resp.id, rect, radius, hot);
     }
-    if !selected && !hot && !p.win2k {
-        ui.painter()
-            .rect_filled(rect, radius, p.accent_bright.gamma_multiply(0.08));
+    let tint = if p.win2k { egui::Color32::TRANSPARENT } else { p.accent_tint(0.08) };
+    if !selected && !hot {
+        ui.painter().rect_filled(rect, radius, tint);
     }
     if resp.has_focus() {
         ui.painter().rect_stroke(
@@ -900,11 +900,12 @@ pub(super) fn show_pinned_manager_row(
         }
     };
     if let Some((badge_text, badge_color)) = status_meta {
-        let on_selection = selected || !p.win2k;
-        let fill = if on_selection {
+        let fill = if selected {
             super::widgets::selected_fill(row_palette)
+        } else if hot {
+            super::widgets::hover_fill(p)
         } else {
-            egui::Color32::TRANSPARENT
+            tint
         };
         let text_color = row_palette.status_text(badge_color, p.surface_sidebar.blend(fill));
         let painted = paint_cached_text(
@@ -6343,6 +6344,34 @@ mod tests {
             );
         }
 
+        // The status is readable on the row in every theme, which has only a tint while another view is open.
+        state.manager.ensuring = true;
+        for (theme, view) in crate::theme::ThemeKind::ALL.into_iter().flat_map(|t| [(t, ActiveView::Settings), (t, ActiveView::Conversation)]) {
+            state.palette = Palette::for_theme(theme);
+            state.active_view = view;
+            let p = state.palette;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_pinned_manager_row(ui, &state, &p, None, 0.0);
+            });
+            out.textures_delta.clear();
+            let under = if state.is_manager_chat_selected() {
+                crate::ui::widgets::selected_fill(&p.in_row(true))
+            } else if p.win2k {
+                egui::Color32::TRANSPARENT
+            } else {
+                p.accent_tint(0.08)
+            };
+            let color = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Opening" => {
+                    Some(text.override_text_color.unwrap_or(text.fallback_color))
+                }
+                _ => None,
+            });
+            let contrast = crate::theme::contrast(color.expect("the status"), p.surface_sidebar.blend(under));
+            assert!(contrast >= 4.0, "{theme:?} {view:?}: {contrast}");
+        }
+        state.manager.ensuring = false;
+
         // Click the pinned row with Manager's workspace excluded from the Workspaces tree.
         let workspace_id = "manager-workspace";
         let snap = crate::protocol::AgentSnapshot {
@@ -7270,6 +7299,9 @@ mod tests {
             ThemeKind::Windows2000,
             ThemeKind::MacOs9,
             ThemeKind::NextStep,
+            ThemeKind::Kde2,
+            ThemeKind::Cde,
+            ThemeKind::BeOs,
             ThemeKind::WinXp,
         ];
         for (theme, width) in themes.into_iter().flat_map(|theme| [220.0, 232.0, 280.0, 440.0, 580.0].map(|width| (theme, width))) {

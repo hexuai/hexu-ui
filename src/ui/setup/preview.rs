@@ -413,6 +413,8 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
             winxp::paint_tab(painter, tab, true, false, winxp::WINDOW);
         } else if p.macos9 {
             macos9::tab(painter, tab, true, false);
+        } else if let Some(station) = p.workstation {
+            station.tab(painter, tab, true, false);
         } else {
             win2k::paint_tab(painter, tab, true);
         }
@@ -694,7 +696,7 @@ fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, a
         text(painter, area.left() + 2.0, button.center().y, area.width() - 32.0, &how, Weight::Regular, p.foreground);
         return;
     }
-    let radius = if p.nextstep { 0 } else if p.macos9 { 4 } else { 7 };
+    let radius = if p.workstation.is_some() { 0 } else if p.macos9 { 4 } else { 7 };
     painter.rect(area, radius, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
     if scene != Scene::Home && d.animate_interface && !motion::is_calm() {
         composer_light::show_sample(painter, p, area, radius);
