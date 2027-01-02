@@ -4572,10 +4572,11 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     }
     x -= button_step;
     let theme_key = state.config.keybindings.display_for(ShortcutAction::CycleTheme);
+    // A retro preview can move the sidebar into a different window shell.
     let palette = IconButton::new(Icon::Palette, "Theme")
         .small()
         .shortcut(&theme_key)
-        .show_at(ui, p, Pos2::new(x, cy), id.with("theme"));
+        .show_at(ui, p, Pos2::new(x, cy), egui::Id::unique("sidebar_theme_button"));
     themes::show(&palette, bar.right() - ROW_INSET_X, state, p);
     footer::theme_menu(&palette, state, p);
     x -= button_step;

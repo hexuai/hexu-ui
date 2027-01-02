@@ -4,10 +4,10 @@ use crate::theme::{Palette, ui_row};
 use crate::theme_list::ThemeChoice;
 use crate::ui::command_center::matching_themes;
 use crate::ui::theme_rows::{Pointed, theme_menu};
-use egui::{Pos2, Response, Ui};
+use egui::{Pos2, Rect, Response, Ui};
 use std::time::Duration;
 
-/// The default popup ID belongs to the context menu of the button.
+/// The left-click menu has its own ID so the right-click menu can use egui's default.
 fn popup_id(button: &Response) -> egui::Id {
     button.id.with("themes")
 }
@@ -15,21 +15,38 @@ fn popup_id(button: &Response) -> egui::Id {
 pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Palette) {
     let ctx = &button.ctx;
     let id = popup_id(button);
+    let open = egui::Popup::is_id_open(ctx, id);
     let mut pointed = Pointed::default();
-    egui::Popup::menu(button)
-        .id(id)
-        .anchor(Pos2::new(right, button.rect.top()))
-        .align(egui::RectAlign::TOP_END)
-        .align_alternatives(&[])
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .gap(4.0)
-        .show(|ui| {
-            let screen = ctx.viewport_rect();
-            ui.set_width(ui_row(244.0).min((screen.width() - 28.0).max(0.0)));
-            ui.set_max_height((button.rect.top() - screen.top() - 24.0).max(80.0));
-            ui.spacing_mut().item_spacing.y = 0.0;
-            pointed = menu(ui, state, p);
+    if open || button.clicked() {
+        let screen = ctx.viewport_rect();
+        let style = ctx.global_style();
+        let placement = id.with("placement");
+        // Keep the rows under the pointer when a preview moves the footer or restyles the menu.
+        let (anchor, margin) = ctx.data_mut(|data| {
+            let (_, anchor, margin) = data.get_temp::<(Rect, Pos2, egui::Margin)>(placement)
+                .filter(|(previous, ..)| open && *previous == screen)
+                .unwrap_or_else(|| {
+                    let geometry = (screen, Pos2::new(right, button.rect.top()), style.spacing.menu_margin);
+                    data.insert_temp(placement, geometry);
+                    geometry
+                });
+            (anchor, margin)
         });
+        egui::Popup::menu(button)
+            .id(id)
+            .anchor(anchor)
+            .align(egui::RectAlign::TOP_END)
+            .align_alternatives(&[])
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(egui::Frame::popup(&style).inner_margin(margin))
+            .gap(4.0)
+            .show(|ui| {
+                ui.set_width(ui_row(244.0).min((screen.width() - 28.0).max(0.0)));
+                ui.set_max_height((anchor.y - screen.top() - 24.0).max(80.0));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                pointed = menu(ui, state, p);
+            });
+    }
 
     let Pointed { picked, hovered, focused } = pointed;
     if let Some(choice) = picked {
@@ -64,7 +81,7 @@ fn menu(ui: &mut Ui, state: &AppState, p: &Palette) -> Pointed {
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
-    use egui::{Key, Modifiers, Rect, Sense, Vec2};
+    use egui::{Key, Modifiers, Sense, Vec2};
 
     struct Menu {
         ctx: egui::Context,
@@ -172,6 +189,117 @@ mod tests {
         assert_eq!(menu.preview(), Some(ThemeChoice::Builtin(ThemeKind::Afterburner)));
         menu.frame(0.1, vec![], Some(false));
         assert_eq!(menu.preview(), None);
+    }
+
+    #[test]
+    fn hovering_scrolled_retro_rows_previews_in_the_app_and_restores_the_saved_theme() {
+        use egui::{Event, PointerButton};
+
+        for animate in [true, false] {
+            for kind in [
+                ThemeKind::Windows2000, ThemeKind::WinXp, ThemeKind::MacOs9,
+                ThemeKind::NextStep, ThemeKind::VistaAero, ThemeKind::LiquidGlass,
+            ] {
+                let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+                state.config.animate_interface = animate;
+                state.config.animation_effects.theme_transition = true;
+                state.sync_theme(&ctx);
+                let saved = state.palette;
+                let expected = Palette::for_theme(kind);
+                let mut time = 0.0;
+                let mut frame = |state: &mut AppState, wait, events| {
+                    time += wait;
+                    let input = egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, ROOMY)),
+                        events,
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+                    output.textures_delta.clear();
+                    output
+                };
+                ctx.enable_accesskit();
+                let out = frame(&mut state, 0.1, vec![]);
+                let button = out.platform_output.accesskit_update.unwrap().nodes.iter()
+                    .find_map(|(_, node)| node.label().filter(|label| label.starts_with("Theme")).and_then(|_| node.bounds()))
+                    .expect("sidebar theme button");
+                let pos = Pos2::new((button.x0 + button.x1) as f32 * 0.5, (button.y0 + button.y1) as f32 * 0.5);
+                ctx.disable_accesskit();
+                frame(&mut state, 0.1, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(&mut state, 0.05, vec![Event::PointerButton {
+                        pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                    }]);
+                }
+                let mut out = frame(&mut state, 0.1, vec![]);
+                assert!(egui::Popup::is_any_open(&ctx));
+                let row = |out: &egui::FullOutput, name: &str| {
+                    out.shapes.iter().find_map(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else { return None };
+                        let rect = text.visual_bounding_rect();
+                        (text.galley.text() == name && shape.clip_rect.contains_rect(rect)).then_some(rect.center())
+                    })
+                };
+                if kind != ThemeKind::LiquidGlass {
+                    assert!(row(&out, kind.name()).is_none(), "{kind:?} should start below the fold");
+                }
+                let scroll_at = row(&out, "Zinc").expect("visible row in the theme list");
+                frame(&mut state, 0.01, vec![Event::PointerMoved(scroll_at)]);
+                frame(&mut state, 0.01, vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, if kind == ThemeKind::LiquidGlass { 2000.0 } else { -2000.0 }),
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                }]);
+                frame(&mut state, 0.01, vec![Event::PointerGone]);
+                for _ in 0..12 {
+                    out = frame(&mut state, 0.03, vec![]);
+                }
+                let at = row(&out, kind.name()).unwrap_or_else(|| panic!("{kind:?} after scrolling"));
+                frame(&mut state, 0.01, vec![Event::PointerMoved(at)]);
+                assert_eq!(state.palette, saved, "{kind:?} before dwell");
+                assert_eq!(crate::motion::effect(crate::motion::Effect::ThemeTransition), animate);
+                frame(&mut state, 0.15, vec![]);
+                for _ in 0..4 {
+                    out = frame(&mut state, 0.05, vec![]);
+                    assert_eq!(state.palette, expected, "{kind:?} while hovering");
+                    assert!(egui::Popup::is_any_open(&ctx), "{kind:?} closed the menu");
+                }
+                assert_eq!(state.config.theme, ThemeKind::HexuDark);
+                assert_eq!(state.command_center.preview_theme, Some(ThemeChoice::Builtin(kind)));
+                let rendered = row(&out, kind.name()).expect("previewed row remains in view");
+                assert!((rendered.y - at.y).abs() < 8.0, "{kind:?} shifted the hovered row");
+                assert!(out.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text)
+                        if text.galley.text() == kind.name() && text.fallback_color == expected.foreground)
+                }), "{kind:?} painted with the preview palette");
+                let shell_is_visible = if let Some(glass) = expected.glass {
+                    let backdrop = crate::ui::glass::cached_backdrop_mesh(ctx.viewport_rect(), glass);
+                    out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if *mesh == backdrop))
+                } else {
+                    out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+                        if rect.fill == expected.surface_sidebar && rect.rect.area() > 50_000.0))
+                };
+                assert!(shell_is_visible, "{kind:?} painted the app shell before a click");
+                if animate {
+                    assert!(crate::pane::paints_whole());
+                }
+                frame(&mut state, 0.05, vec![Event::PointerMoved(Pos2::new(680.0, 350.0))]);
+                frame(&mut state, 0.05, vec![]);
+                assert_eq!(state.palette, saved, "{kind:?} after leaving the row");
+                frame(&mut state, 0.01, vec![Event::PointerMoved(at)]);
+                frame(&mut state, 0.15, vec![]);
+                frame(&mut state, 0.05, vec![]);
+                assert_eq!(state.palette, expected, "{kind:?} after reentering the row");
+                frame(&mut state, 0.05, crate::ui::tests::key_press(Key::Escape));
+                frame(&mut state, 0.05, vec![]);
+                assert!(!egui::Popup::is_any_open(&ctx));
+                assert_eq!(state.palette, saved, "{kind:?} after closing");
+                assert_eq!(state.command_center.preview_theme, None);
+            }
+        }
     }
 
     #[test]
