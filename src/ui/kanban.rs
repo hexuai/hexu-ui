@@ -54,21 +54,22 @@ impl KanbanLane {
     }
 }
 
-pub(super) struct BoardDescriptor {
-    pub id: &'static str,
-    pub lanes: &'static [KanbanLane],
-    pub titles: [&'static str; 5],
-}
-
-impl BoardDescriptor {
-    pub fn title(&self, lane: KanbanLane) -> &'static str {
-        self.titles[lane as usize]
-    }
-}
-
-pub(super) struct BoardCard<'a> {
+pub(super) struct BoardDescriptor<'a, L> {
     pub id: &'a str,
-    pub lane_id: KanbanLane,
+    pub lanes: &'a [L],
+}
+
+pub(super) struct LaneHeading<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub accent: Color32,
+    pub count: usize,
+    pub folded: bool,
+}
+
+pub(super) struct BoardCard<'a, L = KanbanLane> {
+    pub id: &'a str,
+    pub lane_id: L,
     pub title: &'a str,
     pub badges: &'a [String],
     pub assignee: Option<&'a str>,
@@ -78,8 +79,8 @@ pub(super) struct BoardCard<'a> {
     pub version: Option<u64>,
 }
 
-pub(super) enum BoardIntent {
-    MoveCard { lane: KanbanLane },
+pub(super) enum BoardIntent<L = KanbanLane> {
+    MoveCard { lane: L },
     ClaimCard,
 }
 
@@ -120,22 +121,21 @@ pub(super) fn drop_payload<T: std::any::Any + Send + Sync>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn lanes(
+pub(super) fn lanes<'a, L: Copy + Eq>(
     ui: &mut Ui,
     p: &Palette,
-    descriptor: &BoardDescriptor,
-    folded: [bool; 5],
+    descriptor: &BoardDescriptor<'_, L>,
     lanes_height: f32,
-    scroll_to_lane: Option<KanbanLane>,
-    count: impl Fn(KanbanLane) -> usize,
-    mut toggle: impl FnMut(KanbanLane, bool),
-    mut contents: impl FnMut(&mut Ui, KanbanLane, Rect, bool),
+    scroll_to_lane: Option<L>,
+    describe: impl Fn(L) -> LaneHeading<'a>,
+    mut toggle: impl FnMut(L, bool),
+    mut contents: impl FnMut(&mut Ui, L, Rect, bool),
 ) {
     let area = ui.available_rect_before_wrap();
     let visible = descriptor.lanes;
     let open = visible
         .iter()
-        .filter(|&&lane| !folded[lane as usize])
+        .filter(|&&lane| !describe(lane).folded)
         .count();
     let gaps = LANE_GAP * visible.len().saturating_sub(1) as f32;
     let taken = gaps + FOLDED_LANE * (visible.len() - open) as f32;
@@ -157,7 +157,8 @@ pub(super) fn lanes(
             let (row, _) = ui.allocate_exact_size(size, Sense::hover());
             let mut left = row.left();
             for &lane in visible {
-                let folded = folded[lane as usize];
+                let heading = describe(lane);
+                let folded = heading.folded;
                 let width = if folded { FOLDED_LANE } else { lane_w };
                 let rect =
                     Rect::from_x_y_ranges(left.round()..=(left + width).round(), row.y_range());
@@ -165,15 +166,7 @@ pub(super) fn lanes(
                 if scroll_to_lane == Some(lane) {
                     ui.scroll_to_rect(rect, None);
                 }
-                if lane_header(
-                    ui,
-                    p,
-                    lane,
-                    rect,
-                    count(lane),
-                    folded,
-                    descriptor.title(lane),
-                ) {
+                if lane_header(ui, p, rect, heading) {
                     toggle(lane, !folded);
                 }
                 contents(ui, lane, rect, folded);
@@ -195,12 +188,12 @@ pub(super) fn inspector(ui: &mut Ui, p: &Palette, id: &'static str, content: imp
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn card_surface(
+pub(super) fn card_surface<L>(
     ui: &Ui,
     p: &Palette,
     rect: Rect,
     id: egui::Id,
-    card: &BoardCard<'_>,
+    card: &BoardCard<'_, L>,
     selected: bool,
     draggable: bool,
 ) -> (egui::Response, bool) {
@@ -240,11 +233,11 @@ pub(super) fn card_fill(p: &Palette) -> Color32 {
 }
 
 /// The card that an arrow, Home, End or H, J, K or L leads to from the selected one.
-pub(super) fn board_step(
+pub(super) fn board_step<'a, L: Copy>(
     ui: &Ui,
-    lanes: &[Vec<String>; 5],
-    visible_lanes: &[KanbanLane],
+    visible_lanes: &[L],
     selected: Option<&str>,
+    cards: impl Fn(L) -> &'a [String],
 ) -> Option<String> {
     let pressed = |a, b| {
         ui.input_mut(|i| i.consume_key(Modifiers::NONE, a) || i.consume_key(Modifiers::NONE, b))
@@ -258,16 +251,17 @@ pub(super) fn board_step(
         return None;
     }
     let at = selected.and_then(|id| {
-        visible_lanes.iter().enumerate().find_map(|(pos, &lane)| {
-            Some((pos, lanes[lane as usize].iter().position(|x| x == id)?))
-        })
+        visible_lanes
+            .iter()
+            .enumerate()
+            .find_map(|(pos, &lane)| Some((pos, cards(lane).iter().position(|x| x == id)?)))
     });
     let Some((pos, card)) = at else {
         return visible_lanes
             .iter()
-            .find_map(|&lane| lanes[lane as usize].first().cloned());
+            .find_map(|&lane| cards(lane).first().cloned());
     };
-    let current = &lanes[visible_lanes[pos] as usize];
+    let current = cards(visible_lanes[pos]);
     if end != 0 {
         return if end > 0 {
             current.last()
@@ -285,7 +279,7 @@ pub(super) fn board_step(
     loop {
         next = next.checked_add_signed(across as isize)?;
         let &lane = visible_lanes.get(next)?;
-        let ids = &lanes[lane as usize];
+        let ids = cards(lane);
         if !ids.is_empty() {
             return Some(ids[card.min(ids.len() - 1)].clone());
         }
@@ -300,15 +294,14 @@ const LANE_WIDTH: (f32, f32) = (200.0, 420.0);
 pub(super) const CARD_GAP: f32 = 8.0;
 
 /// Paints a lane and its heading. Returns whether a click folds or opens it.
-fn lane_header(
-    ui: &Ui,
-    p: &Palette,
-    lane: KanbanLane,
-    rect: Rect,
-    count: usize,
-    folded: bool,
-    title: &str,
-) -> bool {
+fn lane_header(ui: &Ui, p: &Palette, rect: Rect, heading: LaneHeading<'_>) -> bool {
+    let LaneHeading {
+        key,
+        title,
+        accent,
+        count,
+        folded,
+    } = heading;
     let radius = CornerRadius::same(8);
     let stroke = Stroke::new(1.0, p.border);
     ui.painter()
@@ -320,7 +313,7 @@ fn lane_header(
     };
     let resp = ui.interact(
         header,
-        ui.scope_id().with(("timeline_tasks_lane", lane.key())),
+        ui.scope_id().with(("timeline_tasks_lane", key)),
         Sense::click(),
     );
     crate::render_cache::record_widget(&resp);
@@ -335,8 +328,7 @@ fn lane_header(
         paint_hover(ui, p, resp.id, rect, radius, hot);
         let x = rect.center().x;
         let y = rect.top() + ui_row(LANE_HEADER) * 0.5;
-        ui.painter()
-            .circle_filled(Pos2::new(x, y), 3.5, lane.accent(p));
+        ui.painter().circle_filled(Pos2::new(x, y), 3.5, accent);
         let at = Pos2::new(x, y + 22.0);
         let count = count.to_string();
         ui.painter().text(
@@ -350,7 +342,7 @@ fn lane_header(
     } else {
         let cy = header.center().y;
         ui.painter()
-            .circle_filled(Pos2::new(rect.left() + 16.0, cy), 3.5, lane.accent(p));
+            .circle_filled(Pos2::new(rect.left() + 16.0, cy), 3.5, accent);
         let left = rect.left() + 28.0;
         let font = ui_font(Weight::SemiBold, 13.0);
         let title_w =
@@ -391,8 +383,7 @@ mod tests {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let descriptor = BoardDescriptor {
             id: "lane_drop_test",
-            lanes: &KanbanLane::ACTIVE,
-            titles: ["Backlog", "In Progress", "Review", "Done", "Archived"],
+            lanes: &["inbox", "ready", "doing", "shipped"],
         };
         let input = |events| egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 680.0))),
@@ -402,24 +393,32 @@ mod tests {
         let draw = |events| {
             let mut rects = [Rect::NOTHING; 4];
             let mut dropped = None;
-            let _ = ctx.run_ui(input(events), |ui| {
+            ctx.run_ui(input(events), |ui| {
                 lanes(
                     ui,
                     &state.palette,
                     &descriptor,
-                    [false, true, false, false, false],
                     400.0,
                     None,
-                    |_| 0,
+                    |lane| LaneHeading {
+                        key: lane,
+                        title: lane,
+                        accent: state.palette.dot_running,
+                        count: 0,
+                        folded: lane == "ready",
+                    },
                     |_, _| {},
                     |ui, lane, rect, _| {
-                        rects[lane as usize] = rect;
+                        let index = descriptor.lanes.iter().position(|&id| id == lane).unwrap();
+                        rects[index] = rect;
                         if let Some(payload) = drop_payload::<&str>(ui, rect) {
                             dropped = Some((lane, *payload));
                         }
                     },
                 );
-            });
+            })
+            .textures_delta
+            .clear();
             (rects, dropped)
         };
         let (rects, _) = draw(vec![]);
@@ -439,6 +438,6 @@ mod tests {
         draw(vec![egui::Event::PointerMoved(pos), button(true)]);
         egui::DragAndDrop::set_payload(&ctx, "card-1");
         let (_, moved) = draw(vec![button(false)]);
-        assert_eq!(moved, Some((KanbanLane::Running, "card-1")));
+        assert_eq!(moved, Some(("ready", "card-1")));
     }
 }

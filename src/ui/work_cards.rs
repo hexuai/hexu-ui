@@ -1,6 +1,6 @@
 //! Tasks adapter for the workspace-scoped Kanban plugin.
 
-use super::kanban::{self, BoardCard, BoardDescriptor, BoardIntent, KanbanLane};
+use super::kanban::{self, BoardCard, BoardDescriptor, BoardIntent, KanbanLane, LaneHeading};
 use super::widgets::{
     ButtonKind, TextButton, confirm_dialog, empty_state, page_header, segmented_control,
 };
@@ -15,10 +15,9 @@ use std::collections::HashMap;
 
 pub(crate) const PLUGIN: &str = "kanban";
 const ACTOR: &str = "Workspace user";
-const DESCRIPTOR: BoardDescriptor = BoardDescriptor {
+const DESCRIPTOR: BoardDescriptor<'static, KanbanLane> = BoardDescriptor {
     id: "work_cards",
     lanes: &KanbanLane::ACTIVE,
-    titles: ["Backlog", "In Progress", "Review", "Done", "Archived"],
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -38,6 +37,10 @@ impl Status {
             Self::Review => KanbanLane::Review,
             Self::Done => KanbanLane::Done,
         }
+    }
+
+    fn title(lane: KanbanLane) -> &'static str {
+        ["Backlog", "In Progress", "Review", "Done", "Archived"][lane as usize]
     }
 
     fn for_lane(lane: KanbanLane) -> Option<&'static str> {
@@ -596,12 +599,11 @@ fn render(
         keyboard && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Slash));
     let mut jump = None;
     if keyboard {
-        if let Some(id) = kanban::board_step(
-            ui,
-            &board.lanes,
-            DESCRIPTOR.lanes,
-            board.selected.as_deref(),
-        ) {
+        if let Some(id) =
+            kanban::board_step(ui, DESCRIPTOR.lanes, board.selected.as_deref(), |lane| {
+                &board.lanes[lane as usize]
+            })
+        {
             jump = board.cards.get(&id).map(|card| card.status.lane());
             if let Some(lane) = jump {
                 board.folded[lane as usize] = false;
@@ -738,10 +740,15 @@ fn render(
                 ui,
                 p,
                 &DESCRIPTOR,
-                board.folded,
                 height,
                 jump,
-                |lane| board.lanes[lane as usize].len(),
+                |lane| LaneHeading {
+                    key: lane.key(),
+                    title: Status::title(lane),
+                    accent: lane.accent(p),
+                    count: board.lanes[lane as usize].len(),
+                    folded: board.folded[lane as usize],
+                },
                 |lane, value| folded[lane as usize] = value,
                 |ui, lane, rect, folded| {
                     if !folded {
@@ -986,7 +993,7 @@ fn inspector(
                             let label = if lane == KanbanLane::Waiting && card.assignee.is_some() {
                                 "Backlog (release claim)"
                             } else {
-                                DESCRIPTOR.title(lane)
+                                Status::title(lane)
                             };
                             if ui.selectable_label(false, label).clicked() {
                                 action = Action::intent(
@@ -1369,9 +1376,11 @@ mod tests {
             }],
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| {
+        ctx.run_ui(input, |ui| {
             assert!(render(ui, &palette, &mut board, |_| Some("Reviewer".into())).is_none());
-        });
+        })
+        .textures_delta
+        .clear();
         assert_eq!(board.selected.as_deref(), Some("card-1"));
         assert!(!board.closed);
     }
@@ -1384,7 +1393,7 @@ mod tests {
         card.assignee = None;
         let mut action = None;
         let mut draw = |events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1398,7 +1407,9 @@ mod tests {
                         action = Some(picked);
                     }
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         let first = draw(vec![]);
         let position = |label| {
@@ -1445,7 +1456,9 @@ mod tests {
         state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
         state.work_cards = board();
         state.work_cards.work_view = true;
-        let _ = ctx.run_ui(Default::default(), |ui| show_tasks(ui, &mut state));
+        ctx.run_ui(Default::default(), |ui| show_tasks(ui, &mut state))
+            .textures_delta
+            .clear();
         assert!(state.work_cards.cards.is_empty());
         assert!(state.work_cards.request.is_none());
         assert!(state.work_cards.work_view);

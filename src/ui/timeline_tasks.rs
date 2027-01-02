@@ -1,7 +1,7 @@
 //! Timeline and task enhancements: semantic program/MCP tool icons, Block Details side panel,
 //! and Kanban Tasks board with details sidebar and keyboard navigation.
 
-use super::kanban::{self, BoardCard, BoardDescriptor, board_step, card_fill, CARD_GAP, LANE_HEADER};
+use super::kanban::{self, BoardCard, BoardDescriptor, LaneHeading, board_step, card_fill, CARD_GAP, LANE_HEADER};
 use crate::client::UiCommand;
 use crate::compaction;
 use crate::display::{
@@ -1523,7 +1523,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
             show_details = !show_details;
         }
-        if let Some(id) = board_step(ui, &lanes, visible_lanes, selected_id.as_deref()) {
+        if let Some(id) = board_step(ui, visible_lanes, selected_id.as_deref(), |lane| &lanes[lane as usize]) {
             selected_id = Some(id);
             scroll_to_card = true;
         }
@@ -1655,10 +1655,14 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         let descriptor = BoardDescriptor {
             id: "timeline_tasks_kanban_lanes_h",
             lanes: visible_lanes,
-            titles: KanbanLane::ALL.map(KanbanLane::title),
         };
-        kanban::lanes(ui, &p, &descriptor, folded,
-            lanes_height, scroll_to_lane, |lane| lanes[lane as usize].len(),
+        kanban::lanes(ui, &p, &descriptor, lanes_height, scroll_to_lane, |lane| LaneHeading {
+            key: lane.key(),
+            title: lane.title(),
+            accent: lane.accent(&p),
+            count: lanes[lane as usize].len(),
+            folded: folded[lane as usize],
+        },
             |lane, folded| remember(&lane.fold_key(), folded),
             |ui, lane, rect, folded| {
                 if folded {
