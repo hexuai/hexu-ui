@@ -41,8 +41,7 @@ struct Block {
 #[derive(Default)]
 pub struct WorkspaceMap {
     query: String,
-    /// The versions of agents and workspaces and the minute that `blocks` were made for.
-    key: Option<(u64, u64, i64)>,
+    key: Option<(u64, u64, u64, i64)>,
     blocks: Vec<Block>,
     was_shown: bool,
 }
@@ -61,6 +60,9 @@ const fn tile_size(age: Option<i64>) -> f32 {
 fn blocks(state: &AppState) -> Vec<Block> {
     let mut projects: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for (id, ws) in &state.workspaces {
+        if state.is_internal_manager_workspace(id) {
+            continue;
+        }
         let project = ws.project_id.as_deref().filter(|id| !id.is_empty()).unwrap_or_else(|| ws.effective_project_name());
         projects.entry(project).or_default().push((ws.created_at.as_deref().unwrap_or_default(), id));
     }
@@ -114,7 +116,7 @@ fn cell_size(blocks: &[Block], room: Vec2) -> f32 {
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut map = std::mem::take(&mut state.workspace_map);
-    let key = (state.agents_version, state.workspaces_version, state.frame_now_secs / 60);
+    let key = (state.agents_version, state.workspaces_version, state.manager_workspace_key(), state.frame_now_secs / 60);
     if map.key != Some(key) {
         map.blocks = blocks(state);
         map.key = Some(key);
@@ -125,7 +127,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     page(ui, "workspace_map", 1400.0, |ui| {
         let mut subtitle = "The larger the tile, the more recently you were there.".to_owned();
         if !map.blocks.is_empty() {
-            let workspaces = plural(state.workspaces.len(), "workspace");
+            let workspaces = plural(map.blocks.iter().map(|block| block.tiles.len()).sum(), "workspace");
             subtitle = format!("{workspaces} in {}. {subtitle}", plural(map.blocks.len(), "project"));
         }
         let mut entered = false;

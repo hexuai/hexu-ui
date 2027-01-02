@@ -1235,6 +1235,7 @@ struct PaletteStateKey {
     conversation_revision: u64,
     agents_version: u64,
     workspaces_version: u64,
+    manager_workspace_key: u64,
     agents_len: usize,
     workspaces_len: usize,
     listed_agents_len: usize,
@@ -1313,6 +1314,7 @@ impl PaletteStateKey {
             conversation_revision: state.command_center.conversation_search.revision,
             agents_version: state.agents_version,
             workspaces_version: state.workspaces_version,
+            manager_workspace_key: state.manager_workspace_key(),
             agents_len: state.agents.len(),
             workspaces_len: state.workspaces.len(),
             listed_agents_len: state.listed_agent_ids.len(),
@@ -1902,6 +1904,9 @@ fn matching_sections_with_hint(
             let mut in_rows: HashSet<&str> = HashSet::new();
             let mut ws_hits: Vec<(i32, u32)> = Vec::new();
             let mut score_ws = |idx: usize, id: &String| {
+                if state.is_internal_manager_workspace(id) {
+                    return;
+                }
                 let Some(ws) = state.workspaces.get(id) else {
                     return;
                 };
@@ -4297,6 +4302,54 @@ mod tests {
             state.open_view(page.view());
             let expected = if native { ActiveView::Tasks } else { ActiveView::Conversation };
             assert_eq!(state.active_view, expected, "{}", command.label());
+        }
+    }
+
+    #[test]
+    fn manager_workspace_is_absent_from_both_palette_scopes() {
+        let mut state = test_state();
+        for (id, path) in [
+            ("by-id", "/work/assistant"),
+            ("by-agent", "/work/office"),
+            ("by-path", "/custom/daemon/plugin-data/manager/manager"),
+            ("user", "/work/manager"),
+        ] {
+            state.workspaces.insert(id.into(), WorkspaceDescriptor {
+                id: id.into(),
+                name: format!("Manager {id}"),
+                workspace_directory: Some(path.into()),
+                ..Default::default()
+            });
+        }
+        state.rebuild_sorted_workspaces();
+        let workspace_ids = |state: &AppState, scope, query| {
+            matching_sections(state, scope, query)
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .filter_map(|item| match item.row {
+                    RowRef::Workspace(idx) => Some(state.sorted_workspace_ids[idx as usize].clone()),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        for scope in [CommandScope::All, CommandScope::Workspaces] {
+            let initial = workspace_ids(&state, scope, "");
+            assert_eq!(initial, ["by-agent", "by-id", "user"].map(String::from).into());
+        }
+        let before = PaletteStateKey::from_state(&state);
+        state.manager.workspace_id = Some("by-id".into());
+        assert_ne!(before, PaletteStateKey::from_state(&state));
+        state.manager.agent_id = Some("assistant".into());
+        let snap = AgentSnapshot {
+            id: "assistant".into(),
+            workspace_id: Some("by-agent".into()),
+            ..Default::default()
+        };
+        state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        for scope in [CommandScope::All, CommandScope::Workspaces] {
+            for query in ["", "Manager"] {
+                assert_eq!(workspace_ids(&state, scope, query), ["user".to_owned()].into());
+            }
         }
     }
 

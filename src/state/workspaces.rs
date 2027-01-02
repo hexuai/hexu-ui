@@ -154,7 +154,41 @@ fn merge_workspace_tabs<'a, T: Eq + std::hash::Hash + 'a>(
     tabs
 }
 
+/// ManagerStore.agentDirectory is the plugin data directory with a final "manager" component.
+fn is_manager_directory(path: &str) -> bool {
+    let mut components = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+    components.next() == Some("manager")
+        && matches!(components.next(), Some("manager" | "paseo-manager"))
+        && components.next() == Some("plugin-data")
+        && components.next().is_some()
+}
+
 impl AppState {
+    fn manager_agent_workspace(&self) -> Option<&str> {
+        self.manager.agent_id.as_deref()
+            .and_then(|id| self.agents.get(id))
+            .and_then(|agent| agent.snapshot.workspace_id.as_deref())
+    }
+
+    pub(crate) fn is_internal_manager_workspace(&self, workspace_id: &str) -> bool {
+        self.manager.workspace_id.as_deref() == Some(workspace_id)
+            || self.manager_agent_workspace() == Some(workspace_id)
+            || self.workspaces.get(workspace_id).is_some_and(|ws| is_manager_directory(ws.directory()))
+    }
+
+    pub(crate) fn is_internal_manager_project(&self, project: &ProjectDescriptor) -> bool {
+        is_manager_directory(&project.project_root_path)
+    }
+
+    /// Cache key for identity changes that arrive independently of the workspace list.
+    pub(crate) fn manager_workspace_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = crate::ui::widgets::FxHasher::default();
+        self.manager.workspace_id.as_deref().hash(&mut hasher);
+        self.manager_agent_workspace().hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Returns the cached `(uri, bytes)` real project icon for `cwd` (longest-prefix match on project root).
     pub fn project_icon_for_cwd(&self, cwd: &str) -> Option<&(String, Arc<[u8]>)> {
         self.project_icon_id_for_cwd(cwd).and_then(|pid| self.project_icons.get(pid))

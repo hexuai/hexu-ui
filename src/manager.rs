@@ -6867,11 +6867,13 @@ mod tests {
         tree.ensure_fresh(&state, true);
         use crate::sidebar_tree::SidebarRowKind;
         assert!(tree.rows().iter().any(|row| matches!(&row.kind,
-            SidebarRowKind::Workspace { workspace_id, agent_count: 1, .. } if workspace_id == "legacy"
+            SidebarRowKind::Workspace { workspace_id, agent_count: 1, .. } if workspace_id == "project"
         )));
-        assert!(!tree.rows().iter().any(|row| matches!(&row.kind,
-            SidebarRowKind::Agent { agent_id, .. } if agent_id == "manager"
-        )));
+        assert!(!tree.rows().iter().any(|row| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id, .. } => workspace_id == "legacy",
+            SidebarRowKind::Agent { agent_id, .. } => agent_id == "manager" || agent_id == "legacy-chat",
+            _ => false,
+        }));
         state.select_agent("project-chat".into());
 
         state.open_manager_chat();

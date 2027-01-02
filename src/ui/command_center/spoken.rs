@@ -753,7 +753,9 @@ fn read_name(state: &AppState, words: &[String], at: usize) -> Option<(usize, St
 }
 
 fn workspace_names(state: &AppState) -> impl Iterator<Item = (&str, &str)> {
-    state.workspaces.iter().map(|(id, workspace)| (id.as_str(), workspace.display_name()))
+    state.workspaces.iter()
+        .filter(|(id, _)| !state.is_internal_manager_workspace(id))
+        .map(|(id, workspace)| (id.as_str(), workspace.display_name()))
 }
 
 fn chat_names(state: &AppState) -> impl Iterator<Item = (&str, &str)> {

@@ -205,6 +205,7 @@ pub struct WorkspaceRowLoc {
 #[derive(Clone, Debug, Default)]
 pub struct SidebarTree {
     rows: Vec<SidebarRow>,
+    total_workspaces: usize,
     path_suffixes: HashMap<String, String>,
     fingerprint: Option<u64>,
     dirty: bool,
@@ -433,7 +434,9 @@ impl SidebarTree {
                 let Some(ws) = state.workspaces.get(ws_id) else {
                     continue;
                 };
-                if has_filter && !filter.accepts(state, ws_id, ws) {
+                if state.is_internal_manager_workspace(ws_id)
+                    || has_filter && !filter.accepts(state, ws_id, ws)
+                {
                     continue;
                 }
                 let key: Cow<'_, str> = match state.sidebar_grouping {
@@ -512,6 +515,10 @@ impl SidebarTree {
         sums
     }
 
+    pub fn total_workspaces(&self) -> usize {
+        self.total_workspaces
+    }
+
     /// Count of primary items (workspaces when present, else agents in fallback mode).
     pub fn workspace_count(&self) -> usize {
         let ws_count = self
@@ -562,6 +569,7 @@ impl SidebarTree {
             ^ (state.sidebar_filter.len() as u64)
             ^ ((state.config.workspace_names as u64) << 56)
             ^ state.provider_subagents_version.wrapping_mul(0x517c_c1b7_2722_0a95);
+        let fast_fp = fast_fp ^ state.manager_workspace_key();
         // The sections go by age.
         let fast_fp = if state.sidebar_grouping == SidebarGrouping::ByActivity {
             fast_fp ^ (state.frame_now_secs / 600).cast_unsigned().wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -578,9 +586,18 @@ impl SidebarTree {
 
     fn rebuild(&mut self, state: &AppState, nested: bool) {
         self.rows.clear();
-        self.path_suffixes = crate::ui::bulk_archive::path_suffixes(state.workspaces.values().map(|ws| {
-            (ws.id.as_str(), ws.sidebar_name(state.config.workspace_names), ws.directory())
-        }));
+        self.total_workspaces = if state.workspaces.is_empty() {
+            state.listed_agent_ids.len()
+        } else {
+            state.sorted_workspace_ids.iter()
+                .filter(|id| !state.is_internal_manager_workspace(id))
+                .count()
+        };
+        self.path_suffixes = crate::ui::bulk_archive::path_suffixes(
+            state.workspaces.values()
+                .filter(|ws| !state.is_internal_manager_workspace(&ws.id))
+                .map(|ws| (ws.id.as_str(), ws.sidebar_name(state.config.workspace_names), ws.directory())),
+        );
         self.pinned_section = 0..0;
         self.project_parents.clear();
         self.ws_group_ranges.clear();
@@ -622,6 +639,9 @@ impl SidebarTree {
         let focus = state.active_focus_set().filter(|_| !has_filter);
         let mut filter = WorkspaceFilter::new(&filter_lower);
         let visible = state.sorted_workspace_ids.iter().filter_map(|id| {
+            if state.is_internal_manager_workspace(id) {
+                return None;
+            }
             let ws = state.workspaces.get(id);
             let matches = if has_filter {
                 ws.is_some_and(|ws| filter.accepts(state, id, ws))
@@ -794,7 +814,8 @@ impl SidebarTree {
             let occupied = occupied_projects(state.workspaces.values());
             for prj in state.empty_projects.iter().filter(|prj| focus.is_none_or(|set| set.members.contains(&prj.project_id))) {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
-                if group_map.contains_key(&prj.project_id)
+                if state.is_internal_manager_project(prj)
+                    || group_map.contains_key(&prj.project_id)
                     || (!norm_dir.is_empty() && group_map.contains_key(&norm_dir))
                     || occupied(&prj.project_id, &norm_dir)
                 {

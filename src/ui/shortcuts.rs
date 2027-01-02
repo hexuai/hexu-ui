@@ -90,6 +90,11 @@ pub(super) fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     if let Some(wait) = wait {
         ctx.request_repaint_after(Duration::from_secs_f64(wait));
     }
+    if state.switcher.as_ref().is_some_and(|switcher| {
+        switcher.ids.iter().any(|id| state.is_internal_manager_workspace(id))
+    }) {
+        state.switcher = None;
+    }
     // Letting go of Alt opens the chosen workspace. A window that lost the focus chooses nothing.
     if !alt && let Some(switcher) = state.switcher.take()
         && !blurred

@@ -90,3 +90,29 @@ fn palette_scope_shortcuts_open_directly_to_commands_and_files() {
     run_pass(&ctx, &mut state, press_with(Key::P, Modifiers::COMMAND));
     assert!(!state.command_center.open);
 }
+
+#[test]
+fn manager_workspace_is_skipped_when_opening_palette_results() {
+    let (ctx, mut state) = test_ctx_and_state();
+    for (id, path) in [
+        ("private", "/custom/daemon/plugin-data/manager/manager"),
+        ("user", "/repos/manager"),
+    ] {
+        let workspace = crate::protocol::WorkspaceDescriptor {
+            id: id.into(),
+            name: if id == "private" { "Manager ledger" } else { "Manager ledger repo" }.into(),
+            workspace_directory: Some(path.into()),
+            ..Default::default()
+        };
+        state.workspaces.insert(id.into(), workspace);
+    }
+    state.rebuild_sorted_workspaces();
+    for query in ["Manager ledger", "@Manager ledger"] {
+        state.selected_workspace_id = None;
+        state.command_center.open_with_scope(CommandScope::All);
+        state.command_center.query = query.into();
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("user"), "{query}");
+    }
+}

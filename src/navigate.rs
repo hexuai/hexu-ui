@@ -425,9 +425,9 @@ impl AppState {
     /// Opens the switcher, or goes on in it.
     pub fn step_switcher(&mut self, by: isize) {
         if self.switcher.is_none() {
-            let exists = |id: &&str| self.workspaces.contains_key(*id);
+            let visible = |id: &&str| self.workspaces.contains_key(*id) && !self.is_internal_manager_workspace(id);
             let ids: Vec<String> =
-                self.visits.latest().filter(exists).take(SWITCHER_CARDS).map(ToOwned::to_owned).collect();
+                self.visits.latest().filter(visible).take(SWITCHER_CARDS).map(ToOwned::to_owned).collect();
             if ids.len() < 2 {
                 self.show_toast(Toast::note("No other workspace was open yet"));
                 return;
@@ -466,15 +466,16 @@ impl AppState {
         })
     }
 
-    /// Idle workspaces that nobody touched for a week, the longest quiet first. Leaves out pinned
-    /// ones, the open one and those that the user put off.
+    /// Idle user workspaces that nobody touched for a week, the longest quiet first. Leaves out
+    /// pinned ones, the open one and those that the user put off.
     pub fn quiet_workspaces(&self) -> Vec<(String, Option<i64>)> {
         let now = self.frame_now_secs;
         let mut quiet: Vec<(String, Option<i64>)> = self
             .workspaces
             .keys()
             .filter(|id| {
-                self.workspace_recency(id) == Recency::Quiet
+                !self.is_internal_manager_workspace(id)
+                    && self.workspace_recency(id) == Recency::Quiet
                     && !self.workspace_is_pinned(id)
                     && self.sweep_later.get(*id).is_none_or(|until| *until <= now)
             })
