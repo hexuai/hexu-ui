@@ -1,5 +1,5 @@
 use super::AppState;
-use crate::{client::DaemonEvent, config::SavedHost, protocol::WorkspaceDescriptor};
+use crate::{client::DaemonEvent, config::SavedHost, protocol::{ProjectDescriptor, WorkspaceDescriptor}};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -19,12 +19,14 @@ pub(crate) struct Feed {
     subscription: Option<crate::client::directories::Subscription>,
     pub status: &'static str,
     pub workspaces: HashMap<String, WorkspaceDescriptor>,
+    pub empty_projects: Vec<ProjectDescriptor>,
 }
 
 impl Feed {
     fn apply(&mut self, event: DaemonEvent) {
         match event {
-            DaemonEvent::WorkspacesSnapshot { workspaces, .. } => {
+            DaemonEvent::WorkspacesSnapshot { workspaces, empty_projects } => {
+                self.empty_projects = empty_projects;
                 self.status = "Online";
                 self.workspaces = workspaces
                     .into_iter()
@@ -32,18 +34,24 @@ impl Feed {
                     .map(|ws| (ws.id.clone(), ws))
                     .collect();
             }
+            DaemonEvent::EmptyProjects(projects) => self.empty_projects = projects,
             DaemonEvent::WorkspaceUpsert(ws) => {
+                self.empty_projects.retain(|project| Some(&project.project_id) != ws.project_id.as_ref());
                 if ws.archiving_at.is_some() || ws.background == Some(true) {
                     self.workspaces.remove(&ws.id);
                 } else {
                     self.workspaces.insert(ws.id.clone(), ws);
                 }
             }
-            DaemonEvent::WorkspaceRemove { id, .. } => {
+            DaemonEvent::WorkspaceRemove { id, empty_project, removed_project_id } => {
                 self.workspaces.remove(&id);
+                let gone = empty_project.as_ref().map(|project| &project.project_id).or(removed_project_id.as_ref());
+                self.empty_projects.retain(|project| Some(&project.project_id) != gone);
+                self.empty_projects.extend(empty_project);
             }
             DaemonEvent::Disconnected { reason } => {
                 self.workspaces.clear();
+                self.empty_projects.clear();
                 self.status = if crate::client::password_needed(&reason) {
                     "Sign in"
                 } else {
@@ -74,8 +82,27 @@ impl AppState {
         cfg!(not(target_arch = "wasm32")) && self.config.sidebar.all_hosts && self.config.hosts.len() > 1
     }
 
+    /// The open host, which may be saved under another address.
     pub(crate) fn current_host(&self) -> Option<(usize, &SavedHost)> {
-        self.config.hosts.iter().enumerate().find(|(_, host)| current(host, &self.daemon_url))
+        let mut hosts = self.config.hosts.iter().enumerate();
+        hosts.clone().find(|(_, host)| current(host, &self.daemon_url)).or_else(|| {
+            let super::ConnectionState::Connected(info) = &self.connection else { return None };
+            hosts.find(|(_, host)| !info.server_id.is_empty() && host.server_id.as_ref() == Some(&info.server_id))
+        })
+    }
+
+    /// The saved hosts other than the open one that the combined list shows. One that is saved
+    /// twice is listed once.
+    fn other_hosts(&self) -> impl Iterator<Item = (usize, &SavedHost)> {
+        let hosts = if self.combines_hosts() { self.config.hosts.as_slice() } else { &[] };
+        let current = self.current_host();
+        let is_shown = |host: &SavedHost| !self.config.sidebar.hidden_hosts.contains(&host.id);
+        let is_same = |a: &SavedHost, b: &SavedHost| a.server_id.is_some() && a.server_id == b.server_id;
+        hosts.iter().enumerate().filter(move |&(at, host)| {
+            is_shown(host)
+                && current.is_none_or(|(open, other)| at == open || !is_same(host, other))
+                && !hosts[..at].iter().any(|other| is_shown(other) && is_same(host, other))
+        })
     }
 
     /// Whether the combined list has the workspaces of the open host.
@@ -87,14 +114,18 @@ impl AppState {
     /// The workspaces of the other hosts in the combined list. Those of the host that is being
     /// opened stay among them until it has sent its own list.
     pub(crate) fn host_workspaces(&self) -> impl Iterator<Item = HostWorkspace<'_>> {
-        let hosts = if self.combines_hosts() { self.config.hosts.as_slice() } else { &[] };
-        hosts
-            .iter()
-            .enumerate()
-            .filter(|(_, host)| !self.config.sidebar.hidden_hosts.contains(&host.id))
+        self.other_hosts()
             .filter_map(|(at, host)| Some((at, host, self.directories.feeds.get(&host.id)?)))
             .flat_map(|(at, host, feed)| feed.workspaces.values().map(move |ws| HostWorkspace { at, host, ws }))
             .filter(|row| !super::workspaces::is_manager_directory(row.ws.directory()))
+    }
+
+    /// The projects without workspaces on the other hosts in the combined list.
+    pub(crate) fn host_empty_projects(&self) -> impl Iterator<Item = &ProjectDescriptor> {
+        self.other_hosts()
+            .filter_map(|(_, host)| self.directories.feeds.get(&host.id))
+            .flat_map(|feed| &feed.empty_projects)
+            .filter(|project| !self.is_internal_manager_project(project))
     }
 
     /// The name that tells a host's rows apart in the combined list. This computer needs none.
@@ -124,7 +155,7 @@ impl AppState {
     /// Keeps listing the workspaces of the open host while another one is opened, until its
     /// subscription has started.
     pub(super) fn keep_directory(&mut self) {
-        if !self.combines_hosts() || self.workspaces.is_empty() {
+        if !self.combines_hosts() || self.workspaces.is_empty() && self.empty_projects.is_empty() {
             return;
         }
         let Some(id) = self.current_host().map(|(_, host)| host.id.clone()) else { return };
@@ -134,7 +165,8 @@ impl AppState {
             .filter(|(_, ws)| ws.archiving_at.is_none() && ws.background != Some(true))
             .map(|(id, ws)| (id.clone(), ws.clone()))
             .collect();
-        self.directories.feeds.insert(id, Feed { workspaces, status: "Connecting", ..Default::default() });
+        let empty_projects = self.empty_projects.clone();
+        self.directories.feeds.insert(id, Feed { workspaces, empty_projects, status: "Connecting", ..Default::default() });
         self.directories.revision = self.directories.revision.wrapping_add(1);
     }
 
@@ -150,7 +182,8 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_directories(&mut self, ctx: &egui::Context) -> bool {
         let combined = self.combines_hosts();
-        let hidden = &self.config.sidebar.hidden_hosts;
+        let open = self.current_host().map(|(at, _)| at);
+        let listed: Vec<usize> = self.other_hosts().map(|(at, _)| at).collect();
         let dirs = &mut self.directories;
         if self.client.is_none() || (!combined && dirs.visited.is_empty() && dirs.feeds.is_empty()) {
             return false;
@@ -160,24 +193,25 @@ impl AppState {
         // The rows of a host that is being opened stay until it lists them itself, or can't.
         let opening = !matches!(self.connection, super::ConnectionState::Disconnected(_));
         dirs.feeds.retain(|id, feed| {
-            let Some(host) = self.config.hosts.iter().find(|host| &host.id == id) else {
+            let Some(at) = self.config.hosts.iter().position(|host| &host.id == id) else {
                 return false;
             };
-            if current(host, &self.daemon_url) {
+            if open == Some(at) {
                 feed.subscription = None;
                 return combined && opening;
             }
-            !hidden.contains(id) || visited.contains(id)
+            listed.contains(&at) || visited.contains(id)
         });
         let mut changed = before != dirs.feeds.len();
-        for host in &self.config.hosts {
-            if current(host, &self.daemon_url) || !dirs.visited.contains(&host.id) && (!combined || hidden.contains(&host.id)) {
+        for (at, host) in self.config.hosts.iter().enumerate() {
+            if open == Some(at) || !listed.contains(&at) && !dirs.visited.contains(&host.id) {
                 continue;
             }
             let password = dirs.signed_in.get(&host.ws_url).or(host.password.as_ref());
             let feed = dirs.feeds.entry(host.id.clone()).or_default();
             if feed.subscription.as_ref().is_none_or(|sub| {
                 sub.host.ws_url != host.ws_url
+                    || sub.host.relay_url != host.relay_url
                     || sub.host.password.as_ref() != password
                     || sub.host.server_id != host.server_id
             }) {
@@ -186,10 +220,12 @@ impl AppState {
                 *feed = Feed {
                     subscription: Some(crate::client::directories::Subscription::start(
                         target,
+                        host.relay_url.clone().filter(|relay| !relay.is_empty() && *relay != host.ws_url),
                         ctx.clone(),
                     )),
                     status: "Connecting",
                     workspaces: std::mem::take(&mut feed.workspaces),
+                    empty_projects: std::mem::take(&mut feed.empty_projects),
                 };
                 changed = true;
             }

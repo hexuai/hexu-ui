@@ -1224,6 +1224,8 @@ impl AppState {
 
     /// Connects to a saved host, falling back to its configured relay URL if direct LAN is unreachable.
     pub fn connect_to_saved_host(&mut self, host: &crate::config::SavedHost) {
+        // A page that an earlier switch was for is not on this host.
+        self.pending_deep_link = None;
         self.pending_relay_fallback = host
             .relay_url
             .clone()
@@ -1294,12 +1296,12 @@ impl AppState {
                 if let Some(host_query) = host {
                     match self.find_saved_host(&host_query) {
                         Some(saved) if !self.is_connected_to_host(&saved) => {
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
                             self.pending_deep_link = Some(DeepLink::Agent {
                                 host: None,
                                 agent_id,
                             });
-                            let label = saved.label.clone();
-                            self.connect_to_saved_host(&saved);
                             self.show_toast(Toast::working(format!("Switching to {label}")));
                             return;
                         }
@@ -1331,12 +1333,12 @@ impl AppState {
                 if let Some(host_query) = host {
                     match self.find_saved_host(&host_query) {
                         Some(saved) if !self.is_connected_to_host(&saved) => {
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
                             self.pending_deep_link = Some(DeepLink::Workspace {
                                 host: None,
                                 workspace_id,
                             });
-                            let label = saved.label.clone();
-                            self.connect_to_saved_host(&saved);
                             self.show_toast(Toast::working(format!("Switching to {label}")));
                             return;
                         }

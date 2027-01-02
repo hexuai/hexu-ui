@@ -1,7 +1,7 @@
 use crate::config::WorkspaceNames;
 use crate::display::{model_name, provider_name_cow};
 use crate::navigate::{Recency, bundles};
-use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
+use crate::protocol::{AgentStatus, ProjectDescriptor, WorkspaceDescriptor, is_main_name};
 use crate::state::directories::HostWorkspace;
 use crate::state::{AgentEntry, AppState, SidebarGrouping};
 use crate::subagents::parent_id;
@@ -448,6 +448,9 @@ impl SidebarTree {
         } else {
             String::new()
         };
+        if !state.lists_current_host() {
+            return sums;
+        }
         if !state.workspaces.is_empty() || !state.empty_projects.is_empty() {
             if state.busy_workspaces.is_empty() {
                 return sums;
@@ -629,7 +632,8 @@ impl SidebarTree {
         self.ws_group_ranges.clear();
         self.layout = None;
 
-        if !state.workspaces.is_empty() || !state.empty_projects.is_empty() || !others.is_empty() {
+        let has_workspaces = !state.workspaces.is_empty() || !state.empty_projects.is_empty() || !others.is_empty();
+        if has_workspaces || state.host_empty_projects().next().is_some() || !state.lists_current_host() {
             self.rows.reserve(state.sorted_workspace_ids.len() + others.len() + 32);
             others.sort_by(|a, b| compare_host_workspaces(state, a, b));
             self.rebuild_from_workspaces(state, others, nested);
@@ -702,6 +706,7 @@ impl SidebarTree {
             }
             SidebarGrouping::ByActivity => {
                 let (pinned, rest): (Vec<_>, Vec<_>) = visible.partition(is_pinned);
+                others.sort_by_key(|row| (row.at, !row.ws.is_pinned(), row.ws.workspace_status(), std::cmp::Reverse(host_touched_secs(row.ws))));
                 let (other_pins, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|row| row.ws.is_pinned());
                 self.push_section(state, "Pinned", &pinned, &other_pins, false, Some(true));
                 let mut sections = Recency::ALL.map(|recency| (recency, Vec::new()));
@@ -768,7 +773,7 @@ impl SidebarTree {
                     }
                 });
                 let (other_pins, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|row| row.ws.is_pinned());
-                let projects = Self::group_workspaces(state, unpinned, &others, !has_filter && lists_current, nested);
+                let projects = Self::group_workspaces(state, unpinned, &others, !has_filter, nested);
                 if !pinned_ids.is_empty() || !other_pins.is_empty() {
                     let collapsed = is_folded(state, "Pinned");
                     self.rows.push(SidebarRow {
@@ -864,7 +869,8 @@ impl SidebarTree {
         if include_empty {
             let focus = state.active_focus_set();
             let occupied = occupied_projects(state.workspaces.values());
-            for prj in state.empty_projects.iter().filter(|prj| focus.is_none_or(|set| set.members.contains(&prj.project_id))) {
+            let shown = |prj: &&ProjectDescriptor| focus.is_none_or(|set| set.members.contains(&prj.project_id));
+            for prj in state.empty_projects.iter().filter(shown).filter(|_| state.lists_current_host()) {
                 let root = normalize_folder_path(&prj.project_root_path);
                 let norm_dir = project_dir(state, &root).into_owned();
                 if state.is_internal_manager_project(prj)
@@ -899,6 +905,16 @@ impl SidebarTree {
             }
         }
 
+        let new_group = |dir: &str, label: &str| ProjectGroup {
+            label: label.to_owned(),
+            main_dir: None,
+            scope: OWN_HOST_SCOPE.to_owned(),
+            root: String::new(),
+            norm_dir: dir.to_owned(),
+            collapse_key: dir.to_owned(),
+            item_ids: Vec::new(),
+            others: Vec::new(),
+        };
         let mut unowned_others = Vec::new();
         for (at, row) in others.iter().enumerate() {
             let root = row.ws.project_root_path.as_deref().unwrap_or_default();
@@ -908,19 +924,23 @@ impl SidebarTree {
                 continue;
             }
             let idx = *group_map.entry(dir).or_insert_with_key(|dir| {
-                projects.push(ProjectGroup {
-                    label: row.ws.effective_project_name().to_owned(),
-                    main_dir: None,
-                    scope: OWN_HOST_SCOPE.to_owned(),
-                    root: String::new(),
-                    norm_dir: dir.clone(),
-                    collapse_key: dir.clone(),
-                    item_ids: Vec::new(),
-                    others: Vec::new(),
-                });
+                projects.push(new_group(dir, row.ws.effective_project_name()));
                 projects.len() - 1
             });
             projects[idx].others.push(at);
+        }
+        if include_empty {
+            let focus = state.active_focus_set();
+            for prj in state.host_empty_projects() {
+                let dir = home_relative_key(&normalize_folder_path_cow(&prj.project_root_path)).into_owned();
+                if dir.is_empty() || focus.is_some_and(|set| !set.members.contains(&prj.project_id)) {
+                    continue;
+                }
+                group_map.entry(dir).or_insert_with_key(|dir| {
+                    projects.push(new_group(dir, prj.effective_name()));
+                    projects.len() - 1
+                });
+            }
         }
 
         projects.sort_by(|a, b| {
@@ -1184,7 +1204,8 @@ impl SidebarTree {
         if known_pinned == Some(true) || state.sidebar_grouping == SidebarGrouping::Flat {
             self.pinned_section = start..self.rows.len();
         }
-        let bundled = if state.config.bundle_workspaces && state.sidebar_filter.trim().is_empty() {
+        // Rows of other hosts are not bundled, so bundles would open and fold as hosts are switched.
+        let bundled = if state.config.bundle_workspaces && !state.combines_hosts() && state.sidebar_filter.trim().is_empty() {
             let names: Vec<(&str, &str)> = ids
                 .iter()
                 .map(|(_, ws)| {
@@ -1745,9 +1766,19 @@ fn add_host_tag(state: &AppState, tag: &str, meta: &mut String, beside: &mut Str
     }
 }
 
+fn host_touched_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
+    ws.last_user_message_at.as_deref().or(ws.created_at.as_deref()).and_then(crate::display::parse_iso_secs)
+}
+
 fn host_recency(state: &AppState, ws: &WorkspaceDescriptor) -> Recency {
-    let touched = ws.last_user_message_at.as_deref().or(ws.created_at.as_deref()).and_then(crate::display::parse_iso_secs);
-    Recency::of(ws.workspace_status(), touched, state.frame_now_secs)
+    Recency::of(ws.workspace_status(), host_touched_secs(ws), state.frame_now_secs)
+}
+
+/// The place that the user gave to a pinned workspace while its host was open.
+fn host_pin_rank(state: &AppState, row: &HostWorkspace<'_>) -> Option<usize> {
+    let layout = state.host_layouts.get(&crate::host_layout::host_key(&row.host.ws_url))?;
+    let (rank, pinned_at) = layout.pinned_workspace_order.get(&row.ws.id)?;
+    (*pinned_at == row.ws.pinned_at).then_some(*rank)
 }
 
 /// By host, then as [`AppState::compare_workspace_ids`] sorts the workspaces of the open one.
@@ -1757,6 +1788,13 @@ fn compare_host_workspaces(state: &AppState, a: &HostWorkspace<'_>, b: &HostWork
     let names = state.config.workspace_names;
     a.at.cmp(&b.at)
         .then_with(|| b.ws.is_pinned().cmp(&a.ws.is_pinned()))
+        .then_with(|| {
+            if !a.ws.is_pinned() {
+                return std::cmp::Ordering::Equal;
+            }
+            let rank = |row| host_pin_rank(state, row).unwrap_or(usize::MAX);
+            rank(a).cmp(&rank(b))
+        })
         .then_with(|| match state.config.sidebar_sort {
             SidebarSort::StatusPriority => {
                 a.ws.workspace_status().cmp(&b.ws.workspace_status()).then_with(|| updated(b).cmp(&updated(a)))
@@ -1769,22 +1807,27 @@ fn compare_host_workspaces(state: &AppState, a: &HostWorkspace<'_>, b: &HostWork
         .then_with(|| a.ws.id.cmp(&b.ws.id))
 }
 
-/// A folder below the user's home folder as `~/…`, so that it has one name on all computers.
-fn home_relative_key(dir: &str) -> Cow<'_, str> {
+/// The part of a folder's path below the home folder of its user.
+fn below_home(dir: &str) -> Option<&str> {
     let below_user = ["/home/", "/Users/", "/var/home/"]
         .iter()
         .find_map(|homes| dir.strip_prefix(homes))
         .or_else(|| dir.get(1..).and_then(|rest| rest.strip_prefix(":/Users/")))
         .map(|rest| rest.split_once('/').map_or("", |(_, rest)| rest));
-    match below_user.or_else(|| dir.strip_prefix("/root/")) {
-        Some(rest) if !rest.is_empty() => Cow::Owned(format!("~/{rest}")),
-        _ => Cow::Borrowed(dir),
-    }
+    below_user.or_else(|| dir.strip_prefix("/root/")).filter(|rest| !rest.is_empty())
+}
+
+/// A folder below the home folder as `~/…`, so that it has one name on all computers.
+fn home_relative_key(dir: &str) -> Cow<'_, str> {
+    below_home(dir).map_or(Cow::Borrowed(dir), |rest| Cow::Owned(format!("~/{rest}")))
 }
 
 /// What a project goes by: its folder, which the combined list shares between hosts.
 fn project_dir<'a>(state: &AppState, root: &'a str) -> Cow<'a, str> {
-    if state.combines_hosts() { home_relative_key(root) } else { Cow::Borrowed(root) }
+    let Some(rest) = below_home(root).filter(|_| state.combines_hosts()) else { return Cow::Borrowed(root) };
+    // Two users of the open host can have a folder of that name. Their projects stay apart.
+    let is_taken = state.project_by_root.keys().any(|other| other != root && below_home(other) == Some(rest));
+    if is_taken { Cow::Borrowed(root) } else { home_relative_key(root) }
 }
 
 fn workspace_collapse_key<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> Cow<'a, str> {
@@ -2591,17 +2634,80 @@ mod tests {
 
     #[test]
     fn rows_stay_in_place_while_another_host_is_opened() {
-        let mut state = two_hosts();
-        let before = outline(&state);
-        state.connect_to(FAR.into(), None);
-        assert!(state.workspaces.is_empty());
-        assert_eq!(outline(&state), before);
+        for grouping in [SidebarGrouping::ByProject, SidebarGrouping::ByActivity, SidebarGrouping::ByStatus, SidebarGrouping::Flat] {
+            let mut state = two_hosts();
+            state.sidebar_grouping = grouping;
+            state.config.bundle_workspaces = true;
+            for name in ["Flora", "Look", "Shore"] {
+                let ws = WorkspaceDescriptor {
+                    id: name.into(),
+                    project_root_path: Some("/home/u/gust".into()),
+                    project_display_name: Some("gust".into()),
+                    name: format!("Films: {name}"),
+                    ..Default::default()
+                };
+                state.workspaces.insert(name.into(), ws);
+            }
+            state.rebuild_sorted_workspaces();
+            let bare = |id: &str| ProjectDescriptor {
+                project_id: id.into(),
+                project_display_name: id.into(),
+                project_root_path: format!("/home/u/{id}"),
+                ..Default::default()
+            };
+            state.empty_projects = vec![bare("near-bare")];
+            state.directories.feeds.get_mut("x570").unwrap().empty_projects = vec![bare("far-bare")];
+            let before = outline(&state);
+            assert_eq!(before.iter().filter(|row| row.ends_with("-bare 0")).count(), if grouping == SidebarGrouping::ByProject { 2 } else { 0 });
+            state.connect_to(FAR.into(), None);
+            assert!(state.workspaces.is_empty());
+            assert_eq!(outline(&state), before);
 
-        // The host that was opened lists its workspaces itself.
-        let feed = state.directories.feeds.remove("x570").unwrap();
-        state.workspaces = feed.workspaces.into();
+            // The host that was opened lists its workspaces itself.
+            let feed = state.directories.feeds.remove("x570").unwrap();
+            state.workspaces = feed.workspaces.into();
+            state.empty_projects = feed.empty_projects;
+            state.rebuild_sorted_workspaces();
+            assert_eq!(outline(&state), before);
+        }
+    }
+
+    #[test]
+    fn a_host_that_is_saved_twice_is_listed_once() {
+        let mut state = two_hosts();
+        let whole = outline(&state);
+        state.config.hosts[0].server_id = Some("srv".into());
+        let again = crate::config::SavedHost { id: "again".into(), label: "x570".into(), ws_url: "ws://relay.test/ws".into(), ..state.config.hosts[0].clone() };
+        state.config.hosts.push(again);
+        let workspaces = state.directories.feeds["x570"].workspaces.clone();
+        state.directories.feeds.entry("again".into()).or_default().workspaces = workspaces;
+        assert_eq!(outline(&state), whole);
+    }
+
+    #[test]
+    fn folders_of_two_users_on_one_host_stay_apart() {
+        let mut state = two_hosts();
+        for (root, id) in [("/home/u/gust", "id_gust"), ("/root/gust", "id_root")] {
+            state.project_by_root.insert(root.into(), id.into());
+        }
+        let ws = WorkspaceDescriptor {
+            id: "r".into(),
+            project_id: Some("id_root".into()),
+            project_display_name: Some("gust".into()),
+            project_root_path: Some("/root/gust".into()),
+            name: "Main".into(),
+            ..Default::default()
+        };
+        state.workspaces.insert("r".into(), ws);
         state.rebuild_sorted_workspaces();
-        assert_eq!(outline(&state), before);
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        let roots: HashSet<_> = tree.rows().iter().filter_map(|row| match &row.kind {
+            SidebarRowKind::GroupHeader { project_root: Some(root), .. }
+            | SidebarRowKind::Workspace { project_root: Some(root), .. } => Some(root.as_str()),
+            _ => None,
+        }).collect();
+        assert!(roots.contains("/root/gust") && roots.contains("/home/u/gust"), "{roots:?}");
     }
 
     #[test]

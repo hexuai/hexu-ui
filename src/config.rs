@@ -2458,6 +2458,7 @@ impl AppConfig {
         }
         let before = self.hosts.len();
         self.hosts.retain(|h| h.id != host_id);
+        self.sidebar.hidden_hosts.remove(host_id);
         self.hosts.len() != before
     }
 

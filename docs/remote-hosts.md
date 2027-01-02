@@ -13,7 +13,8 @@ Settings, Connection has both sides of a remote connection. The server button in
 ## List several computers together
 
 With two or more saved hosts, open the selector above the workspace list and choose **All hosts**. The list then has the
-workspaces of every computer, in the same groups, order and search as those of one.
+workspaces of every computer, with the same grouping, sorting and search as those of one. Related workspaces are not
+bundled there.
 
 - **Projects:** a folder with the same path on several computers is one project. Paths are compared below the home
   folder, so `/home/ana/code/app` and `/Users/ana/code/app` are both `~/code/app`.
@@ -21,7 +22,7 @@ workspaces of every computer, in the same groups, order and search as those of o
 - **Choice of computers:** under **Shown together**, clear the check mark of a computer to leave it out. This also closes
   its connection, unless you opened that computer before in this window.
 - **Actions:** archive, pin, rename and the `+` of a project work on the open computer. Open a workspace of another
-  computer first to change it.
+  computer first to change it. **Ctrl+1** to **Ctrl+9** open the workspaces of the open computer.
 
 Choose one computer in the selector to return to its own list.
 
