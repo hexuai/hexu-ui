@@ -8,11 +8,19 @@ use crate::toast::Toast;
 use std::fmt::Write as _;
 
 fn escape_csv_cell(raw: &str) -> String {
-    if raw.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", raw.replace('"', "\"\""))
+    // Spreadsheets run text that starts like this as a formula.
+    let formula = raw.starts_with(['=', '+', '-', '@', '\t', '\r']) && raw.parse::<f64>().is_err();
+    let text = if formula { format!("'{raw}") } else { raw.to_owned() };
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        raw.to_owned()
+        text
     }
+}
+
+fn is_hex_color(text: &str) -> bool {
+    matches!(text.len(), 4 | 7)
+        && text.strip_prefix('#').is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn escape_xml(raw: &str) -> String {
@@ -119,7 +127,7 @@ pub fn line_plot_to_svg(spec: &LinePlotSpec) -> String {
         let color = series
             .color
             .as_deref()
-            .filter(|c| c.starts_with('#') && (c.len() == 4 || c.len() == 7))
+            .filter(|color| is_hex_color(color))
             .unwrap_or(colors[idx % colors.len()]);
         let mut pts = String::new();
         for pt in &series.points {
@@ -181,7 +189,8 @@ pub fn export_text_file(ctx: &egui::Context, stem: &str, ext: &str, mime: &str, 
 
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios"), not(target_os = "android")))]
     {
-        let _ = mime;
+        let _ = (mime, filename);
+        let ext = ext.to_owned();
         let worker_ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("element-export".into())
@@ -189,11 +198,7 @@ pub fn export_text_file(ctx: &egui::Context, stem: &str, ext: &str, mime: &str, 
                 let result = (|| -> std::io::Result<std::path::PathBuf> {
                     let home = std::env::home_dir()
                         .ok_or_else(|| std::io::Error::other("Home directory unavailable"))?;
-                    let dir = home.join("Downloads");
-                    std::fs::create_dir_all(&dir)?;
-                    let path = dir.join(&filename);
-                    std::fs::write(&path, content.as_bytes())?;
-                    Ok(path)
+                    save_numbered(&home.join("Downloads"), &base, &ext, content.as_bytes())
                 })();
                 let toast = match result {
                     Ok(path) => Toast::done("Export saved").detail(path.display()),
@@ -215,9 +220,70 @@ pub fn export_text_file(ctx: &egui::Context, stem: &str, ext: &str, mime: &str, 
     }
 }
 
+/// Saves as `base.ext`, or as `base (2).ext` and so on when there is such a file.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios"), not(target_os = "android")))]
+fn save_numbered(
+    directory: &std::path::Path,
+    base: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    const MAX_COPIES: u32 = 999;
+    let mut name = format!("{base}.{ext}");
+    for copy in 2..=MAX_COPIES {
+        match crate::client::save_new(directory, &name, bytes) {
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                name = format!("{base} ({copy}).{ext}");
+            }
+            result => return result,
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "ios"), not(target_os = "android")))]
+    #[test]
+    fn an_export_keeps_the_files_that_are_there() {
+        let dir = std::env::temp_dir().join(format!("hexu-ui-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("loss.csv"), "mine").unwrap();
+        for name in ["loss (2).csv", "loss (3).csv"] {
+            assert_eq!(save_numbered(&dir, "loss", "csv", b"new").unwrap(), dir.join(name));
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("loss.csv")).unwrap(), "mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exports_cannot_carry_formulas_or_markup() {
+        for (cell, csv) in [
+            ("=HYPERLINK(\"http://x\")", "\"'=HYPERLINK(\"\"http://x\"\")\""),
+            ("@SUM(A1)", "'@SUM(A1)"),
+            ("+1-cmd", "'+1-cmd"),
+            ("-1.5", "-1.5"),
+            ("+2e3", "+2e3"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(escape_csv_cell(cell), csv);
+        }
+        let plot = |color: &str| line_plot_to_svg(&LinePlotSpec {
+            series: vec![LineSeries {
+                color: Some(color.into()),
+                points: vec![DataPoint::default(), DataPoint { x: 1.0, ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(plot("#a1B2c3").contains("stroke=\"#a1B2c3\""));
+        for broken in ["#\"/><a", "#12", "#é1", "#12345g"] {
+            assert!(plot(broken).contains("stroke=\"#2563eb\""), "{broken}");
+        }
+    }
     use crate::ui::elements::model::{
         DataPoint, DataTableSpec, LinePlotSpec, LineSeries, TableCell, TableColumn, TableRow,
     };
