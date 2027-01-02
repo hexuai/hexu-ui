@@ -786,7 +786,13 @@ pub(super) fn show_settings_screen(
         };
         crate::pane::row(ui, header_part, |ui| {
             ui.spacing_mut().item_spacing.y = prev_spacing_y;
-            let path = format!("Local settings file · {}", home_relative(&AppConfig::config_path()));
+            let path = if cfg!(any(target_os = "android", target_os = "ios")) {
+                String::new()
+            } else {
+                AppConfig::config_path_opt()
+                    .map(|path| format!("Local settings file · {}", home_relative(&path)))
+                    .unwrap_or_default()
+            };
             let mut actions = |ui: &mut Ui| {
                 action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
                     .show(ui, &p).clicked();
@@ -1132,16 +1138,18 @@ fn show_section_body(
         SettingsSection::Manager => manager::show(ui, config, p, plugins_view, action),
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon, config.settings_level),
         SettingsSection::Voice => {
-            show_voice_shortcuts_section(ui, config, p, action);
-            section_gap(ui);
-            if voice_settings::show_audio_settings(ui, config, p) {
-                action.config_changed = true;
+            if crate::dictation::CAPTURE_AVAILABLE {
+                show_voice_shortcuts_section(ui, config, p, action);
+                section_gap(ui);
+                if voice_settings::show_audio_settings(ui, config, p) {
+                    action.config_changed = true;
+                }
+                section_gap(ui);
+                if voice_settings::show_context_biasing_settings(ui, config, voice.drafts, p) {
+                    action.config_changed = true;
+                }
+                section_gap(ui);
             }
-            section_gap(ui);
-            if voice_settings::show_context_biasing_settings(ui, config, voice.drafts, p) {
-                action.config_changed = true;
-            }
-            section_gap(ui);
             let before = config.review_manager_dictation_before_send;
             let outcome = voice_settings::show(
                 ui,
