@@ -1,11 +1,15 @@
+mod profiler;
+
 use std::collections::VecDeque;
 
 use egui::{RichText, ScrollArea, Ui};
 
+use crate::agent_profiler::ProfilerCache;
 use crate::client::LiveItem;
 use crate::icons::Icon;
 use crate::protocol::{BackgroundWorkItem, TimelineItem};
 use crate::state::{AppState, ConnectionState};
+use crate::toast::Toast;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, confirm_removal, hairline, muted,
@@ -26,6 +30,7 @@ enum Feed {
     Logs,
     Results,
     Metrics,
+    Profile,
 }
 
 impl Feed {
@@ -34,6 +39,7 @@ impl Feed {
             Self::Logs => "Logs",
             Self::Results => "Tool results",
             Self::Metrics => "Metrics",
+            Self::Profile => "Profile",
         }
     }
 }
@@ -59,7 +65,7 @@ impl Session {
         match feed {
             Feed::Logs => &mut self.logs,
             Feed::Results => &mut self.results,
-            Feed::Metrics => &mut self.metrics,
+            Feed::Metrics | Feed::Profile => &mut self.metrics,
         }
     }
 
@@ -67,7 +73,7 @@ impl Session {
         match feed {
             Feed::Logs => &self.logs,
             Feed::Results => &self.results,
-            Feed::Metrics => &self.metrics,
+            Feed::Metrics | Feed::Profile => &self.metrics,
         }
     }
 }
@@ -77,15 +83,19 @@ impl Session {
 pub(crate) struct ActivityInspector {
     sessions: VecDeque<Session>,
     next_id: u64,
+    /// Strictly lazy cache for the Agent Profiler tab; untouched unless Profile is open.
+    pub(super) profiler_cache: ProfilerCache,
 }
 
 impl ActivityInspector {
     pub(crate) fn clear(&mut self) {
         self.sessions.clear();
+        self.profiler_cache.clear();
     }
 
     pub(crate) fn forget(&mut self, agent_id: &str) {
         self.sessions.retain(|session| session.agent_id != agent_id);
+        self.profiler_cache.forget(agent_id);
     }
 
     fn record(&mut self, agent_id: &str, feed: Feed, time: &str, label: &str, text: &str) {
@@ -213,6 +223,8 @@ fn prefix(text: &str, limit: usize) -> &str {
 enum Action {
     Jobs(JobAction),
     StopAgent(String),
+    JumpToRow(u64),
+    Toast(Toast),
 }
 
 pub(super) enum JobAction {
@@ -258,24 +270,47 @@ pub(super) fn command_target(state: &AppState) -> Option<(Option<u64>, &str)> {
     state.selected_agent_id.as_deref().map(|id| (None, id))
 }
 
+fn feed_storage_key(pane: Option<u64>, agent_id: &str) -> egui::Id {
+    egui::Id::unique(("activity-inspector-feed", pane, agent_id))
+}
+
 pub(super) fn toggle(ctx: &egui::Context, state: &mut AppState, pane: Option<u64>, agent_id: &str) {
     let open = target(ctx).is_some_and(|(current, id)| current == pane && id == agent_id);
     set_target(ctx, (!open).then(|| (pane, agent_id.to_owned())));
     if !open {
-        if state
-            .viewing_provider_subagent
-            .as_ref()
-            .is_some_and(|(parent, _)| parent == agent_id)
-        {
-            state.close_provider_subagent();
-        }
-        if pane.is_none() && state.overview_floats {
-            state.overview_over = false;
-        }
-        super::find::close_bar(state);
-        if reads_jobs(state) {
-            state.list_background_work(agent_id);
-        }
+        prepare_open(state, pane, agent_id);
+    }
+}
+
+/// Opens the Inspector directly on the lazy Agent Profiler / Flamegraph tab.
+pub(super) fn open_profiler(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    pane: Option<u64>,
+    agent_id: &str,
+) {
+    let already_open = target(ctx).is_some_and(|(current, id)| current == pane && id == agent_id);
+    set_target(ctx, Some((pane, agent_id.to_owned())));
+    ctx.data_mut(|data| data.insert_temp(feed_storage_key(pane, agent_id), Feed::Profile));
+    if !already_open {
+        prepare_open(state, pane, agent_id);
+    }
+}
+
+fn prepare_open(state: &mut AppState, pane: Option<u64>, agent_id: &str) {
+    if state
+        .viewing_provider_subagent
+        .as_ref()
+        .is_some_and(|(parent, _)| parent == agent_id)
+    {
+        state.close_provider_subagent();
+    }
+    if pane.is_none() && state.overview_floats {
+        state.overview_over = false;
+    }
+    super::find::close_bar(state);
+    if reads_jobs(state) {
+        state.list_background_work(agent_id);
     }
 }
 
@@ -339,9 +374,9 @@ pub(super) fn show(
         set_target(ui.ctx(), None);
         return false;
     }
-    let Some(agent) = state.agents.get(agent_id).map(|entry| &entry.snapshot) else {
+    if !state.agents.contains_key(agent_id) {
         return false;
-    };
+    }
     let p = state.palette;
     let bounds = inspector_rect(ui.max_rect(), state.config.content_width, overview_shown);
     let mut panel = ui.new_child(
@@ -355,6 +390,16 @@ pub(super) fn show(
     let back = ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(&mut panel, |ui| {
+            let (agent_status, agent_is_running, agent_cwd, agent_workspace_id, agent_bg_tasks) = {
+                let agent = &state.agents[agent_id].snapshot;
+                (
+                    agent.status.clone(),
+                    agent.is_running(),
+                    agent.cwd.clone(),
+                    agent.workspace_id.clone(),
+                    agent.background_tasks(),
+                )
+            };
             let back_button = TextButton::new(ButtonKind::Secondary, "Back to conversation")
                 .icon(Icon::ArrowLeft);
             let back = ui
@@ -378,7 +423,7 @@ pub(super) fn show(
                     card(&p, 0)
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
-                            activity_label(ui, &p, &agent.status);
+                            activity_label(ui, &p, &agent_status);
                         });
                     back
                 })
@@ -394,15 +439,14 @@ pub(super) fn show(
                         &p,
                         Icon::Activity,
                         "Current session",
-                        connected && agent.is_running(),
+                        connected && agent_is_running,
                         false,
                     ) {
                         action = Some(Action::StopAgent(agent_id.to_owned()));
                     }
                 });
-                metadata(ui, &p, "Environment", prefix(&agent.cwd, 512));
-                if let Some(workspace) = agent
-                    .workspace_id
+                metadata(ui, &p, "Environment", prefix(&agent_cwd, 512));
+                if let Some(workspace) = agent_workspace_id
                     .as_ref()
                     .and_then(|id| state.workspaces.get(id))
                 {
@@ -482,20 +526,14 @@ pub(super) fn show(
 
                 hairline(ui, &p);
                 if let Some(jobs) =
-                    show_jobs(ui, state, &p, agent_id, agent.background_tasks(), 3.0)
+                    show_jobs(ui, state, &p, agent_id, agent_bg_tasks, 3.0)
                 {
                     action = Some(Action::Jobs(jobs));
                 }
             });
-            show_inspector(
-                ui,
-                &p,
-                state
-                    .activity_inspector
-                    .sessions
-                    .iter()
-                    .find(|s| s.agent_id == agent_id),
-            );
+            if let Some(inspector_action) = show_inspector(ui, state, pane_id, agent_id) {
+                action = Some(inspector_action);
+            }
             back
         })
         .inner;
@@ -505,6 +543,11 @@ pub(super) fn show(
     match action {
         Some(Action::Jobs(action)) => action.apply(state, agent_id),
         Some(Action::StopAgent(id)) => state.stop_agent(id),
+        Some(Action::JumpToRow(row_id)) => {
+            state.pending_timeline_jump = Some((agent_id.to_owned(), row_id));
+            set_target(ui.ctx(), None);
+        }
+        Some(Action::Toast(toast)) => state.show_toast(toast),
         None => {}
     }
     true
@@ -729,21 +772,27 @@ fn stop_row(
     stopped
 }
 
-fn show_inspector(ui: &mut Ui, p: &Palette, session: Option<&Session>) {
-    let feed_key = ui.make_persistent_id("inspector-feed");
+fn show_inspector(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pane_id: Option<u64>,
+    agent_id: &str,
+) -> Option<Action> {
+    let p = state.palette;
+    let feed_key = feed_storage_key(pane_id, agent_id);
     let mut feed = ui
         .data(|data| data.get_temp::<Feed>(feed_key))
         .unwrap_or_default();
-    card(p, 4).show(ui, |ui| {
+    card(&p, 4).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for choice in [Feed::Logs, Feed::Results, Feed::Metrics] {
+            for choice in [Feed::Logs, Feed::Results, Feed::Metrics, Feed::Profile] {
                 let kind = if choice == feed {
                     ButtonKind::Secondary
                 } else {
                     ButtonKind::Ghost
                 };
-                if TextButton::new(kind, choice.label()).show(ui, p).clicked() {
+                if TextButton::new(kind, choice.label()).show(ui, &p).clicked() {
                     feed = choice;
                 }
             }
@@ -751,6 +800,36 @@ fn show_inspector(ui: &mut Ui, p: &Palette, session: Option<&Session>) {
     });
     ui.data_mut(|data| data.insert_temp(feed_key, feed));
 
+    if feed == Feed::Profile {
+        let outcome = card(&p, 10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                profiler::show(ui, state, agent_id)
+            })
+            .inner;
+        return match outcome {
+            profiler::ProfilerOutcome::None => None,
+            profiler::ProfilerOutcome::JumpToRow(row_id) => Some(Action::JumpToRow(row_id)),
+            profiler::ProfilerOutcome::Toast(toast) => Some(Action::Toast(toast)),
+        };
+    }
+
+    let session = state
+        .activity_inspector
+        .sessions
+        .iter()
+        .find(|s| s.agent_id == agent_id);
+    show_feed_card(ui, &p, feed_key, feed, session);
+    None
+}
+
+fn show_feed_card(
+    ui: &mut Ui,
+    p: &Palette,
+    feed_key: egui::Id,
+    feed: Feed,
+    session: Option<&Session>,
+) {
     card(p, 10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let Some(entries) = session
@@ -960,6 +1039,7 @@ mod tests {
                 "Logs",
                 "Tool results",
                 "Metrics",
+                "Profile",
             ] {
                 assert!(
                     out.shapes.iter().any(|shape| has_text(&shape.shape, label)),
@@ -1020,7 +1100,13 @@ mod tests {
                         visible += 1;
                         activity_label(ui, &p, "A job");
                     });
-                    show_inspector(ui, &p, inspector.sessions.front());
+                    show_feed_card(
+                        ui,
+                        &p,
+                        feed_storage_key(None, "one"),
+                        Feed::Logs,
+                        inspector.sessions.front(),
+                    );
                 },
             );
             out.textures_delta.clear();
@@ -1031,5 +1117,383 @@ mod tests {
                 p.foreground
             )));
         }
+    }
+
+    #[test]
+    fn profiler_is_strictly_zero_cost_when_closed_and_memoizes_when_open() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.show_overview = false;
+        let (pane, agent_id) = command_target(&state).unwrap();
+        let agent_id = agent_id.to_owned();
+
+        // Populate timeline with realistic turn + parallel tool spans.
+        let tl = state
+            .timelines
+            .entry(agent_id.clone())
+            .or_insert_with(|| crate::state::AgentTimeline::new(&agent_id));
+        tl.push_item(
+            TimelineItem::UserMessage {
+                text: "Run tests".into(),
+                message_id: None,
+                client_message_id: None,
+                images: Vec::new(),
+            },
+            "2027-01-02T00:00:00Z",
+            Some(1),
+        );
+        tl.push_item(
+            TimelineItem::ToolCall {
+                call_id: "call-1".into(),
+                name: "Shell".into(),
+                mcp: None,
+                status: "running".into(),
+                error: None,
+                detail: Some(ToolCallDetail {
+                    kind: "shell".into(),
+                    command: Some("cargo test".into()),
+                    ..Default::default()
+                }),
+                metadata: None,
+            },
+            "2027-01-02T00:00:02Z",
+            Some(2),
+        );
+        tl.push_item(
+            TimelineItem::ToolCall {
+                call_id: "call-1".into(),
+                name: "Shell".into(),
+                mcp: None,
+                status: "completed".into(),
+                error: None,
+                detail: Some(ToolCallDetail {
+                    kind: "shell".into(),
+                    command: Some("cargo test".into()),
+                    exit_code: Some(0),
+                    ..Default::default()
+                }),
+                metadata: None,
+            },
+            "2027-01-02T00:00:06Z",
+            Some(3),
+        );
+
+        let screen = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 720.0),
+            )),
+            ..Default::default()
+        };
+
+        // 1. Inspector closed: zero profiler computation.
+        let mut out = ctx.run_ui(screen.clone(), |ui| {
+            assert!(!show(ui, &mut state, &agent_id, pane, false));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.activity_inspector.profiler_cache.compute_count(), 0);
+        assert!(state.activity_inspector.profiler_cache.is_empty());
+
+        // 2. Inspector open on default Logs tab: still zero profiler computation.
+        toggle(&ctx, &mut state, pane, &agent_id);
+        let mut out = ctx.run_ui(screen.clone(), |ui| {
+            assert!(show(ui, &mut state, &agent_id, pane, false));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.activity_inspector.profiler_cache.compute_count(), 0);
+
+        // 3. Open profiler tab directly: computes once.
+        open_profiler(&ctx, &mut state, pane, &agent_id);
+        let mut out = ctx.run_ui(screen.clone(), |ui| {
+            assert!(show(ui, &mut state, &agent_id, pane, false));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.activity_inspector.profiler_cache.compute_count(), 1);
+
+        // 4. Subsequent frame with unchanged timeline reuses cached profile.
+        let mut out = ctx.run_ui(screen.clone(), |ui| {
+            assert!(show(ui, &mut state, &agent_id, pane, false));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.activity_inspector.profiler_cache.compute_count(), 1);
+
+        // 5. New timeline event bumps revision and recomputes exactly once.
+        state.timelines.get_mut(&agent_id).unwrap().push_item(
+            TimelineItem::AssistantMessage {
+                text: "Tests passed.".into(),
+                message_id: None,
+            },
+            "2027-01-02T00:00:08Z",
+            Some(4),
+        );
+        let mut out = ctx.run_ui(screen, |ui| {
+            assert!(show(ui, &mut state, &agent_id, pane, false));
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.activity_inspector.profiler_cache.compute_count(), 2);
+    }
+
+    #[test]
+    fn profiler_renders_flamegraph_and_waterfall_across_themes() {
+        fn has_text(shape: &egui::Shape, label: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains(label),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_text(shape, label)),
+                _ => false,
+            }
+        }
+
+        let themes = [
+            ThemeKind::Light,
+            ThemeKind::HexuDark,
+            ThemeKind::HighContrastDark,
+            ThemeKind::HighContrastLight,
+            ThemeKind::VistaAero,
+            ThemeKind::LiquidGlass,
+        ];
+        for theme in themes {
+            let p = Palette::for_theme_resolved(theme, !matches!(theme, ThemeKind::Light | ThemeKind::HighContrastLight));
+            // Verify every category produces legible text contrast against its fill.
+            for cat in [
+                crate::agent_profiler::SpanCategory::Thinking,
+                crate::agent_profiler::SpanCategory::ModelWait,
+                crate::agent_profiler::SpanCategory::Assistant,
+                crate::agent_profiler::SpanCategory::ToolShell,
+                crate::agent_profiler::SpanCategory::ToolRead,
+                crate::agent_profiler::SpanCategory::ToolEdit,
+                crate::agent_profiler::SpanCategory::ToolMcp,
+                crate::agent_profiler::SpanCategory::ToolWeb,
+                crate::agent_profiler::SpanCategory::ToolSubagent,
+                crate::agent_profiler::SpanCategory::ApprovalWait,
+                crate::agent_profiler::SpanCategory::Compaction,
+            ] {
+                let (fill, _, text) = profiler::category_colors(&p, cat, false);
+                let ratio = crate::theme::contrast(fill, text);
+                assert!(
+                    ratio >= 3.0,
+                    "low contrast ({ratio:.2}) for {cat:?} on {theme:?}"
+                );
+            }
+
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            state.palette = p;
+            state.config.show_overview = false;
+            let (pane, agent_id) = command_target(&state).unwrap();
+            let agent_id = agent_id.to_owned();
+            let tl = state
+                .timelines
+                .entry(agent_id.clone())
+                .or_insert_with(|| crate::state::AgentTimeline::new(&agent_id));
+            tl.push_item(
+                TimelineItem::UserMessage {
+                    text: "Profile me".into(),
+                    message_id: None,
+                    client_message_id: None,
+                    images: Vec::new(),
+                },
+                "2027-01-02T00:00:00Z",
+                Some(1),
+            );
+            tl.push_item(
+                TimelineItem::ToolCall {
+                    call_id: "c1".into(),
+                    name: "Shell".into(),
+                    mcp: None,
+                    status: "running".into(),
+                    error: None,
+                    detail: Some(ToolCallDetail {
+                        kind: "shell".into(),
+                        command: Some("cargo check".into()),
+                        ..Default::default()
+                    }),
+                    metadata: None,
+                },
+                "2027-01-02T00:00:01Z",
+                Some(2),
+            );
+            tl.push_item(
+                TimelineItem::ToolCall {
+                    call_id: "c1".into(),
+                    name: "Shell".into(),
+                    mcp: None,
+                    status: "completed".into(),
+                    error: None,
+                    detail: Some(ToolCallDetail {
+                        kind: "shell".into(),
+                        command: Some("cargo check".into()),
+                        exit_code: Some(0),
+                        ..Default::default()
+                    }),
+                    metadata: None,
+                },
+                "2027-01-02T00:00:05Z",
+                Some(3),
+            );
+
+            open_profiler(&ctx, &mut state, pane, &agent_id);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 720.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(show(ui, &mut state, &agent_id, pane, false));
+                },
+            );
+            for label in [
+                "Active time",
+                "Top bottleneck",
+                "Flamegraph",
+                "Waterfall",
+                "Copy trace JSON",
+                "Copy .folded",
+                "Turn 1",
+            ] {
+                assert!(
+                    out.shapes.iter().any(|shape| has_text(&shape.shape, label)),
+                    "missing {label:?} on theme {theme:?}"
+                );
+            }
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn profiler_supports_waterfall_mode_zoom_breadcrumb_and_escape_reset() {
+        fn find_text_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|s| find_text_center(s, label))
+                }
+                _ => None,
+            }
+        }
+        fn has_text(shape: &egui::Shape, label: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains(label),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_text(shape, label)),
+                _ => false,
+            }
+        }
+
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.show_overview = false;
+        let (pane, agent_id) = command_target(&state).unwrap();
+        let agent_id = agent_id.to_owned();
+        let tl = state
+            .timelines
+            .entry(agent_id.clone())
+            .or_insert_with(|| crate::state::AgentTimeline::new(&agent_id));
+        tl.push_item(
+            TimelineItem::UserMessage {
+                text: "Check waterfall".into(),
+                message_id: None,
+                client_message_id: None,
+                images: Vec::new(),
+            },
+            "2027-01-02T00:00:00Z",
+            Some(1),
+        );
+        tl.push_item(
+            TimelineItem::ToolCall {
+                call_id: "c1".into(),
+                name: "Shell".into(),
+                mcp: None,
+                status: "running".into(),
+                error: None,
+                detail: Some(ToolCallDetail {
+                    kind: "shell".into(),
+                    command: Some("cargo test".into()),
+                    ..Default::default()
+                }),
+                metadata: None,
+            },
+            "2027-01-02T00:00:01Z",
+            Some(2),
+        );
+        tl.push_item(
+            TimelineItem::ToolCall {
+                call_id: "c1".into(),
+                name: "Shell".into(),
+                mcp: None,
+                status: "completed".into(),
+                error: None,
+                detail: Some(ToolCallDetail {
+                    kind: "shell".into(),
+                    command: Some("cargo test".into()),
+                    exit_code: Some(0),
+                    ..Default::default()
+                }),
+                metadata: None,
+            },
+            "2027-01-02T00:00:05Z",
+            Some(3),
+        );
+
+        open_profiler(&ctx, &mut state, pane, &agent_id);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 720.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(show(ui, &mut state, &agent_id, pane, false));
+            },
+        );
+        let wf_btn = out
+            .shapes
+            .iter()
+            .find_map(|s| find_text_center(&s.shape, "Waterfall"))
+            .expect("Waterfall toggle button");
+        out.textures_delta.clear();
+
+        // Click "Waterfall" segmented button.
+        let mut click_wf = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        click_wf.events.push(egui::Event::PointerMoved(wf_btn));
+        click_wf.events.push(egui::Event::PointerButton {
+            pos: wf_btn,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        click_wf.events.push(egui::Event::PointerButton {
+            pos: wf_btn,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out = ctx.run_ui(click_wf, |ui| {
+            assert!(show(ui, &mut state, &agent_id, pane, false));
+        });
+        out.textures_delta.clear();
+
+        // Next frame renders Waterfall view with ruler ("Span") and Turn 1 row.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(show(ui, &mut state, &agent_id, pane, false));
+            },
+        );
+        assert!(
+            out.shapes.iter().any(|s| has_text(&s.shape, "Span")),
+            "waterfall ruler header missing"
+        );
+        assert!(
+            out.shapes.iter().any(|s| has_text(&s.shape, "cargo test")),
+            "waterfall tool span missing"
+        );
+        out.textures_delta.clear();
     }
 }

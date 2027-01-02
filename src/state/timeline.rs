@@ -450,6 +450,11 @@ impl AgentTimeline {
         self.goal_tracker.current()
     }
 
+    /// Monotonic revision that increments whenever rows in this timeline change.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Monotonic revision that increments whenever the observed goal state changes.
     pub const fn goal_revision(&self) -> u64 {
         self.goal_tracker.revision()
