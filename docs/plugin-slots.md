@@ -29,7 +29,4 @@ Export the registration schema from the desktop executable.
 hexu-ui --plugin-slot-schema > plugin-slot.schema.json
 ```
 
-The schema validates the contribution ID. The existing compiled client API
-defines the component tree. Hexu ignores unsupported slot versions and unknown
-slots. Older clients can render these registrations as ordinary composer
-contributions. Register a component that makes sense there as well.
+The schema validates the contribution ID. The existing compiled client API defines the component tree, and `src/plugin_aot.rs` also renders declarative `hexu.ui.elements@1` nodes (`LinePlot`, `ScatterPlot`, `BarChart`, `Histogram`, `Heatmap`, `MetricCard`, `MetricGrid`, `Sparkline`, `DataTable`, `Callout`, `KeyValueGrid`, `Stepper`, `DiffStrip`, `Split`, `Tabs`) defined in [`src/ui/elements/`](../src/ui/elements/). Hexu ignores unsupported slot versions and unknown slots. Older clients can render these registrations as ordinary composer contributions. Register a component that makes sense there as well.
