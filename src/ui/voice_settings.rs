@@ -522,23 +522,30 @@ pub fn show(
     voice: VoiceView<'_>,
 ) -> VoiceOutcome {
     dictation_heading(ui, p);
-    card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Review before sending",
-            "Keep what you say to the Manager (Ctrl+Space) or while holding Space as a draft.",
-            |ui| {
-                toggle_switch(ui, p, &mut config.review_manager_dictation_before_send, "Review before sending");
-            },
-        );
-    });
-    ui.add_space(12.0);
+    if crate::dictation::CAPTURE_AVAILABLE {
+        card(ui, p, |ui| {
+            setting_row(
+                ui,
+                p,
+                "Review before sending",
+                "Keep what you say to the Manager (Ctrl+Space) or while holding Space as a draft.",
+                |ui| {
+                    toggle_switch(ui, p, &mut config.review_manager_dictation_before_send, "Review before sending");
+                },
+            );
+        });
+        ui.add_space(12.0);
+    }
     show_controls(ui, p, voice, false)
 }
 
 fn dictation_heading(ui: &mut Ui, p: &Palette) {
-    section_heading(ui, p, "Dictation", "Speech to text for the message box, the Manager and Vibe Mode.");
+    let description = if crate::dictation::CAPTURE_AVAILABLE {
+        "Speech to text for the message box, the Manager and Vibe Mode."
+    } else {
+        "Manage the connected daemon’s speech-to-text settings."
+    };
+    section_heading(ui, p, "Dictation", description);
 }
 
 /// The controls of dictation, and those of voice mode unless `in_setup`. The setup wizard has the

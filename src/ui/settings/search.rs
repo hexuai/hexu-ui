@@ -11,10 +11,24 @@ struct Destination {
     heading: &'static str,
     level: SettingsLevel,
     keywords: &'static str,
+    capture_keywords: &'static str,
+    available: bool,
 }
 
 const fn group(section: SettingsSection, heading: &'static str, keywords: &'static str) -> Destination {
-    Destination { section, heading, level: section.minimum(), keywords }
+    Destination { section, heading, level: section.minimum(), keywords, capture_keywords: "", available: true }
+}
+
+const fn capture_only(mut item: Destination) -> Destination {
+    item.available = crate::dictation::CAPTURE_AVAILABLE;
+    item
+}
+
+const fn capture_keywords(mut item: Destination, keywords: &'static str) -> Destination {
+    if crate::dictation::CAPTURE_AVAILABLE {
+        item.capture_keywords = keywords;
+    }
+    item
 }
 
 /// A group or row that its page shows only from `level` on.
@@ -115,25 +129,28 @@ const GROUPS: &[Destination] = &[
         "chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
     ),
     group(TimelineTasks, "Tasks", "board kanban fold empty lanes"),
-    group(
+    capture_only(group(
         Voice,
         super::VOICE_INPUT,
         "microphone mic input test dictate dictation hold space delay keyboard shortcut toggle ctrl cmd d",
-    ),
-    group(
+    )),
+    capture_only(group(
         Voice,
         "Audio",
         "mute system audio speakers output while dictating recording restore",
-    ),
-    group(
+    )),
+    capture_only(group(
         Voice,
         "Context biasing",
         "dictation context biasing vocabulary custom terms phrases workspace files phonetic rescoring",
-    ),
-    group(
-        Voice,
-        "Dictation",
-        "enable speech to text stt transcription review before sending manager dictation chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode context biasing custom vocabulary",
+    )),
+    capture_keywords(
+        group(
+            Voice,
+            "Dictation",
+            "enable speech to text stt transcription provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
+        ),
+        "review before sending manager chat hold space release to send context biasing custom vocabulary",
     ),
     group(
         Voice,
@@ -273,7 +290,7 @@ const GROUPS: &[Destination] = &[
 
 /// What the page of `section` leaves out at `level`: the next level that shows more, and a button label for it.
 pub(super) fn hidden_groups(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, String)> {
-    let hidden = || GROUPS.iter().filter(move |item| item.section == section && item.level > level);
+    let hidden = || GROUPS.iter().filter(move |item| item.available && item.section == section && item.level > level);
     let next = hidden().map(|item| item.level).min()?;
     let mut shown = hidden().filter(|item| item.level == next);
     let first = shown.next()?;
@@ -283,7 +300,7 @@ pub(super) fn hidden_groups(section: SettingsSection, level: SettingsLevel) -> O
 
 fn search_settings(query: &str) -> impl Iterator<Item = Destination> + '_ {
     let exact = SettingsSection::ALL.into_iter().find(|section| section.label().eq_ignore_ascii_case(query.trim()));
-    GROUPS.iter().copied().filter(move |item| {
+    GROUPS.iter().copied().filter(|item| item.available).filter(move |item| {
         if let Some(section) = exact {
             return item.section == section;
         }
@@ -299,6 +316,7 @@ fn search_settings(query: &str) -> impl Iterator<Item = Destination> + '_ {
                     s.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
                 };
                 contains(item.section.label()) || contains(item.heading) || contains(item.keywords)
+                    || contains(item.capture_keywords)
             })
     })
 }
@@ -384,7 +402,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
     // Escape clears egui focus before the search field sees the key.
     let (focused, was_focused) = ui.memory(|m| (m.has_focus(id), m.had_focus_last_frame(id)));
     let key = ui.input_mut(|i| {
-        if i.consume_key(Modifiers::COMMAND, Key::F) {
+        if !cfg!(target_arch = "wasm32") && i.consume_key(Modifiers::COMMAND, Key::F) {
             Some(Key::F)
         } else if (focused || was_focused) && !state.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape) {
             Some(Key::Escape)
@@ -400,6 +418,13 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
     if key == Some(Key::Escape) {
         state.query.clear();
     }
+    let shortcut = if cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios")) {
+        None
+    } else if cfg!(target_os = "macos") {
+        Some("⌘F")
+    } else {
+        Some("Ctrl+F")
+    };
     let field = crate::ui::widgets::search_field_with_key(
         ui,
         p,
@@ -407,7 +432,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
         &mut state.query,
         "Search all settings",
         ui.available_width(),
-        Some(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" }),
+        shortcut,
     );
     if matches!(key, Some(Key::F | Key::Escape)) {
         field.request_focus();
