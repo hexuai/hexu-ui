@@ -438,6 +438,51 @@ impl ShortcutTray {
 }
 
 #[cfg(hexu_ui_ghostty)]
+fn apply_shortcut_latch(events: &mut Vec<egui::Event>, tray: &mut ShortcutTray) {
+    use egui::{Event, ImeEvent, Modifiers};
+
+    for (index, event) in events.iter_mut().enumerate() {
+        match event {
+            Event::Key { key, pressed: true, modifiers, .. } if modifier_bit_for_key(*key) == 0 => {
+                let pending = tray.consume();
+                modifiers.ctrl |= pending & key_mods::CTRL != 0;
+                modifiers.alt |= pending & key_mods::ALT != 0;
+                return;
+            }
+            Event::Text(text) | Event::Ime(ImeEvent::Commit(text)) if !text.is_empty() => {
+                let pending = tray.consume();
+                if text.len() != 1 {
+                    return;
+                }
+                let Some(key) = Key::from_name(&text.to_ascii_uppercase()) else {
+                    return;
+                };
+                let modifiers = Modifiers {
+                    ctrl: pending & key_mods::CTRL != 0,
+                    alt: pending & key_mods::ALT != 0,
+                    ..Modifiers::NONE
+                };
+                let key_event = |pressed| Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                };
+                let text_event = Event::Text(std::mem::take(text));
+                if matches!(event, Event::Ime(_)) {
+                    events.splice(index + 1..index + 1, [key_event(true), text_event, key_event(false)]);
+                } else {
+                    events.splice(index..=index, [key_event(true), text_event, key_event(false)]);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(hexu_ui_ghostty)]
 fn show_shortcuts(ui: &mut Ui, tray: &mut ShortcutTray) -> Option<KeyInput<'static>> {
     use super::phone::TOUCH;
     let button = |label| egui::Button::new(label).min_size(Vec2::splat(TOUCH));
@@ -975,16 +1020,7 @@ fn show_session_in_slot(
             with_typed_ahead(&mut dock.typed_ahead, dock.ready, events)
         };
         if tray.modifiers != 0 && can_encode_input {
-            for event in &mut events {
-                if let egui::Event::Key { key, pressed: true, modifiers, .. } = event
-                    && modifier_bit_for_key(*key) == 0
-                {
-                    let pending = tray.consume();
-                    modifiers.ctrl |= pending & key_mods::CTRL != 0;
-                    modifiers.alt |= pending & key_mods::ALT != 0;
-                    break;
-                }
-            }
+            apply_shortcut_latch(&mut events, &mut tray);
         }
         let ctx = ui.ctx().clone();
         encode_events_with_ime(
@@ -2861,6 +2897,17 @@ mod tests {
     use super::short_title;
 
     #[cfg(hexu_ui_ghostty)]
+    #[cfg(hexu_ui_ghostty)]
+    #[test]
+    fn mobile_modifier_latches_apply_to_a_software_keyboard_commit_once() {
+        let mut tray = super::ShortcutTray { open: true, modifiers: crate::terminal::key_mods::CTRL };
+        let mut events = vec![egui::Event::Ime(egui::ImeEvent::Commit("c".into()))];
+        super::apply_shortcut_latch(&mut events, &mut tray);
+        assert!(matches!(&events[0], egui::Event::Ime(egui::ImeEvent::Commit(text)) if text.is_empty()));
+        assert!(matches!(&events[1], egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. } if modifiers.ctrl));
+        assert_eq!(tray.modifiers, 0);
+    }
+
     #[test]
     fn keys_typed_before_the_terminal_is_ready_come_first() {
         use egui::Event::Text;

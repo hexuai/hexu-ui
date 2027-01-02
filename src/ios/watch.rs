@@ -1,5 +1,5 @@
 use super::{HOST, repaint};
-use crate::protocol::{AgentStatus, PermissionAnswer};
+use crate::protocol::{AgentPermissionRequest, AgentStatus, PermissionAnswer};
 use crate::state::{AppState, ConnectionState};
 use serde::Serialize;
 use std::sync::{
@@ -22,7 +22,7 @@ pub struct WatchRequest<'a> {
     pub allow_once: bool,
 }
 
-#[derive(PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchItem {
     pub id: u32,
@@ -45,9 +45,8 @@ pub struct WatchSnapshot {
 
 struct Target {
     agent: String,
-    request: String,
+    request: AgentPermissionRequest,
     item: WatchItem,
-    option_count: usize,
 }
 
 #[derive(Default)]
@@ -156,7 +155,7 @@ pub(super) fn poll(state: &mut AppState, attempt: u64) {
                     let metadata = request.metadata.as_ref();
                     session.next_token = session.next_token.wrapping_add(1).max(1);
                     let prior = old_targets.iter().find(|target| {
-                        target.agent == agent.snapshot.id && target.request == request.id
+                        target.agent == agent.snapshot.id && target.request == *request
                     });
                     let Some(mut item) = host.project_watch_request(WatchRequest {
                         token: prior.map_or(session.next_token, |target| target.item.id),
@@ -180,14 +179,8 @@ pub(super) fn poll(state: &mut AppState, attempt: u64) {
                     }
                     session.targets.push(Target {
                         agent: agent.snapshot.id.clone(),
-                        request: request.id.clone(),
-                        option_count: item.options.len(),
-                        item: WatchItem {
-                            options: item.options.clone(),
-                            title: item.title.clone(),
-                            agent: item.agent.clone(),
-                            ..item
-                        },
+                        request: request.clone(),
+                        item: item.clone(),
                     });
                     snapshot.items.push(item);
                 }
@@ -226,7 +219,7 @@ pub(super) fn poll(state: &mut AppState, attempt: u64) {
                             .pending_permissions
                             .as_ref()?
                             .iter()
-                            .find(|r| r.id == target.request)
+                            .find(|r| **r == target.request)
                     }) else {
                         return false;
                     };
@@ -250,7 +243,7 @@ pub(super) fn poll(state: &mut AppState, attempt: u64) {
                         },
                         option
                             if option >= 0
-                                && (option as usize) < target.option_count
+                                && (option as usize) < target.item.options.len()
                                 && request.kind == "question" =>
                         {
                             let Some(questions) = request.questions() else {
@@ -278,7 +271,7 @@ pub(super) fn poll(state: &mut AppState, attempt: u64) {
                         _ => return false,
                     };
                     let target = session.targets.swap_remove(index);
-                    state.respond_permission(&target.agent, &target.request, answer);
+                    state.respond_permission(&target.agent, &target.request.id, answer);
                     true
                 })
         };
