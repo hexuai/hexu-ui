@@ -11,7 +11,8 @@ use crate::protocol::{
     ParsedDiffFile, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, QuickTerminalTarget,
     ScheduleSummary, ServerInfo, TerminalInfo, TimelineCursor, TimelineEntryPayload,
     UploadedFileAttachment, WorkspaceDescriptor, build_apply_agent_options_for_provider,
-    build_cancel_agent, build_clear_attention, build_create_agent, build_create_terminal,
+    build_cancel_agent, build_clear_attention, build_clipboard_sync_publish, build_create_agent,
+    build_create_terminal,
     build_delete_agent, build_fetch_agents, build_fetch_timeline, build_fetch_workspaces,
     build_file_explorer_list, build_file_explorer_read, build_get_daemon_config,
     build_get_providers_snapshot, build_list_terminals, build_permission_response, build_plugin_list,
@@ -894,7 +895,7 @@ impl LiveWsBackend {
                 text,
                 sent_at_ms,
             } => {
-                self.send_raw(&crate::protocol::build_clipboard_sync_publish(
+                self.send_raw(&build_clipboard_sync_publish(
                     &origin_id,
                     origin_label.as_deref(),
                     &content_hash,
