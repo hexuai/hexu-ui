@@ -37,7 +37,7 @@ static ENGLISH: LazyLock<English> = LazyLock::new(|| {
     English { ranked, known }
 });
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Word {
     pub bytes: Range<usize>,
     pub chars: Range<usize>,
@@ -181,7 +181,7 @@ fn distance(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
 
 // Keep developer tokens intact: extracting alphabetic runs first would flag pieces of paths,
 // URLs, flags and identifiers. Backtick runs also work while the closing fence is still missing.
-fn tokens(text: &str, mut emit: impl FnMut(Range<usize>)) {
+pub(super) fn tokens(text: &str, mut emit: impl FnMut(Range<usize>)) {
     let mut rest = text;
     let mut fence = 0;
     while !rest.is_empty() {
