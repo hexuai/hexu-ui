@@ -299,6 +299,7 @@ pub fn show_in_pane(
 
 #[cfg(hexu_ui_ghostty)]
 pub fn show(ui: &mut Ui, state: &mut AppState) {
+    crate::e2e::record_rect("terminal", ui.max_rect());
     let p = state.palette;
     let Some(id) = state.terminal_tabs.selected.clone() else {
         let tabs = &state.terminal_tabs;

@@ -146,6 +146,7 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
 
 fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let rect = ui.max_rect();
+    crate::e2e::record_rect("explorer", rect);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let sheet = rect.with_min_y(rect.top() + BAR_HEIGHT).shrink2(Vec2::new(2.0, 0.0));
     super::paint_sheet(ui.painter(), p, sheet, p.surface_sidebar);

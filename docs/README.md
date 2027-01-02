@@ -6,6 +6,7 @@
 | [Development](development.md) | Building with `gust`, PGO, Ghostty, WebAssembly, cross-compilation, docs verification, and releases |
 | [Remote hosts](remote-hosts.md) | Pairing on a network, pairing links, relay access, and repairing a host without its key |
 | [Testing](testing.md) | Manager coverage parity and repeatable desktop/client compatibility checks against stock upstream Paseo |
+| [Desktop VM E2E](e2e-testing.md) | Real-VM end-to-end UI suite for Linux (X11 and Wayland) and Windows 11 |
 | [Native plugin UI slots](plugin-slots.md) | Versioned contribution IDs, placements, schema export, and `hexu.ui.elements@1` AOT nodes |
 | [Web](../web/README.md) | WebAssembly build, demo, WASM plugins, and gateway connection |
 | [Linux packaging](../linux/README.md) | AppImage and Flatpak notes |
