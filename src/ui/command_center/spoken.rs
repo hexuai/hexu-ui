@@ -278,7 +278,7 @@ const PHRASES: &[(&str, Step)] = &[
     ("make everything smaller", Step::Run(Command::ZoomOut)),
     ("reset [the] zoom", Step::Run(Command::ZoomReset)),
     ("refresh [the] [page|view|app]", Step::Run(Command::Refresh)),
-    ("[go] [for] a|the walk|stroll|paseo", Step::Run(Command::Stroll)),
+    ("[agent] office", Step::Run(Command::Open(Page::Office))),
     ("[open|start|show] [the] setup wizard", Step::Run(Command::SetupWizard)),
     ("[open|start|show] [me] [the] feature tour", Step::Run(Command::FeatureTour)),
     ("[switch|change] [to] [the] next theme", Step::Run(Command::CycleTheme)),

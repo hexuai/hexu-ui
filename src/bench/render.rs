@@ -149,6 +149,39 @@ pub(super) fn scene(name: &str) -> App {
         app.state.config.show_fps_hud = false;
         return app;
     }
+    if name == "Office" {
+        app.add_workspaces(14);
+        let state = &mut app.state;
+        state.show_left_sidebar = false;
+        state.config.show_cpu_use = false;
+        state.config.show_fps_hud = false;
+        for i in 0..14 {
+            let id = format!("ag-{i}");
+            let snap = &mut state.agents.get_mut(&id).unwrap().snapshot;
+            snap.status = if i < 8 { "running" } else { "idle" }.into();
+            snap.provider = ["local", "cluster", "desktop"][i % 3].into();
+            if i == 7 {
+                snap.labels = Some([(crate::subagents::PARENT_LABEL.into(), "ag-6".into())].into());
+            } else if i == 8 {
+                snap.pending_permissions = Some(vec![crate::protocol::AgentPermissionRequest {
+                    name: "Apply changes".into(), ..Default::default()
+                }]);
+            } else if i == 9 {
+                snap.requires_attention = Some(true);
+            }
+            if let Some(kind) = ["shell", "edit", "read", "fetch", "search"].get(i) {
+                let mut timeline = history(1);
+                timeline.push_item(super::item(json!({
+                    "type": "tool_call", "callId": "active", "name": kind, "status": "running",
+                    "detail": { "type": kind }
+                })), super::STAMP, Some(1));
+                state.timelines.insert(id, timeline);
+            }
+        }
+        state.rebuild_sorted_agents();
+        state.open_view(ActiveView::Office);
+        return app;
+    }
     app.add_workspaces(if name == "LargeBoard" { 10_000 } else { 40 });
     let state = &mut app.state;
     state.config.show_cpu_use = false;
@@ -329,6 +362,7 @@ pub fn run() {
         "Processes",
         "Statistics",
         "AgentGraph",
+        "Office",
         "GraphOrbit",
         "GraphNear",
         "GraphGuild",
@@ -742,7 +776,7 @@ pub fn run() {
                     drop(mapped);
                     pixels.unmap();
                 }
-                if theme_change && i >= warm && let (Some(folder), Some(pixels)) = (&shots, &pixels) {
+                if (theme_change || name == "Office") && i >= warm && let (Some(folder), Some(pixels)) = (&shots, &pixels) {
                     let mut copy = device.create_command_encoder(&Default::default());
                     copy.copy_texture_to_buffer(
                         target.texture.as_image_copy(),

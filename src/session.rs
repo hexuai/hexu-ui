@@ -1688,6 +1688,9 @@ mod tests {
             write_private(&dir.0, "session.json", json).expect("write");
             Session::load(&dir.0)
         };
+        let legacy = session(br#"{"view":"stroll"}"#);
+        assert_eq!(legacy.view, ActiveView::Office);
+        assert_eq!(serde_json::to_string(&legacy.view).unwrap(), r#""Office""#);
         let partly = session(
             br#"{"view": "Hologram", "tabs": ["a"], "sidebar": {"width": 300, "grouping": "ByMoon"}}"#,
         );

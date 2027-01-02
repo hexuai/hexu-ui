@@ -50,7 +50,7 @@ impl ToolCategory {
         match self {
             Self::Work => &[Tasks, Schedules, Spydr, VisualAsk, Arena],
             Self::Skills => &[Skills, Aliases],
-            Self::Views => &[AgentGraph, Map, Statistics],
+            Self::Views => &[AgentGraph, Office, Map, Statistics],
             Self::System => &[Processes, Subscriptions, ImportSessions, BugReports],
             Self::Safety => &[Sweep, Cleanup, Yolo],
             Self::Plugins => &[],
@@ -90,7 +90,7 @@ pub(in crate::ui) fn catalog<'a>(
                 category,
                 label: page.label(),
                 icon: page.icon(),
-                enabled: page == Page::Tasks || config.builtin_plugin_uis.uses_builtin_for(key),
+                enabled: matches!(page, Page::Tasks | Page::Office) || config.builtin_plugin_uis.uses_builtin_for(key),
                 page: Some(page),
                 screen: None,
             });
@@ -111,7 +111,7 @@ pub(in crate::ui) fn catalog<'a>(
             }
             let target = Screen { plugin_id, screen_id: &screen.id, output, primary };
             // A replacement UI inherits the original page's category, visibility and pin.
-            if primary && let Some(tool) = tools.iter_mut().find(|tool| tool.page != Some(Page::Tasks) && tool.key == canonical) {
+            if primary && let Some(tool) = tools.iter_mut().find(|tool| !matches!(tool.page, Some(Page::Tasks | Page::Office)) && tool.key == canonical) {
                 tool.enabled = true;
                 tool.screen = Some(target);
                 continue;
@@ -149,7 +149,7 @@ mod tests {
         let host = AotPluginHost::default();
         let tools = catalog(&AppConfig::default(), &[], &host);
         let pages = Page::ordered().collect::<Vec<_>>();
-        assert_eq!(pages.len(), 17);
+        assert_eq!(pages.len(), 18);
         assert_eq!(tools.len(), pages.len());
         let mut keys = BTreeSet::new();
         for page in pages {

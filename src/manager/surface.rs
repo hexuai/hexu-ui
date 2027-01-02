@@ -1018,12 +1018,8 @@ impl AppState {
                 return Ok(json!({"scene":self.arena.theme(ws),"sound":sound,
                     "showDuel":self.config.show_arena_visualizations()}));
             }
-            "stroll" => {
-                if self.config.zen_mode {
-                    return Err("Stroll is unavailable in Zen Mode.");
-                }
-                crate::ui::stroll::open(ctx);
-            }
+            // Older Manager versions send the original action name.
+            "office" | "stroll" => self.open_view(ActiveView::Office),
             "focus_sets" => return Ok(json!({
                 "active": self.active_focus_set().map(|set| &set.name),
                 "sets": self.config.focus_sets.iter().take(50).map(|set| &set.name).collect::<Vec<_>>()

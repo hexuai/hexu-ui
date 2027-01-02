@@ -2,7 +2,7 @@ use crate::icons::Icon;
 use crate::state::{ActiveView, AppState};
 use crate::theme::ui_font;
 use crate::ui::widgets::paint_icon;
-use crate::ui::{bug_reports, composer, explorer, manager_dictation, new_workspace, stroll};
+use crate::ui::{bug_reports, composer, explorer, manager_dictation, new_workspace};
 use crate::{media, mermaid};
 use egui::{Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use fastframe_fonts::Weight;
@@ -302,7 +302,7 @@ pub(super) fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
-        || stroll::is_open(ctx)
+        || state.active_view == ActiveView::Office
         || egui::Popup::is_any_open(ctx)
     {
         return None;

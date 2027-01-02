@@ -122,7 +122,7 @@ impl<'a> BitReader<'a> {
                     return None;
                 }
             }
-            let valid = (self.acc << (64 - self.bits)) as u64;
+            let valid = self.acc << (64 - self.bits);
             let zeros = valid.leading_zeros();
             if zeros < self.bits {
                 q = q.checked_add(zeros)?;
@@ -145,8 +145,8 @@ pub fn encode(pcm: &[u8]) -> Vec<u8> {
     writer.bytes.extend_from_slice(&count_u32.to_le_bytes());
 
     let mut samples = Vec::with_capacity(count);
-    for pair in pcm.chunks_exact(2) {
-        samples.push(i32::from(i16::from_le_bytes([pair[0], pair[1]])));
+    for pair in pcm.as_chunks::<2>().0 {
+        samples.push(i32::from(i16::from_le_bytes(*pair)));
     }
 
     let mut prev = [0i32; 4];

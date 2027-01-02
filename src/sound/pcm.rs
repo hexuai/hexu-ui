@@ -20,7 +20,7 @@ impl EncodedPcm {
 
 include!(concat!(env!("OUT_DIR"), "/pcm_assets.rs"));
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use std::path::Path;
@@ -48,6 +48,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         let groups = [
             ("arena/audio", all_arena()),
+            ("office/audio", all_office()),
             ("instruments", all_instruments()),
             ("strings", all_strings()),
         ];

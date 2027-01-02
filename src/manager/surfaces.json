@@ -1,5 +1,6 @@
 {
   "LOCAL_CONTROLS": {
+    "Agent Office controls": "Search, status filters, camera, audio and floor selection are local viewing preferences. Manager opens agent chats directly.",
     "Composer local shell command": "Direct composer submission runs with the user's local permissions. Manager uses manager_terminal_action for its own terminal work.",
     "Local command output disclosure": "Only the desktop transcript contains the output from the user's local shell.",
     "Compaction notice disclosure": "Expands metadata for the displayed checkpoint in the desktop transcript."
@@ -160,6 +161,7 @@
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
       "manager_plugin_actions.open": "AotPlugin",
+      "manager_views_action.stroll": "Office",
       "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
@@ -200,7 +202,6 @@
       "manager_views_action.refresh": "Refresh",
       "manager_views_action.setup_wizard": "SetupWizard",
       "manager_views_action.step_workspace": "StepWorkspace",
-      "manager_views_action.stroll": "Stroll",
       "manager_views_action.vibe": "ToggleVibeMode",
       "manager_views_action.yolo_set": "ToggleYoloMode",
       "manager_views_action.zen": "ToggleZen",
@@ -230,7 +231,7 @@
       "manager_views_action.dictation_start": "ToggleDictation",
       "manager_views_action.open_file": "CommandCenterFiles",
       "manager_views_action.open_view": "OpenTasks OpenSettings",
-      "manager_views_action.stroll": "Stroll",
+      "manager_views_action.stroll": "Office",
       "manager_views_action.vibe": "VibeMode",
       "manager_views_action.zen": "ZenMode",
       "manager_workspace_action.create": "NewWorkspace",
