@@ -25,6 +25,8 @@ flowchart LR
     Client <-->|"Client protocol"| Gateway["hexu-server Tokio gateway"]
     Gateway <-->|"Private local endpoint"| Backend["Active Backend"]
     Backend --> Paseo["PaseoBackend: sibling hexu-paseo"]
+    Client <-->|Paired device| Relay["Paseo relay"]
+    Relay <-->|Protected session| Paseo
     Backend -.-> Future["Future backends"]
 ```
 
