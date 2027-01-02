@@ -1045,6 +1045,7 @@ pub fn compute_frame_key(
         ActiveView::Skills => 13,
         ActiveView::Terminal => 14,
         ActiveView::Browser => 15,
+        ActiveView::FilePreview => 25,
         ActiveView::Cua => 24,
         ActiveView::Arena => 16,
         ActiveView::Spydr => 17,
@@ -1342,6 +1343,7 @@ pub fn compute_frame_key(
                             hash_opt_str(hash_u64(h, 4), workspace_id.as_deref())
                         }
                         Some(crate::tabs_layout::PaneContent::Unknown) => hash_u64(h, 5),
+                        Some(crate::tabs_layout::PaneContent::File { id }) => hash_opt_str(hash_u64(h, 6), Some(id)),
                     }
                 }
                 crate::tabs_layout::SplitNode::Split {
@@ -1524,6 +1526,7 @@ pub fn check_cache_eligibility(
         || state.wayland_dnd_rx.as_ref().is_some_and(|rx| !rx.is_empty())
         || state.scrolling.is_active()
         || state.active_view == ActiveView::Skills
+        || state.active_view == ActiveView::FilePreview
         || state.active_view == ActiveView::Terminal
         || state.quick_terminal.is_visible()
         || state.active_view == ActiveView::Browser
@@ -2152,6 +2155,7 @@ fn try_retained_frame_in_place(
         || state.wayland_dnd_hovering
         || state.wayland_dnd_rx.as_ref().is_some_and(|rx| !rx.is_empty())
         || state.active_view == ActiveView::Skills
+        || state.active_view == ActiveView::FilePreview
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena

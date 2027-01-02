@@ -29,6 +29,8 @@ mod tab_prefetch;
 pub(crate) use sidebar_prefetch::SidebarHoverTarget;
 mod microvm_install;
 mod terminal;
+mod file_tabs;
+pub(crate) use file_tabs::{FileTab, FileTabs};
 mod timeline;
 mod voice;
 mod workspaces;
@@ -179,6 +181,7 @@ pub enum ActiveView {
     Terminal,
     Browser,
     Cua,
+    FilePreview,
     Statistics,
     Map,
     Sweep,
@@ -189,7 +192,7 @@ pub enum ActiveView {
 
 impl ActiveView {
     #[cfg(test)]
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Conversation,
         Self::NewWorkspace,
         Self::Tasks,
@@ -207,6 +210,7 @@ impl ActiveView {
         Self::Spydr,
         Self::Terminal,
         Self::Browser,
+        Self::FilePreview,
         Self::Cua,
         Self::Statistics,
         Self::Map,
@@ -496,6 +500,7 @@ pub struct AppState {
     pub pending_terminal_pane: Option<u64>,
     next_terminal_generation: u64,
     pub terminal_tabs: TerminalTabs,
+    pub(crate) file_tabs: FileTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
     pub workspace_panels: BTreeMap<String, WorkspacePanel>,
     /// Lazily spawned background worker for local-daemon speculative git diff fast-paths.
@@ -923,6 +928,7 @@ impl AppState {
             pending_terminal_pane: None,
             next_terminal_generation: 0,
             terminal_tabs: TerminalTabs::default(),
+            file_tabs: FileTabs::default(),
             quick_terminal: Default::default(),
             workspace_panels: BTreeMap::new(),
             local_diff: None,
@@ -1706,6 +1712,7 @@ impl AppState {
         self.agents_version = self.agents_version.wrapping_add(1);
         self.subagents = Subagents::default();
         self.open_tabs.clear();
+        self.file_tabs = FileTabs::default();
         self.tab_order.clear();
         self.closed_tabs.clear();
         self.closing_tabs.clear();

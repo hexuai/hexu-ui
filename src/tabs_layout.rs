@@ -510,11 +510,23 @@ pub enum PaneContent {
         #[serde(default, skip_serializing_if = "Option::is_none", alias = "workspaceId")]
         workspace_id: Option<String>,
     },
+    File { id: String },
     #[serde(other)]
     Unknown,
 }
 
 impl PaneContent {
+    pub fn file(id: impl Into<String>) -> Self {
+        Self::File { id: id.into() }
+    }
+
+    pub fn file_id(&self) -> Option<&str> {
+        match self {
+            Self::File { id } => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn agent(id: impl Into<String>) -> Self {
         Self::Agent { id: id.into() }
     }
@@ -585,6 +597,7 @@ impl PaneContent {
             (Self::Browser { id: Some(a) }, Self::Browser { id: Some(b) }) => a == b,
             (Self::Browser { id: None }, Self::Browser { id: None }) => true,
             (Self::Cua { .. }, Self::Cua { .. }) => true,
+            (Self::File { id: a }, Self::File { id: b }) => a == b,
             _ => false,
         }
     }

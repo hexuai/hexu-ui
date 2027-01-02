@@ -1852,9 +1852,12 @@ impl AppState {
                     request_id,
                     cwd,
                     path,
-                    content,
-                    error,
+                    mut content,
+                    mut error,
                 } => {
+                    if self.receive_file_tab(request_id.as_deref(), &mut content, &mut error) {
+                        continue;
+                    }
                     if !self.explorer.takes_answer_for(&cwd)
                         || request_id.is_none()
                         || request_id != self.explorer.preview_request

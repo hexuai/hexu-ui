@@ -642,6 +642,12 @@ fn ghost_for_content<'a>(
             Some(Icon::Monitor),
             None,
         ),
+        PaneContent::File { id } => (
+            state.file_tabs.entries.iter().find(|tab| tab.id == *id).map_or("File", |tab| tab.title()).into(),
+            None,
+            Some(Icon::FileText),
+            None,
+        ),
         PaneContent::Unknown => ("Pane".to_owned(), None, Some(Icon::Columns2), None),
     }
 }

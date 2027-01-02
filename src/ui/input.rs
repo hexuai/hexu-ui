@@ -301,7 +301,6 @@ pub(super) fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<
         || super::turn_changes::preview(ctx).is_some()
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
-        || crate::markdown::is_file_preview_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
         || stroll::is_open(ctx)
         || egui::Popup::is_any_open(ctx)
