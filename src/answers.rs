@@ -421,6 +421,7 @@ impl AppState {
             },
             Ask::StopBackgroundWork { agent_id, item_id, .. } => {
                 self.stopping_work.remove(&item_id);
+                self.changes.pane(crate::pane::Pane::Conversation);
                 self.take_stop(&agent_id, &item_id, output.err());
             }
             Ask::Rename { target, name } => {
@@ -893,6 +894,7 @@ impl AppState {
     /// Fetches background tasks on opening the list. Updates arrive automatically.
     pub fn list_background_work(&mut self, agent_id: &str) {
         self.background_work.remove(agent_id);
+        self.changes.pane(crate::pane::Pane::Conversation);
         self.ask(Ask::BackgroundWork { agent_id: agent_id.to_owned() });
     }
 
@@ -902,6 +904,7 @@ impl AppState {
             return;
         };
         self.stopping_work.insert(item.id.clone());
+        self.changes.pane(crate::pane::Pane::Conversation);
         self.ask(Ask::StopBackgroundWork {
             agent_id: agent_id.to_owned(),
             item_id: item.id.clone(),

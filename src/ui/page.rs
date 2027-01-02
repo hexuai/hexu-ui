@@ -511,6 +511,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                             tl.rows.len().hash(&mut h);
                         }
                         overview::is_open(state).hash(&mut h);
+                        super::activity_inspector::target(ui.ctx()).hash(&mut h);
                         (state.config.content_width as u8).hash(&mut h);
                         (state.config.density as u8).hash(&mut h);
                         state.config.content_font_size.to_bits().hash(&mut h);
