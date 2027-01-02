@@ -393,6 +393,8 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let width = ui.available_width();
     let badge_w = if index < DIGIT_KEYS.len() { 26.0 } else { 0.0 };
     let text_w = (width - TEXT_X - badge_w).max(40.0);
+    // A preview keeps its own surface on a picked row.
+    let card = p;
     let p = &p.when_selected(picked);
     // A card is white, which the light ink of some selected rows is too.
     let has_light_ink = p.win2k || p.workstation.is_some_and(|station| station.look().selection_ink.is_some());
@@ -407,7 +409,7 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let mono = FontId::monospace(style.code_font_size);
     let preview = option.preview.as_ref().filter(|text| !text.is_empty());
     let preview =
-        preview.map(|text| wrapped_galley(ui, text, mono, p.foreground, text_w - 2.0 * PREVIEW_PAD.x));
+        preview.map(|text| wrapped_galley(ui, text, mono, card.foreground, text_w - 2.0 * PREVIEW_PAD.x));
 
     let mut height = 2.0 * OPTION_PAD.y + label.size().y;
     if let Some(text) = &description {
@@ -500,9 +502,9 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
         at.y += 6.0;
         let size = Vec2::new(text_w, text.size().y + 2.0 * PREVIEW_PAD.y);
         let area = Rect::from_min_size(at, size);
-        let stroke = Stroke::new(1.0, p.border);
-        ui.painter().rect(area, radius, p.surface0, stroke, StrokeKind::Inside);
-        ui.painter().galley(at + PREVIEW_PAD, text, p.foreground);
+        let stroke = Stroke::new(1.0, card.border);
+        ui.painter().rect(area, radius, card.surface0, stroke, StrokeKind::Inside);
+        ui.painter().galley(at + PREVIEW_PAD, text, card.foreground);
     }
     resp.clicked()
 }
@@ -699,6 +701,35 @@ mod tests {
             }
             output.drop_without_applying_deltas();
             assert_eq!(chips, 2, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_preview_of_a_chosen_option_is_readable_in_every_theme() {
+        let request = request(json!([{ "question": "Which one?", "header": "H", "options": [
+            { "label": "Run it", "preview": "make test" },
+        ] }]));
+        let mut form = form(&request);
+        form.entries[0].toggle(0);
+        let style = MdStyle { font_size: 15.0, code_font_size: 12.0, muted: false };
+        for kind in crate::theme::ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let output = egui::Context::default().run_ui(Default::default(), |ui| {
+                show_form(ui, &p, &mut form, None, style);
+            });
+            let shapes: Vec<_> = output.shapes.iter().map(|clipped| &clipped.shape).collect();
+            let (index, text) = shapes.iter().enumerate().find_map(|(index, shape)| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "make test" => Some((index, text)),
+                _ => None,
+            }).expect("the preview");
+            let fill = shapes[..index].iter().rev().find_map(|shape| match shape {
+                egui::Shape::Rect(area) if area.rect.contains(text.pos) => Some(area.fill),
+                _ => None,
+            }).expect("its surface");
+            let under = p.surface1.blend(selected_fill(&p)).blend(fill);
+            let ratio = crate::theme::contrast(text.galley.job.sections[0].format.color, under);
+            assert!(ratio >= 4.5, "{kind:?}: {ratio:.1}");
+            output.drop_without_applying_deltas();
         }
     }
 

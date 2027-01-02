@@ -823,6 +823,10 @@ impl Palette {
             status_danger: Color32::from_rgb(0xFF, 0xF2, 0xF0),
             status_warning: Color32::from_rgb(0xFF, 0xF6, 0xD8),
             dot_running: Color32::from_rgb(0xC4, 0xE0, 0xFF),
+            dot_rate_limit: Color32::from_rgb(0xDC, 0xC6, 0xFF),
+            dot_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
+            dot_danger: Color32::from_rgb(0xFF, 0xBA, 0xB2),
+            dot_success: Color32::from_rgb(0x9C, 0xE8, 0xA6),
             dot_idle: LINK,
             ..on_fill
         }

@@ -1490,21 +1490,57 @@ mod tests {
         }
     }
 
+    const STATIONS: [Workstation; 4] = [Workstation::NextStep, Workstation::Kde2, Workstation::Cde, Workstation::BeOs];
+
+    #[test]
+    fn resize_edges_are_as_wide_as_the_frame_of_a_workstation() {
+        let window = Rect::from_min_size(Pos2::new(20.0, 10.0), Vec2::new(1000.0, 700.0));
+        for station in STATIONS {
+            workstation::set_active(Some(station));
+            let [side, bottom] = station.look().frame;
+            let client = titlebar_layout(window, TitlebarVisual::Workstation(station), 0.0, true).client;
+            let inside = inside_resize_edges(window);
+            assert_eq!(inside.top(), window.top() + RESIZE_BORDER, "{station:?}");
+            assert_eq!((inside.left(), inside.right(), inside.bottom()), (client.left(), client.right(), client.bottom()), "{station:?}");
+            let (x, y) = (window.center().x, window.center().y);
+            for (pos, expected) in [
+                ((x, window.top() + RESIZE_BORDER - 0.5), Some(ResizeDirection::North)),
+                ((x, window.top() + RESIZE_BORDER + 0.5), None),
+                ((window.left() + side - 0.5, y), Some(ResizeDirection::West)),
+                ((window.left() + side + 0.5, y), None),
+                ((window.right() - side + 0.5, y), Some(ResizeDirection::East)),
+                ((window.right() - side - 0.5, y), None),
+                ((x, window.bottom() - bottom + 0.5), Some(ResizeDirection::South)),
+                ((x, window.bottom() - bottom - 0.5), None),
+                ((window.left() + side - 0.5, window.bottom() - bottom + 0.5), Some(ResizeDirection::SouthWest)),
+                ((window.right() - side + 0.5, window.bottom() - bottom + 0.5), Some(ResizeDirection::SouthEast)),
+            ] {
+                assert_eq!(resize_direction_at(window, Pos2::new(pos.0, pos.1)), expected, "{station:?}: {pos:?}");
+            }
+        }
+        workstation::set_active(None);
+        assert_eq!(inside_resize_edges(window), window.shrink(RESIZE_BORDER));
+    }
+
     #[test]
     fn layout_keeps_buttons_disjoint_from_drag_and_resize_strips() {
         let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+        let stations = STATIONS.map(TitlebarVisual::Workstation);
         for visual in [
             TitlebarVisual::Standard,
             TitlebarVisual::Platinum,
             TitlebarVisual::VistaAero(GlassMaterial::vista_aero()),
             TitlebarVisual::LiquidGlass(GlassMaterial::liquid_glass()),
-        ] {
+        ].into_iter().chain(stations) {
+            let station = if let TitlebarVisual::Workstation(station) = visual { Some(station) } else { None };
+            workstation::set_active(station);
+            let [side, bottom] = station.map_or([RESIZE_BORDER; 2], |station| station.look().frame);
             let windowed = titlebar_layout(window, visual, BAR_HEIGHT, true);
             assert_eq!(windowed.bar.height(), BAR_HEIGHT);
             assert_eq!(windowed.client.top(), windowed.bar.bottom());
-            assert_eq!(windowed.client.left(), RESIZE_BORDER);
-            assert_eq!(windowed.client.right(), window.right() - RESIZE_BORDER);
-            assert_eq!(windowed.client.bottom(), window.bottom() - RESIZE_BORDER);
+            assert_eq!(windowed.client.left(), side);
+            assert_eq!(windowed.client.right(), window.right() - side);
+            assert_eq!(windowed.client.bottom(), window.bottom() - bottom);
             assert!(windowed.drag_rect.top() >= RESIZE_BORDER);
 
             for slot in &windowed.buttons {
@@ -1529,6 +1565,7 @@ mod tests {
             assert_eq!(maximized.client.right(), window.right());
             assert_eq!(maximized.client.bottom(), window.bottom());
         }
+        workstation::set_active(None);
 
         let platinum = titlebar_layout(window, TitlebarVisual::Platinum, 24.0, true);
         let [close, zoom, shade] = platinum.buttons;

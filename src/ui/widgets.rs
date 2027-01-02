@@ -767,8 +767,12 @@ impl<'a> IconButton<'a> {
         }
         if let Some(station) = p.workstation {
             let latched = self.active || self.accent || self.warning;
-            let ink = if hot || latched { station.button(ui.painter(), rect, &resp, false, latched) } else { None };
-            paint_icon(ui, self.icon, rect.center(), self.icon_size, ink.unwrap_or(p.foreground));
+            let ink = if hot || latched {
+                station.button(ui.painter(), rect, &resp, false, latched).unwrap_or(p.on_own_surface().foreground)
+            } else {
+                p.foreground
+            };
+            paint_icon(ui, self.icon, rect.center(), self.icon_size, ink);
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
             return tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut);
         }
@@ -5991,6 +5995,37 @@ mod tests {
         }
         click(1, &mut asks, &mut removed);
         assert!(!asks && removed, "asks {asks}, removed {removed}");
+    }
+
+    #[test]
+    fn a_raised_icon_button_on_a_selected_row_has_the_ink_of_its_own_face() {
+        for kind in [ThemeKind::NextStep, ThemeKind::Kde2, ThemeKind::Cde, ThemeKind::BeOs] {
+            let p = Palette::for_theme(kind);
+            let row = p.on_selection();
+            for (latched, hot) in [(false, false), (true, false), (false, true)] {
+                let ctx = egui::Context::default();
+                let pointer = if hot { Pos2::new(50.0, 50.0) } else { Pos2::new(150.0, 150.0) };
+                let mut inks = Vec::new();
+                for _ in 0..2 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0))),
+                        events: vec![egui::Event::PointerMoved(pointer)],
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let button = IconButton::new(Icon::Trash, "").active(latched);
+                        button.show_at(ui, &row, Pos2::new(50.0, 50.0), Id::unique("button"));
+                    });
+                    out.textures_delta.clear();
+                    inks = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(image) if image.brush.is_some() => Some(image.fill),
+                        _ => None,
+                    }).collect();
+                }
+                let expected = if latched || hot { p.foreground } else { row.foreground };
+                assert_eq!(inks, [expected], "{kind:?}: latched {latched}, hot {hot}");
+            }
+        }
     }
 
     #[test]

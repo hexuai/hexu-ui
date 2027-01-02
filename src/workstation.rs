@@ -601,6 +601,10 @@ pub(crate) mod tests {
                 let ratio = contrast(color, look.selection);
                 assert!(ratio >= 4.5, "{kind:?}: {color:?} on a selected row: {ratio}");
             }
+            for dot in [row.dot_running, row.dot_rate_limit, row.dot_warning, row.dot_danger, row.dot_success, row.dot_idle] {
+                let ratio = contrast(dot, look.selection);
+                assert!(ratio >= 3.0, "{kind:?}: the dot {dot:?} on a selected row: {ratio}");
+            }
             for token in crate::highlight::Token::ALL {
                 for fill in [Color32::TRANSPARENT, p.diff_add_bg, p.diff_del_bg] {
                     for surface in [look.tones.face, look.tones.window] {
@@ -616,6 +620,26 @@ pub(crate) mod tests {
             }
             assert!(contrast(look.recessed, p.foreground_muted) >= 4.5, "{kind:?}: a tab at the back");
             assert!(contrast(look.marked[0], look.marked[1]) >= 4.5, "{kind:?}: selected text");
+        }
+    }
+
+    #[test]
+    fn a_title_is_readable_on_its_bar_with_and_without_the_focus() {
+        let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(390.0, 200.0));
+        for (station, _) in ALL {
+            let mut layout = station.layout(window, 0.0, true);
+            station.fit_tab(&mut layout, 60.0);
+            for active in [true, false] {
+                let mesh = painted(|p| station.window(p, window, &layout, active, true));
+                let mut quads = mesh.vertices.as_chunks::<4>().0.iter().rev();
+                let at = layout.title_rect.center() + Vec2::splat(0.25);
+                let bar = quads.find(|q| Rect::from_two_pos(q[0].pos, q[3].pos).contains(at)).unwrap();
+                // A blend has other colors at its far corners.
+                for corner in bar {
+                    let ratio = contrast(station.title_ink(active), corner.color);
+                    assert!(ratio >= 4.5, "{station:?}, active {active}: title on {:?}: {ratio}", corner.color);
+                }
+            }
         }
     }
 

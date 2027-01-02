@@ -21,8 +21,8 @@ const BLEND: [Color32; 2] = [rgb(0xF2_F2_F2), rgb(0xC8_C8_C8)];
 pub const SELECTION: Color32 = rgb(0x54_70_98);
 pub const INK: Color32 = Color32::BLACK;
 pub const PAPER: Color32 = Color32::WHITE;
-/// The title of a window without the focus.
-pub const IDLE_TITLE: Color32 = rgb(0x6E_6E_6E);
+/// The title of a window without the focus, dark enough for the lower end of its bar.
+pub const IDLE_TITLE: Color32 = rgb(0x50_50_50);
 
 pub const LOOK: Look = Look {
     tones: Tones {
@@ -67,7 +67,7 @@ const TITLE: Shades = Shades {
     dark: rgb(0x2A_38_4C),
 };
 /// The frame, and the title bar of a window without the focus.
-const FRAME: Shades = Shades { face: FACE, blend: rgb(0xC8_C8_C8), light: LIGHT, mid: MID, dark: IDLE_TITLE };
+const FRAME: Shades = Shades { face: FACE, blend: rgb(0xC8_C8_C8), light: LIGHT, mid: MID, dark: rgb(0x6E_6E_6E) };
 /// The dots on a title bar.
 const STIPPLE: [Color32; 2] = [TITLE.light, rgb(0x38_4B_65)];
 
@@ -84,9 +84,6 @@ pub fn button(p: &Painter, rect: Rect, resp: &Response, primary: bool, selected:
         let (x2, y2) = (g.right, g.bottom);
         let outline = if primary { INK } else { DARK };
         let (near, far) = if sunken { (MID, LIGHT) } else { (LIGHT, MID) };
-        if primary {
-            g.fill(1.0, 1.0, x2 - 1.0, y2 - 1.0, DARK);
-        }
         g.fill(1.0, 0.0, x2 - 1.0, 0.0, outline);
         g.fill(1.0, y2, x2 - 1.0, y2, outline);
         g.fill(0.0, 1.0, 0.0, y2 - 1.0, outline);
