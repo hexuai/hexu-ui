@@ -37,12 +37,39 @@ public static class HexuWin32 {
     }
 
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    public static void ForceFocus(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        if (IsIconic(hWnd)) {
+            ShowWindow(hWnd, 9); // SW_RESTORE
+        }
+        IntPtr fg = GetForegroundWindow();
+        if (fg == hWnd) return;
+        uint dummy;
+        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0;
+        uint targetThread = GetWindowThreadProcessId(hWnd, out dummy);
+        uint curThread = GetCurrentThreadId();
+        bool a1 = false, a2 = false;
+        if (fgThread != 0 && fgThread != curThread) a1 = AttachThreadInput(curThread, fgThread, true);
+        if (targetThread != 0 && targetThread != curThread) a2 = AttachThreadInput(curThread, targetThread, true);
+        BringWindowToTop(hWnd);
+        SetForegroundWindow(hWnd);
+        if (a2) AttachThreadInput(curThread, targetThread, false);
+        if (a1) AttachThreadInput(curThread, fgThread, false);
+    }
 
     public static void MouseMoveAbs(int x, int y) {
         int sw = Math.Max(1, GetSystemMetrics(0));
@@ -86,13 +113,69 @@ public static class HexuWin32 {
             System.Threading.Thread.Sleep(10);
         }
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO {
+        public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+        public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+        public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute;
+        public int dwFlags; public short wShowWindow; public short cbReserved2;
+        public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION {
+        public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CreateProcessW(
+        string lpApplicationName,
+        string lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    public static int SpawnWithFlags(string commandLine, string workingDir, uint creationFlags) {
+        STARTUPINFO si = new STARTUPINFO();
+        si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+        PROCESS_INFORMATION pi;
+        bool ok = CreateProcessW(
+            null,
+            commandLine,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            false,
+            creationFlags,
+            IntPtr.Zero,
+            workingDir,
+            ref si,
+            out pi
+        );
+        if (!ok) {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        int pid = pi.dwProcessId;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return pid;
+    }
 }
 `;
 
 function ps(script: string): { ok: boolean; stdout: string; stderr: string } {
   const encoded = Buffer.from(script, "utf16le").toString("base64");
   const res = Bun.spawnSync(
-    ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
+    ["powershell.exe", "-WindowStyle", "Hidden", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", encoded],
     { stdout: "pipe", stderr: "pipe" },
   );
   return {
@@ -137,9 +220,27 @@ function mapVk(key: string): number {
 
 export class WindowsDriver implements OsDriver {
   readonly kind = "windows" as const;
+  private dllReady = false;
+  private activePid: number | null = null;
+
+  private ensureDll(): void {
+    if (this.dllReady) return;
+    const script = `
+$dll = Join-Path $env:TEMP "HexuWin32E2E_v3.dll"
+if (-not (Test-Path $dll)) {
+  Add-Type -TypeDefinition @'\n${WIN32_CS}\n'@ -OutputAssembly $dll
+}
+`;
+    const r = ps(script);
+    if (!r.ok && r.stderr) {
+      throw new Error(`Win32 DLL compile error: ${r.stderr}`);
+    }
+    this.dllReady = true;
+  }
 
   private runWin32(body: string): string {
-    const script = `Add-Type -TypeDefinition @'\n${WIN32_CS}\n'@\n${body}`;
+    this.ensureDll();
+    const script = `$dll = Join-Path $env:TEMP "HexuWin32E2E_v3.dll"\nAdd-Type -Path $dll\n${body}`;
     const r = ps(script);
     if (!r.ok && r.stderr) {
       throw new Error(`Win32 PowerShell error: ${r.stderr}`);
@@ -147,14 +248,20 @@ export class WindowsDriver implements OsDriver {
     return r.stdout;
   }
 
-  async focusApp(pid: number): Promise<void> {
-    this.runWin32(`
-$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
-if ($p -and $p.MainWindowHandle -ne 0) {
-  [HexuWin32]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-  [HexuWin32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+  private focusSnippet(pid: number | null): string {
+    if (!pid) return "";
+    return `
+$fp = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+if ($fp -and $fp.MainWindowHandle -ne 0) {
+  [HexuWin32]::ForceFocus($fp.MainWindowHandle)
+  Start-Sleep -Milliseconds 30
 }
-`);
+`;
+  }
+
+  async focusApp(pid: number): Promise<void> {
+    this.activePid = pid;
+    this.runWin32(this.focusSnippet(pid));
     await Bun.sleep(100);
   }
 
@@ -165,12 +272,15 @@ if ($p -and $p.MainWindowHandle -ne 0) {
     scale: number,
     button: "left" | "right" = "left",
   ): Promise<void> {
+    this.activePid = pid;
     const px = Math.round(localX * scale);
     const py = Math.round(localY * scale);
     const downFlag = button === "right" ? "0x0008" : "0x0002";
     const upFlag = button === "right" ? "0x0010" : "0x0004";
     this.runWin32(`
 $p = Get-Process -Id ${pid}
+[HexuWin32]::ForceFocus($p.MainWindowHandle)
+Start-Sleep -Milliseconds 40
 $pt = New-Object HexuWin32+POINT
 $pt.X = ${px}; $pt.Y = ${py}
 [HexuWin32]::ClientToScreen($p.MainWindowHandle, [ref]$pt) | Out-Null
@@ -191,12 +301,15 @@ Start-Sleep -Milliseconds 40
     toY: number,
     scale: number,
   ): Promise<void> {
+    this.activePid = pid;
     const sx = Math.round(fromX * scale);
     const sy = Math.round(fromY * scale);
     const ex = Math.round(toX * scale);
     const ey = Math.round(toY * scale);
     this.runWin32(`
 $p = Get-Process -Id ${pid}
+[HexuWin32]::ForceFocus($p.MainWindowHandle)
+Start-Sleep -Milliseconds 40
 $p1 = New-Object HexuWin32+POINT; $p1.X = ${sx}; $p1.Y = ${sy}
 $p2 = New-Object HexuWin32+POINT; $p2.X = ${ex}; $p2.Y = ${ey}
 [HexuWin32]::ClientToScreen($p.MainWindowHandle, [ref]$p1) | Out-Null
@@ -222,11 +335,14 @@ for ($i = 1; $i -le 8; $i++) {
     scale: number,
     deltaSteps: number,
   ): Promise<void> {
+    this.activePid = pid;
     const px = Math.round(localX * scale);
     const py = Math.round(localY * scale);
     const wheelDelta = Math.round(-deltaSteps * 120) >>> 0;
     this.runWin32(`
 $p = Get-Process -Id ${pid}
+[HexuWin32]::ForceFocus($p.MainWindowHandle)
+Start-Sleep -Milliseconds 30
 $pt = New-Object HexuWin32+POINT; $pt.X = ${px}; $pt.Y = ${py}
 [HexuWin32]::ClientToScreen($p.MainWindowHandle, [ref]$pt) | Out-Null
 [HexuWin32]::MouseMoveAbs($pt.X, $pt.Y)
@@ -239,6 +355,7 @@ Start-Sleep -Milliseconds 30
   async typeText(text: string): Promise<void> {
     const b64 = Buffer.from(text, "utf8").toString("base64");
     this.runWin32(`
+${this.focusSnippet(this.activePid)}
 $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))
 [HexuWin32]::TypeUnicode($txt)
 `);
@@ -249,7 +366,7 @@ $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String
     const vks = chord.split("+").map(mapVk);
     const downs = vks.map((vk) => `[HexuWin32]::KeyVk(${vk}, $false); Start-Sleep -Milliseconds 15`).join("\n");
     const ups = [...vks].reverse().map((vk) => `[HexuWin32]::KeyVk(${vk}, $true); Start-Sleep -Milliseconds 15`).join("\n");
-    this.runWin32(`${downs}\nStart-Sleep -Milliseconds 25\n${ups}`);
+    this.runWin32(`${this.focusSnippet(this.activePid)}\n${downs}\nStart-Sleep -Milliseconds 25\n${ups}`);
     await Bun.sleep(100);
   }
 
@@ -343,5 +460,141 @@ foreach ($p in $paths) {
 $found -join "\`n"
 `);
     return r.stdout ? r.stdout.split("\n").filter(Boolean) : [];
+  }
+
+  /**
+   * Opens a real visible Windows console (`cmd.exe` with CREATE_NEW_CONSOLE), starts a detached
+   * daemon + plugin worker from inside that console, closes the console via Win32 WM_CLOSE
+   * (triggering CTRL_CLOSE_EVENT / 0xC000013A on any non-detached child), and verifies that both
+   * the daemon and plugin worker stay alive and serving HTTP requests.
+   */
+  async verifyConsoleCloseSurvival(opts: {
+    bunExe: string;
+    mockDaemonScript: string;
+    workspaceRoot: string;
+    workDir: string;
+    cliBin?: string;
+  }): Promise<{
+    consoleClosed: boolean;
+    daemonAlive: boolean;
+    pluginAlive: boolean;
+    daemonPort: number;
+    daemonExitCode: number | null;
+    pluginExitCode: number | null;
+  }> {
+    this.ensureDll();
+    const esc = (s: string) => s.replace(/'/g, "''");
+    const portFile = `${opts.workDir}\\console-survive-port.txt`;
+    const pidFile = `${opts.workDir}\\console-survive-pids.json`;
+    const launcherPs1 = `${opts.workDir}\\console-launch.ps1`;
+    const cliMode = Boolean(opts.cliBin);
+    const launcherBody = cliMode
+      ? `
+$ErrorActionPreference = "Stop"
+$proc = Start-Process -FilePath '${esc(opts.cliBin!)}' -ArgumentList 'daemon','start' -PassThru -Wait
+Start-Sleep -Seconds 2
+$daemons = @(Get-Process -Name 'hexu-paseo','paseo','hexu-server','bun','node' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+@{ daemonPid = ($daemons | Select-Object -First 1); pluginPid = ($daemons | Select-Object -Skip 1 -First 1) } | ConvertTo-Json | Set-Content -Path '${esc(pidFile)}' -Encoding UTF8
+`
+      : `
+$ErrorActionPreference = "Stop"
+Add-Type -Path (Join-Path $env:TEMP "HexuWin32E2E_v3.dll")
+# 0x00000208 = CREATE_NEW_PROCESS_GROUP (0x200) | DETACHED_PROCESS (0x08)
+$flags = [uint32]0x00000208
+$daemonCmd = '"' + '${esc(opts.bunExe)}' + '" "' + '${esc(opts.mockDaemonScript)}' + '" --port 0 --root "' + '${esc(opts.workspaceRoot)}' + '" --port-file "' + '${esc(portFile)}' + '"'
+$pluginCmd = '"' + '${esc(opts.bunExe)}' + '" -e "setInterval(() => {}, 1000)"'
+$daemonPid = [HexuWin32]::SpawnWithFlags($daemonCmd, '${esc(opts.workDir)}', $flags)
+$pluginPid = [HexuWin32]::SpawnWithFlags($pluginCmd, '${esc(opts.workDir)}', $flags)
+@{ daemonPid = $daemonPid; pluginPid = $pluginPid } | ConvertTo-Json | Set-Content -Path '${esc(pidFile)}' -Encoding UTF8
+`;
+    const out = this.runWin32(`
+$ErrorActionPreference = "Stop"
+Set-Content -Path '${esc(launcherPs1)}' -Value @'
+${launcherBody}
+'@ -Encoding UTF8
+# Open a real visible cmd.exe console window (CREATE_NEW_CONSOLE = 0x00000010)
+$consoleCmd = 'cmd.exe /k powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${esc(launcherPs1)}"'
+$consolePid = [HexuWin32]::SpawnWithFlags($consoleCmd, '${esc(opts.workDir)}', [uint32]0x00000010)
+$consoleProc = Get-Process -Id $consolePid
+
+# Wait for pidFile (and portFile in mock mode) + console HWND
+for ($i = 0; $i -lt 80; $i++) {
+  $consoleProc.Refresh()
+  $hasHwnd = ($consoleProc.MainWindowHandle -ne [IntPtr]::Zero)
+  $hasPids = Test-Path '${esc(pidFile)}'
+  $hasPort = ${cliMode ? "$true" : `(Test-Path '${esc(portFile)}')`}
+  if ($hasHwnd -and $hasPids -and $hasPort) { break }
+  Start-Sleep -Milliseconds 200
+}
+if (-not (Test-Path '${esc(pidFile)}')) {
+  throw "Console launcher did not produce pidFile"
+}
+$pids = Get-Content '${esc(pidFile)}' -Raw | ConvertFrom-Json
+$dPid = [int]$pids.daemonPid
+$pPid = [int]$pids.pluginPid
+$port = ${cliMode ? "0" : `[int](Get-Content '${esc(portFile)}' -Raw).Trim()`}
+
+$dProc = Get-Process -Id $dPid -ErrorAction SilentlyContinue
+$pProc = if ($pPid -gt 0) { Get-Process -Id $pPid -ErrorAction SilentlyContinue } else { $null }
+if (-not $dProc) { throw "Detached daemon pid=$dPid not running before console close" }
+
+# Close the real Windows console window via WM_CLOSE (triggers CTRL_CLOSE_EVENT / 0xC000013A on attached children)
+$consoleProc.Refresh()
+[HexuWin32]::PostMessage($consoleProc.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+$consoleClosed = $consoleProc.WaitForExit(8000)
+if (-not $consoleClosed) {
+  Stop-Process -Id $consolePid -Force -ErrorAction SilentlyContinue
+}
+
+# Wait 2.5s after console close to ensure CTRL_CLOSE_EVENT does not kill detached daemon or plugin worker
+Start-Sleep -Milliseconds 2500
+$dProc.Refresh()
+$dAlive = (-not $dProc.HasExited)
+$dCode = if ($dProc.HasExited) { [int64]$dProc.ExitCode } else { $null }
+$pAlive = $true
+$pCode = $null
+if ($pProc) {
+  $pProc.Refresh()
+  $pAlive = (-not $pProc.HasExited)
+  $pCode = if ($pProc.HasExited) { [int64]$pProc.ExitCode } else { $null }
+}
+
+$httpOk = $false
+if ($port -gt 0 -and $dAlive) {
+  try {
+    $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/__control/state" -TimeoutSec 3
+    if ($null -ne $resp.workspaces) { $httpOk = $true }
+  } catch {}
+}
+
+# Clean up temporary detached test processes
+if (-not ${cliMode ? "$true" : "$false"}) {
+  Stop-Process -Id $dPid -Force -ErrorAction SilentlyContinue
+  if ($pPid -gt 0) { Stop-Process -Id $pPid -Force -ErrorAction SilentlyContinue }
+}
+
+@{
+  consoleClosed = $consoleClosed
+  daemonAlive = $dAlive
+  pluginAlive = $pAlive
+  daemonPort = $port
+  httpOk = $httpOk
+  daemonExitCode = $dCode
+  pluginExitCode = $pCode
+} | ConvertTo-Json -Compress
+`);
+    const parsed = JSON.parse(out) as {
+      consoleClosed: boolean;
+      daemonAlive: boolean;
+      pluginAlive: boolean;
+      daemonPort: number;
+      httpOk: boolean;
+      daemonExitCode: number | null;
+      pluginExitCode: number | null;
+    };
+    if (!cliMode && !parsed.httpOk) {
+      throw new Error(`Detached daemon stopped serving HTTP after console close: ${out}`);
+    }
+    return parsed;
   }
 }

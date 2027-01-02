@@ -113,6 +113,7 @@ interface MockTerminal {
   subscriptionId: string | null;
   proc: ReturnType<typeof Bun.spawn> | null;
   outputLog: string;
+  inputLog: string;
 }
 
 const project0 = join(opts.root, "project-alpha");
@@ -312,18 +313,23 @@ function seedFixtureData(): void {
     "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQAf8gP/x1aI0QAAAABJRU5ErkJggg==";
   writeFileSync(join(project0, "assets", "sample.png"), Buffer.from(pngB64, "base64"));
 
-  // Initialize git repo in project0 with both committed and uncommitted changes
-  if (!existsSync(join(project0, ".git"))) {
+  // Initialize git repo in project0 when git is installed on the host/guest
+  if (!existsSync(join(project0, ".git")) && Bun.which("git")) {
     const gitEnv = {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
     };
-    const runGit = (args: string[]) =>
-      Bun.spawnSync(["git", "-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid", ...args], {
-        cwd: project0,
-        env: gitEnv,
-      });
+    const runGit = (args: string[]) => {
+      try {
+        Bun.spawnSync(["git", "-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid", ...args], {
+          cwd: project0,
+          env: gitEnv,
+        });
+      } catch {
+        // Optional when git is absent; binary diff stream still serves fixture diffs
+      }
+    };
     runGit(["init", "-q"]);
     runGit(["add", "."]);
     runGit(["commit", "-qm", "Initial fixture commit"]);
@@ -555,22 +561,22 @@ function providerSnapshot() {
   ];
 }
 
-function providerControlsFor(provider: string) {
+function providerControlsFor(_provider: string) {
   return [
     {
+      type: "select",
       key: "speed",
       label: "Speed",
-      kind: "select",
-      options: [
+      choices: [
         { value: "standard", label: "Standard" },
         { value: "fast", label: "Fast" },
       ],
       defaultValue: "standard",
     },
     {
+      type: "toggle",
       key: "plan",
       label: "Plan mode",
-      kind: "boolean",
       defaultValue: false,
     },
   ];
@@ -644,6 +650,92 @@ function broadcastBinary(bytes: Uint8Array): void {
   }
 }
 
+function encodeVarUint(n: number, out: number[]): void {
+  let v = n >>> 0;
+  while (v >= 0x80) {
+    out.push((v & 0x7f) | 0x80);
+    v >>>= 7;
+  }
+  out.push(v);
+}
+
+function encodeBinText(s: string, out: number[]): void {
+  const bytes = new TextEncoder().encode(s);
+  encodeVarUint(bytes.length, out);
+  for (const b of bytes) out.push(b);
+}
+
+function sendFixtureDiffStream(ws: Bun.ServerWebSocket<unknown>, slot: number, revision = 1): void {
+  // 0x40 BEGIN frame
+  const begin: number[] = [0x40, slot, 1];
+  encodeVarUint(revision, begin);
+  encodeVarUint(0, begin); // base_revision
+  encodeBinText("", begin);
+  encodeBinText("", begin);
+  encodeBinText("", begin);
+  encodeVarUint(2, begin); // 2 files
+  // File 1: src/main.rs (modified: change=1)
+  encodeBinText("src/main.rs", begin);
+  encodeBinText("", begin);
+  begin.push(1, 0); // change=1 (modified), is_binary=0
+  encodeVarUint(3, begin); // additions
+  encodeVarUint(1, begin); // deletions
+  begin.push(1); // has_body=1
+  // File 2: src/staged_helper.rs (added: change=0)
+  encodeBinText("src/staged_helper.rs", begin);
+  encodeBinText("", begin);
+  begin.push(0, 0); // change=0 (new), is_binary=0
+  encodeVarUint(1, begin);
+  encodeVarUint(0, begin);
+  begin.push(1);
+  ws.sendBinary(new Uint8Array(begin));
+
+  // 0x41 BODIES frame
+  const bodies: number[] = [0x41, slot, 1];
+  encodeVarUint(revision, bodies);
+  encodeVarUint(2, bodies); // 2 file bodies
+  // Body 1: src/main.rs
+  encodeBinText("src/main.rs", bodies);
+  encodeVarUint(1, bodies); // 1 hunk
+  encodeVarUint(1, bodies); // old_start
+  encodeVarUint(3, bodies); // old_count
+  encodeVarUint(1, bodies); // new_start
+  encodeVarUint(5, bodies); // new_count
+  encodeVarUint(5, bodies); // 5 lines
+  for (const [kind, content] of [
+    [0, "fn main() {"],
+    [2, '    println!("hello from project-alpha");'],
+    [1, '    println!("hello from project-alpha v2");'],
+    [1, "    let verified = true;"],
+    [1, "    assert!(verified);"],
+  ] as const) {
+    bodies.push(kind);
+    encodeBinText(content, bodies);
+    encodeVarUint(0, bodies); // 0 highlight runs
+  }
+  // Body 2: src/staged_helper.rs
+  encodeBinText("src/staged_helper.rs", bodies);
+  encodeVarUint(1, bodies); // 1 hunk
+  encodeVarUint(0, bodies);
+  encodeVarUint(0, bodies);
+  encodeVarUint(1, bodies);
+  encodeVarUint(1, bodies);
+  encodeVarUint(1, bodies);
+  bodies.push(1);
+  encodeBinText("pub fn staged_sum(a: i32, b: i32) -> i32 { a + b }", bodies);
+  encodeVarUint(0, bodies);
+  ws.sendBinary(new Uint8Array(bodies));
+
+  // 0x42 END frame
+  const end: number[] = [0x42, slot, 1];
+  encodeVarUint(revision, end);
+  end.push(0); // flag byte
+  encodeVarUint(0, end); // omitted count = 0
+  end.push(0); // failed = 0
+  encodeBinText("", end); // error message
+  ws.sendBinary(new Uint8Array(end));
+}
+
 function encodeTerminalFrame(opcode: number, slot: number, payload: Uint8Array): Uint8Array {
   const buf = new Uint8Array(2 + payload.length);
   buf[0] = opcode;
@@ -700,7 +792,7 @@ function spawnShellForTerminal(term: MockTerminal): void {
   const cmd =
     process.platform === "win32"
       ? ["cmd.exe", "/Q"]
-      : ["/bin/sh", "-i"];
+      : ["/bin/sh"];
   const proc = Bun.spawn(cmd, {
     cwd: existsSync(term.cwd) ? term.cwd : opts.root,
     stdin: "pipe",
@@ -709,7 +801,6 @@ function spawnShellForTerminal(term: MockTerminal): void {
     env: {
       ...process.env,
       TERM: "xterm-256color",
-      PS1: "hexu-e2e$ ",
     },
   });
   term.proc = proc;
@@ -1395,25 +1486,28 @@ function handleMessage(ws: Bun.ServerWebSocket<unknown>, raw: string): void {
       const cwd = String(m.cwd ?? project0);
       const mode = String(m.mode ?? "list");
       const rel = String(m.path ?? "");
-      if (mode === "read") {
+      if (mode === "file" || mode === "read") {
         const full = resolve(cwd, rel);
         try {
           const buf = readFileSync(full);
           const isPng = rel.toLowerCase().endsWith(".png");
           return sendJson(ws, "file_explorer_response", {
             requestId: reqId,
-            mode: "read",
+            mode: "file",
             cwd,
             path: rel,
-            content: isPng ? buf.toString("base64") : buf.toString("utf8"),
-            encoding: isPng ? "base64" : "utf8",
-            mimeType: isPng ? "image/png" : "text/plain",
-            size: buf.length,
+            file: {
+              path: rel,
+              content: isPng ? buf.toString("base64") : buf.toString("utf8"),
+              encoding: isPng ? "base64" : "utf-8",
+              mimeType: isPng ? "image/png" : "text/plain",
+              size: buf.length,
+            },
           });
         } catch (err) {
           return sendJson(ws, "file_explorer_response", {
             requestId: reqId,
-            mode: "read",
+            mode: "file",
             cwd,
             path: rel,
             error: String(err),
@@ -1425,7 +1519,10 @@ function handleMessage(ws: Bun.ServerWebSocket<unknown>, raw: string): void {
         mode: "list",
         cwd,
         path: rel,
-        entries: listDirectoryEntries(cwd, rel),
+        directory: {
+          path: rel,
+          entries: listDirectoryEntries(cwd, rel),
+        },
       });
     }
 
@@ -1477,6 +1574,7 @@ function handleMessage(ws: Bun.ServerWebSocket<unknown>, raw: string): void {
         subscriptionId: null,
         proc: null,
         outputLog: "",
+        inputLog: "",
       };
       terminals.set(id, term);
       spawnShellForTerminal(term);
@@ -1526,10 +1624,14 @@ function handleMessage(ws: Bun.ServerWebSocket<unknown>, raw: string): void {
 
     case "terminal_input": {
       const id = String(m.terminalId ?? "");
-      const data = String(m.data ?? "");
+      const nested = m.message as Record<string, unknown> | undefined;
+      const data = String(nested?.data ?? m.data ?? "");
       const term = terminals.get(id);
-      if (term?.proc?.stdin && typeof term.proc.stdin !== "number") {
-        // Normalize CR from VT100 Enter key to LF for pipe-attached shells
+      if (term) {
+        term.inputLog += data;
+      }
+      if (term?.proc?.stdin && typeof term.proc.stdin !== "number" && data.length > 0) {
+        // Echo typed printable characters and normalize CR -> LF for pipe-attached shells
         const normalized = data.replace(/\r/g, "\n");
         term.proc.stdin.write(new TextEncoder().encode(normalized));
         term.proc.stdin.flush();
@@ -1757,6 +1859,18 @@ function handleMessage(ws: Bun.ServerWebSocket<unknown>, raw: string): void {
         path: join(opts.root, "uploaded-e2e.png"),
       });
 
+    case "diff.subscribe.request": {
+      const slot = 7;
+      const subId = `diff-sub-${reqId}`;
+      sendJson(ws, "diff.subscribe.response", {
+        requestId: reqId,
+        subscriptionId: subId,
+        slot,
+      });
+      sendFixtureDiffStream(ws, slot, 1);
+      return;
+    }
+
     default:
       // Safely acknowledge unknown/optional requests so UI never stalls waiting
       if (mType.endsWith(".request")) {
@@ -1796,7 +1910,7 @@ async function handleControlHttp(req: Request, url: URL): Promise<Response> {
       steerQueues: Object.fromEntries(steerQueues),
       plugins,
       aliases: Object.fromEntries(aliasesMap),
-      terminals: [...terminals.values()].map((t) => ({ id: t.id, cwd: t.cwd, outputLen: t.outputLog.length })),
+      terminals: [...terminals.values()].map((t) => ({ id: t.id, cwd: t.cwd, outputLen: t.outputLog.length, inputLog: t.inputLog })),
       turnMode,
       clients: activeWs.size,
     });

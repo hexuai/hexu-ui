@@ -56,7 +56,7 @@ WIN11_BASE_DIR=/path/to/win11-base-vm \
 | Category | Verified Interactions |
 | --- | --- |
 | 1. Lifecycle & Windowing | Cold launch, WS handshake, GPU render sanity, narrow/standard/wide resize, maximize/restore, zoom scaling, single-instance `hexu://` deep links, clean restart persistence, exit code 0, zero orphans, zero crash dumps |
-| 2. Hosts & Connection | Connection settings, Add Host modal, offline disconnect handling, automatic reconnect recovery |
+| 2. Hosts & Connection | Connection settings, Add Host modal, offline disconnect handling, automatic reconnect recovery, hard daemon crash responsiveness (no UI freeze, frames + real OS input continue while disconnected) + automatic reconnect, Windows console window close survival (daemon + plugins survive `WM_CLOSE` / `CTRL_CLOSE_EVENT`, no `0xC000013A` / `3221225786` kill) |
 | 3. Workspaces, Sidebar & Panes | Sidebar toggle (`Ctrl+B`), grouping, filtering, workspace switching, split right (`Ctrl+\`), split down (`Ctrl+Shift+\`), OS mouse drag on split divider, maximize/restore pane, unsplit |
 | 4. Conversation & Composer | OS click focus, multiline (`Shift+Enter`), OS clipboard text copy/paste and image paste, file drops, slash menu, streaming Markdown/tables/code/Mermaid/tool cards, prompt recall (`Up`/`Down`), active-turn queuing, cancel turn, create agent (`Ctrl+T`) |
 | 5. Approvals, Questions & Alerts | Tool permission `allow_once`, `allow_always`, `deny`, interactive questions, attention alert, toast notification |

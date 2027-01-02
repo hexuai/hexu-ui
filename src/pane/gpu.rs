@@ -53,6 +53,13 @@ pub fn use_gpu(render: Option<RenderState>) {
     GPU.set(render.map(|render| Gpu { render, chunk: None, textures: Vec::new() }));
 }
 
+/// Drops all thread-local GPU buffers, bind groups, and `RenderState` before exit.
+pub fn shutdown() {
+    PENDING_DRAWS.with_borrow_mut(Vec::clear);
+    STRIPS.with_borrow_mut(Vec::clear);
+    GPU.set(None);
+}
+
 /// The GPU of the window, for a thread that prepares something on it.
 pub fn render_state() -> Option<RenderState> {
     GPU.with_borrow(|gpu| gpu.as_ref().map(|gpu| gpu.render.clone()))

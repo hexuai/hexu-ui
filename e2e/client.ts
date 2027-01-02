@@ -139,6 +139,7 @@ export interface AppSnapshot {
     density: string;
   };
   terminal: {
+    ghosttyEnabled: boolean;
     tabCount: number;
     selectedId: string | null;
     ready: boolean;

@@ -62,6 +62,54 @@ function mapWtypeKey(key: string): string {
   return table[k] ?? key;
 }
 
+function mapWtypeChar(ch: string): { shift: boolean; sym: string } | null {
+  if (ch >= "a" && ch <= "z") return { shift: false, sym: ch };
+  if (ch >= "A" && ch <= "Z") return { shift: true, sym: ch.toLowerCase() };
+  if (ch >= "0" && ch <= "9") return { shift: false, sym: ch };
+  const plain: Record<string, string> = {
+    " ": "space",
+    "-": "minus",
+    "=": "equal",
+    "[": "bracketleft",
+    "]": "bracketright",
+    ";": "semicolon",
+    "'": "apostrophe",
+    ",": "comma",
+    ".": "period",
+    "/": "slash",
+    "\\": "backslash",
+    "`": "grave",
+    "\n": "Return",
+    "\t": "Tab",
+  };
+  if (plain[ch]) return { shift: false, sym: plain[ch] };
+  const shifted: Record<string, string> = {
+    "!": "exclam",
+    "@": "at",
+    "#": "numbersign",
+    "$": "dollar",
+    "%": "percent",
+    "^": "asciicircum",
+    "&": "ampersand",
+    "*": "asterisk",
+    "(": "parenleft",
+    ")": "parenright",
+    "_": "underscore",
+    "+": "plus",
+    "{": "braceleft",
+    "}": "braceright",
+    ":": "colon",
+    '"': "quotedbl",
+    "<": "less",
+    ">": "greater",
+    "?": "question",
+    "|": "bar",
+    "~": "asciitilde",
+  };
+  if (shifted[ch]) return { shift: true, sym: shifted[ch] };
+  return null;
+}
+
 export class LinuxWaylandDriver implements OsDriver {
   readonly kind = "linux-wayland" as const;
 
@@ -171,8 +219,15 @@ export class LinuxWaylandDriver implements OsDriver {
   }
 
   async typeText(text: string): Promise<void> {
-    runCmd(["wtype", "-d", "15", "--", text], this.env());
-    await Bun.sleep(80);
+    if (!text) return;
+    // Wait 60ms after virtual keyboard creation so Sway + winit process the keymap before text arrives.
+    // Pass text directly to wtype (without `--`, which wtype rejects as an unknown flag).
+    if (text.startsWith("-")) {
+      runCmd(["wtype", "-s", "60", "-d", "15", "-k", "minus", text.slice(1)], this.env());
+    } else {
+      runCmd(["wtype", "-s", "60", "-d", "15", text], this.env());
+    }
+    await Bun.sleep(120);
   }
 
   async keyChord(chord: string): Promise<void> {
@@ -197,8 +252,10 @@ export class LinuxWaylandDriver implements OsDriver {
       }
     }
     for (const m of [...mods].reverse()) args.push("-m", m);
-    runCmd(["wtype", ...args], this.env());
-    await Bun.sleep(100);
+    // Keep the virtual keyboard alive briefly before and after the key event so Sway/winit
+    // always finish loading the synthetic keymap and delivering the press/release.
+    runCmd(["wtype", "-s", "60", "-d", "20", ...args, "-s", "30"], this.env());
+    await Bun.sleep(120);
   }
 
   async setClipboardText(text: string): Promise<void> {

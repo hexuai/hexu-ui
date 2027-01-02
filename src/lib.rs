@@ -920,6 +920,7 @@ impl eframe::App for HexuApp {
         dictation::flush_output_mute();
         self.state.shutdown_browser();
         self.wayland_dnd_guard = None;
+        pane::shutdown();
         if self.bench_startup {
             startup_perf::mark("first_frame_swapped_exit");
             startup_perf::report_once();

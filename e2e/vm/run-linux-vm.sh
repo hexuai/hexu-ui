@@ -124,7 +124,8 @@ vm_ssh "sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FR
   xvfb openbox xdotool wmctrl xclip x11-utils imagemagick \
   sway wtype wl-clipboard grim \
   mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgles2 libvulkan1 \
-  libxkbcommon0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 fonts-dejavu-core \
+  libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libxi6 libxcursor1 libxrandr2 \
+  libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 fonts-dejavu-core \
   git curl unzip ca-certificates procps"
 
 echo "[linux-vm] Installing Bun inside guest..."
@@ -141,34 +142,34 @@ X11_STATUS=0
 WL_STATUS=0
 
 echo "[linux-vm] === Running FULL E2E Suite on Desktop Linux X11 ==="
-vm_ssh 'bash -lc "
+vm_ssh 'bash -s' <<'EOF' || X11_STATUS=$?
 set -euo pipefail
-export PATH=\"\$HOME/.bun/bin:\$PATH\"
+export PATH="$HOME/.bun/bin:$PATH"
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 export MESA_GL_VERSION_OVERRIDE=3.3
 Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
-XVFB_PID=\$!
+XVFB_PID=$!
 sleep 1
 export DISPLAY=:99
 openbox >/tmp/openbox.log 2>&1 &
-OB_PID=\$!
+OB_PID=$!
 sleep 1
 set +e
 bun ~/e2e-run/e2e/suite.ts --bin ~/e2e-run/hexu-ui --platform linux-x11 --renderer glow --out ~/e2e-run/out-x11
-RC=\$?
+RC=$?
 set -e
-kill \$OB_PID \$XVFB_PID 2>/dev/null || true
-exit \$RC
-"' || X11_STATUS=$?
+kill $OB_PID $XVFB_PID 2>/dev/null || true
+exit $RC
+EOF
 
 echo "[linux-vm] === Running FULL E2E Suite on Desktop Linux Wayland (Sway) ==="
-vm_ssh 'bash -lc "
+vm_ssh 'bash -s' <<'EOF' || WL_STATUS=$?
 set -euo pipefail
-export PATH=\"\$HOME/.bun/bin:\$PATH\"
-export XDG_RUNTIME_DIR=\"/tmp/xdg-wl-\$(id -u)\"
-mkdir -p \"\$XDG_RUNTIME_DIR\"
-chmod 700 \"\$XDG_RUNTIME_DIR\"
+export PATH="$HOME/.bun/bin:$PATH"
+export XDG_RUNTIME_DIR="/tmp/xdg-wl-$(id -u)"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
 export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
 export WLR_RENDERER=pixman
@@ -180,23 +181,25 @@ output HEADLESS-1 resolution 1920x1080
 default_border none
 SWAYCFG
 sway -c /tmp/sway-e2e.conf >/tmp/sway.log 2>&1 &
-SWAY_PID=\$!
-for i in \$(seq 1 40); do
-  SOCK=\$(ls \"\$XDG_RUNTIME_DIR\"/sway-ipc.*.sock 2>/dev/null | head -n1 || true)
-  WL=\$(ls \"\$XDG_RUNTIME_DIR\"/wayland-* 2>/dev/null | grep -v lock | head -n1 || true)
-  if [[ -n \"\$SOCK\" && -n \"\$WL\" ]]; then break; fi
+SWAY_PID=$!
+SOCK=""
+WL=""
+for i in $(seq 1 40); do
+  SOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -n1 || true)
+  WL=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v lock | head -n1 || true)
+  if [[ -n "$SOCK" && -n "$WL" ]]; then break; fi
   sleep 0.25
 done
-export SWAYSOCK=\"\$SOCK\"
-export WAYLAND_DISPLAY=\"\$(basename \"\$WL\")\"
-echo \"Wayland ready: WAYLAND_DISPLAY=\$WAYLAND_DISPLAY SWAYSOCK=\$SWAYSOCK\"
+export SWAYSOCK="$SOCK"
+export WAYLAND_DISPLAY="$(basename "$WL")"
+echo "Wayland ready: WAYLAND_DISPLAY=$WAYLAND_DISPLAY SWAYSOCK=$SWAYSOCK"
 set +e
 bun ~/e2e-run/e2e/suite.ts --bin ~/e2e-run/hexu-ui --platform linux-wayland --renderer glow --out ~/e2e-run/out-wayland
-RC=\$?
+RC=$?
 set -e
-kill \$SWAY_PID 2>/dev/null || true
-exit \$RC
-"' || WL_STATUS=$?
+kill $SWAY_PID 2>/dev/null || true
+exit $RC
+EOF
 
 echo "[linux-vm] Downloading artifacts to $OUT_DIR..."
 mkdir -p "$OUT_DIR/x11" "$OUT_DIR/wayland"

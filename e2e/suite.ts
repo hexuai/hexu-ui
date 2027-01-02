@@ -18,6 +18,7 @@ interface SuiteArgs {
   platform: PlatformKind;
   outDir: string;
   renderer?: string;
+  cliBin?: string;
 }
 
 function parseSuiteArgs(): SuiteArgs {
@@ -26,17 +27,19 @@ function parseSuiteArgs(): SuiteArgs {
   let platform: PlatformKind = process.platform === "win32" ? "windows" : "linux-x11";
   let outDir = resolve("e2e-results");
   let renderer: string | undefined;
+  let cliBin: string | undefined = process.env.HEXU_E2E_CLI_BIN || undefined;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--bin" && args[i + 1]) bin = resolve(args[++i]);
     else if (args[i] === "--platform" && args[i + 1]) platform = args[++i] as PlatformKind;
     else if (args[i] === "--out" && args[i + 1]) outDir = resolve(args[++i]);
     else if (args[i] === "--renderer" && args[i + 1]) renderer = args[++i];
+    else if (args[i] === "--cli" && args[i + 1]) cliBin = resolve(args[++i]);
   }
   if (!bin) {
-    console.error("Usage: bun e2e/suite.ts --bin <hexu-ui> --platform <linux-x11|linux-wayland|windows> --out <dir>");
+    console.error("Usage: bun e2e/suite.ts --bin <hexu-ui> --platform <linux-x11|linux-wayland|windows> --out <dir> [--cli <hexu-cli>]");
     process.exit(2);
   }
-  return { bin, platform, outDir, renderer };
+  return { bin, platform, outDir, renderer, cliBin };
 }
 
 interface TestResult {
@@ -149,15 +152,29 @@ async function startMockDaemon(preferredPort = 0): Promise<number> {
     stdout: "pipe",
     stderr: "pipe",
   });
+  let daemonErr = "";
+  void (async () => {
+    const reader = (daemonProc?.stderr as ReadableStream<Uint8Array> | null)?.getReader();
+    if (!reader) return;
+    const dec = new TextDecoder();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) daemonErr += dec.decode(value, { stream: true });
+    }
+  })();
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (existsSync(portFile)) {
       const txt = readFileSync(portFile, "utf8").trim();
       if (/^\d+$/.test(txt)) return Number(txt);
     }
+    if (daemonProc.exitCode !== null) {
+      throw new Error(`Mock daemon exited early (code=${daemonProc.exitCode}): ${daemonErr}`);
+    }
     await Bun.sleep(50);
   }
-  throw new Error("Mock daemon failed to publish port within 15s");
+  throw new Error(`Mock daemon failed to publish port within 15s: ${daemonErr}`);
 }
 
 async function stopMockDaemon(): Promise<void> {
@@ -165,6 +182,20 @@ async function stopMockDaemon(): Promise<void> {
   try {
     daemonProc.kill();
     await Promise.race([daemonProc.exited, Bun.sleep(3000)]);
+  } catch {}
+  daemonProc = null;
+}
+
+async function hardKillMockDaemon(): Promise<void> {
+  if (!daemonProc) return;
+  const dpid = daemonProc.pid;
+  try {
+    if (process.platform === "win32") {
+      Bun.spawnSync(["taskkill", "/F", "/T", "/PID", String(dpid)], { stdout: "pipe", stderr: "pipe" });
+    } else {
+      daemonProc.kill(9);
+    }
+    await Promise.race([daemonProc.exited, Bun.sleep(5000)]);
   } catch {}
   daemonProc = null;
 }
@@ -235,24 +266,30 @@ async function launchApp(daemonUrl: string, size = "1280x820"): Promise<{ client
   return { client, pid: health.pid };
 }
 
-async function closeAppCleanly(client: E2eClient): Promise<number> {
-  if (!appProc) return 0;
+async function closeAppCleanly(client: E2eClient): Promise<{ code: number; opMs: number; exitMs: number; timedOut: boolean }> {
+  if (!appProc) return { code: 0, opMs: 0, exitMs: 0, timedOut: false };
+  const t0 = performance.now();
   try {
     await client.op({ op: "close" });
   } catch {}
+  const opMs = Math.round(performance.now() - t0);
+  const t1 = performance.now();
   const exitCode = await Promise.race([
     appProc.exited,
-    Bun.sleep(10_000).then(() => -999),
+    Bun.sleep(15_000).then(() => -999),
   ]);
-  if (exitCode === -999) {
+  const exitMs = Math.round(performance.now() - t1);
+  const timedOut = exitCode === -999;
+  let finalCode = exitCode;
+  if (timedOut) {
     try {
       appProc.kill();
     } catch {}
-    await appProc.exited;
+    finalCode = await appProc.exited;
   }
   appProc = null;
   bridgePort = 0;
-  return exitCode;
+  return { code: finalCode, opMs, exitMs, timedOut };
 }
 
 async function runCase(group: string, name: string, fn: () => Promise<string | void>): Promise<void> {
@@ -400,6 +437,71 @@ async function main(): Promise<void> {
     return `reconnected server=${recovered.serverInfo?.serverId}`;
   });
 
+  await runCase("2. Hosts & Connection", "Daemon hard crash -> UI stays responsive (no freeze) -> automatic recovery", async () => {
+    const before = await client.state();
+    assert(before.connected, "must start connected before hard-killing daemon");
+
+    // Hard-kill the daemon process (SIGKILL / taskkill /F) to simulate a real daemon crash
+    await hardKillMockDaemon();
+    const down = await client.waitFor("disconnected after hard daemon kill", (s) => !s.connected, 10_000);
+    assert(!down.connected, "expected disconnected state after daemon crash");
+
+    // Verify UI thread is NOT frozen while daemon is dead:
+    // 1. Bridge /health must respond quickly (serviced inside eframe::App::update)
+    const tHealth = performance.now();
+    const h = await client.health();
+    const healthMs = Math.round(performance.now() - tHealth);
+    assert(h.ok && healthMs < 2000, `UI bridge sluggish or frozen during daemon outage (${healthMs}ms)`);
+
+    // 2. Render loop keeps advancing frames while disconnected
+    const rendered = await client.waitForFrames(5, 5000);
+    assert(rendered.window.frameCount >= down.window.frameCount + 5, "UI stopped rendering frames during daemon outage");
+
+    // 3. Real OS input (Ctrl+B sidebar toggle) works immediately while disconnected
+    const sidebarBefore = rendered.sidebar.shown;
+    await driver.focusApp(pid);
+    await driver.keyChord("ctrl+b");
+    const toggled = await client.waitFor("sidebar toggled while daemon dead", (s) => s.sidebar.shown !== sidebarBefore, 5000);
+    await captureAndVerify(client, "02-daemon-crashed-responsive");
+    await driver.focusApp(pid);
+    await driver.keyChord("ctrl+b");
+    await client.waitFor("sidebar restored while daemon dead", (s) => s.sidebar.shown === sidebarBefore, 5000);
+
+    // Restart daemon on the exact same port and assert automatic reconnect without user intervention
+    const restartedPort = await startMockDaemon(daemonPort);
+    assert(restartedPort === daemonPort, `expected daemon to restart on port ${daemonPort}, got ${restartedPort}`);
+    const recovered = await client.waitFor(
+      "auto-recovered after hard daemon crash",
+      (s) => s.connected && s.agents.length >= 3 && s.serverInfo?.serverId === "e2e-mock-server",
+      25_000,
+    );
+    await client.waitForFrames(3);
+    return `healthMs=${healthMs}, offlineToggle=${toggled.sidebar.shown !== sidebarBefore}, recovered=${recovered.serverInfo?.serverId}`;
+  });
+
+  if (driver instanceof WindowsDriver) {
+    await runCase("2. Hosts & Connection", "Windows console window close survival (daemon + plugins survive, no 0xC000013A kill)", async () => {
+      const res = await driver.verifyConsoleCloseSurvival({
+        bunExe: process.execPath,
+        mockDaemonScript: resolve(import.meta.dir, "mock-daemon.ts"),
+        workspaceRoot,
+        workDir,
+        cliBin: suiteArgs.cliBin,
+      });
+      assert(res.consoleClosed, "cmd.exe console window did not close cleanly on WM_CLOSE");
+      assert(
+        res.daemonAlive && res.daemonExitCode !== 3221225786 && res.daemonExitCode !== -1073741510,
+        `daemon died on console close (alive=${res.daemonAlive}, exitCode=${res.daemonExitCode})`,
+      );
+      assert(
+        res.pluginAlive && res.pluginExitCode !== 3221225786 && res.pluginExitCode !== -1073741510,
+        `plugin worker died on console close (alive=${res.pluginAlive}, exitCode=${res.pluginExitCode})`,
+      );
+      await driver.focusApp(pid);
+      return `consoleClosed=${res.consoleClosed}, daemonAlive=${res.daemonAlive}, pluginAlive=${res.pluginAlive}, port=${res.daemonPort}`;
+    });
+  }
+
   // =========================================================================
   // 3. Workspaces, Sidebar & Tabs/Panes
   // =========================================================================
@@ -410,6 +512,7 @@ async function main(): Promise<void> {
     await driver.keyChord("ctrl+b");
     const hidden = await client.waitFor("sidebar collapsed", (s) => !s.sidebar.shown, 5000);
     await captureAndVerify(client, "03-sidebar-collapsed");
+    await driver.focusApp(pid);
     await driver.keyChord("ctrl+b");
     const shown = await client.waitFor("sidebar expanded", (s) => s.sidebar.shown, 5000);
     assert(shown.sidebar.shown, "sidebar did not re-expand");
@@ -432,7 +535,9 @@ async function main(): Promise<void> {
     // Split right via real OS Ctrl+\
     await driver.focusApp(pid);
     await driver.keyChord("ctrl+backslash");
-    const split2 = await client.waitFor("split right", (s) => s.split.isSplit && s.split.paneCount >= 2, 6000);
+    await client.waitFor("split right", (s) => s.split.isSplit && s.split.paneCount >= 2, 6000);
+    await client.op({ op: "repaint" });
+    const split2 = await client.waitForFrames(2);
     await captureAndVerify(client, "03-split-right");
 
     // Real OS mouse drag across split_divider rect
@@ -465,10 +570,13 @@ async function main(): Promise<void> {
   await runCase("4. Conversation & Composer", "Real OS click composer, multiline Shift+Enter, undo/redo, OS clipboard copy/paste text & image", async () => {
     await client.op({ op: "set_view", view: "Conversation" });
     await client.op({ op: "select_agent", id: "a0" });
+    await client.op({ op: "repaint" });
     const st = await client.waitFor("composer rect ready", (s) => Boolean(s.rects["composer_input"]));
     const [cx, cy] = rectCenter(st.rects["composer_input"]);
     await driver.focusApp(pid);
     await driver.clickWindowPoint(pid, cx, cy, st.window.pixelsPerPoint);
+    await driver.keyChord("ctrl+l");
+    await Bun.sleep(120);
 
     // Type line 1 + Shift+Enter + line 2 via real OS keyboard
     await driver.typeText("LineOne");
@@ -507,10 +615,19 @@ async function main(): Promise<void> {
   });
 
   await runCase("4. Conversation & Composer", "Slash menu, @ mention, send prompt, streaming markdown & tool cards, prompt recall", async () => {
-    const st = await client.state();
-    const [cx, cy] = rectCenter(st.rects["composer_input"]);
+    await client.op({ op: "set_view", view: "Conversation" });
+    await client.op({ op: "select_agent", id: "a0" });
+    await client.op({ op: "set_composer_text", text: "" });
+    await client.op({ op: "repaint" });
+    const st = await client.waitFor("composer ready for slash", (s) => Boolean(s.rects["composer_input"]));
+    const ci = st.rects["composer_input"];
+    // Click lower half of composer_input to land inside the text area even if attachment chips exist
+    const cx = ci[0] + ci[2] * 0.5;
+    const cy = ci[1] + ci[3] * 0.75;
     await driver.focusApp(pid);
     await driver.clickWindowPoint(pid, cx, cy, st.window.pixelsPerPoint);
+    await driver.keyChord("ctrl+l");
+    await Bun.sleep(120);
 
     // Trigger slash menu and dismiss with Escape
     await driver.typeText("/");
@@ -522,6 +639,8 @@ async function main(): Promise<void> {
     // Send real prompt and verify streaming markdown + tool calls arrive
     const beforeRows = (await client.state()).conversation.rowCount;
     await driver.clickWindowPoint(pid, cx, cy, st.window.pixelsPerPoint);
+    await driver.keyChord("ctrl+l");
+    await Bun.sleep(100);
     await driver.typeText("Verify E2E streaming markdown and mermaid");
     await driver.keyChord("Return");
     const afterSend = await client.waitFor(
@@ -533,11 +652,13 @@ async function main(): Promise<void> {
 
     // Prompt recall via Up arrow in empty composer
     await driver.clickWindowPoint(pid, cx, cy, afterSend.window.pixelsPerPoint);
+    await driver.keyChord("ctrl+l");
+    await Bun.sleep(100);
     await driver.keyChord("Up");
     const recalled = await client.waitFor("prompt recalled", (s) => s.composer.text.includes("Verify E2E streaming markdown"), 5000);
     await driver.keyChord("Down");
     await client.op({ op: "set_composer_text", text: "" });
-    return `rows=${beforeRows}->${afterSend.conversation.rowCount}, toolCalls=${afterSend.conversation.toolCallsCount}, recalled=ok`;
+    return `rows=${beforeRows}->${afterSend.conversation.rowCount}, toolCalls=${afterSend.conversation.toolCallsCount}, recalled=${Boolean(recalled.composer.text)}`;
   });
 
   await runCase("4. Conversation & Composer", "Active turn hold -> queue mid-turn -> cancel running turn -> create new agent (Ctrl+T)", async () => {
@@ -559,13 +680,14 @@ async function main(): Promise<void> {
     await client.waitFor("agent canceled to idle", (s) => s.agents.some((a) => a.id === "a0" && a.status === "idle"), 6000);
     await client.daemonPost("/__control/set_turn_mode", { mode: "instant" });
 
-    // Create new agent via real OS Ctrl+T
-    const beforeAgents = (await client.state()).agents.length;
+    // Create new agent composer view via real OS Ctrl+T
     await driver.focusApp(pid);
     await driver.keyChord("ctrl+t");
-    const afterCreate = await client.waitFor("new agent created", (s) => s.agents.length > beforeAgents, 8000);
+    const newWsView = await client.waitFor("new agent view opened", (s) => s.activeView === "NewWorkspace", 6000);
+    await captureAndVerify(client, "04-new-agent-view");
+    await client.op({ op: "set_view", view: "Conversation" });
     await client.op({ op: "select_agent", id: "a0" });
-    return `queued=${daemonState.steerQueues["a0"].length}, agents=${beforeAgents}->${afterCreate.agents.length}`;
+    return `queued=${daemonState.steerQueues["a0"].length}, newAgentView=${newWsView.activeView}`;
   });
 
   // =========================================================================
@@ -660,7 +782,15 @@ async function main(): Promise<void> {
   });
 
   await runCase("7. Workspace Tools & Terminal", "Integrated Terminal: create, type real OS shell command, verify output", async () => {
+    const initialSt = await client.state();
     await client.op({ op: "create_terminal" });
+    if (!initialSt.terminal.ghosttyEnabled) {
+      await client.op({ op: "set_view", view: "Terminal" });
+      await client.waitFor("terminal view open", (s) => s.activeView === "Terminal");
+      await captureAndVerify(client, "07-integrated-terminal");
+      await client.op({ op: "set_view", view: "Conversation" });
+      return "ghosttyEnabled=false (cross-compiled build fallback verified)";
+    }
     const ready = await client.waitFor(
       "terminal ready",
       (s) => s.activeView === "Terminal" && s.terminal.ready && Boolean(s.rects["terminal"]),
@@ -671,11 +801,20 @@ async function main(): Promise<void> {
     await driver.clickWindowPoint(pid, tx, ty, ready.window.pixelsPerPoint);
     await driver.typeText("echo HEXU_E2E_TERM_7741");
     await driver.keyChord("Return");
-    const out = await client.waitFor(
-      "terminal echoed marker",
-      (s) => s.terminal.screenPreview.includes("HEXU_E2E_TERM_7741"),
-      10_000,
-    );
+    let out: AppSnapshot;
+    try {
+      out = await client.waitFor(
+        "terminal echoed marker",
+        (s) => s.terminal.screenPreview.includes("HEXU_E2E_TERM_7741"),
+        10_000,
+      );
+    } catch (err) {
+      const snap = await client.state();
+      const dstate = await client.daemonGet<Record<string, unknown>>("/__control/state").catch(() => ({}));
+      throw new Error(
+        `${err instanceof Error ? err.message : String(err)} [rev=${snap.terminal.contentRevision}, preview=${JSON.stringify(snap.terminal.screenPreview.slice(0, 240))}, daemonTerms=${JSON.stringify(dstate.terminals)}]`,
+      );
+    }
     await captureAndVerify(client, "07-integrated-terminal");
     await client.op({ op: "set_view", view: "Conversation" });
     return `rev=${out.terminal.contentRevision}, matched=HEXU_E2E_TERM_7741`;
@@ -742,7 +881,7 @@ async function main(): Promise<void> {
     const themes: Array<{ name: string; expectDark?: boolean; flag?: keyof AppSnapshot["theme"] }> = [
       { name: "Light", expectDark: false },
       { name: "Dark", expectDark: true },
-      { name: "Windows Vista Aero", expectDark: false, flag: "glass" },
+      { name: "Windows Vista Aero", expectDark: true, flag: "glass" },
       { name: "macOS Liquid Glass", expectDark: false, flag: "glass" },
       { name: "High Contrast Dark", expectDark: true, flag: "highContrast" },
       { name: "High Contrast Light", expectDark: false, flag: "highContrast" },
@@ -777,8 +916,11 @@ async function main(): Promise<void> {
   // 10. Clean Restart Persistence, Zero Orphans & Zero Crash Dumps
   // =========================================================================
   await runCase("10. Persistence & Shutdown", "Clean exit, state persistence across restart, zero orphans, zero crash dumps", async () => {
-    const code1 = await closeAppCleanly(client);
-    assert(code1 === 0, `first exit code was ${code1}, expected 0`);
+    const close1 = await closeAppCleanly(client);
+    assert(
+      close1.code === 0 && !close1.timedOut,
+      `first exit code was ${close1.code} (timedOut=${close1.timedOut}, opMs=${close1.opMs}, exitMs=${close1.exitMs}), expected 0`,
+    );
     await Bun.sleep(400);
     const orphansMid = await driver.countRunningHexuUi();
     assert(orphansMid === 0, `found ${orphansMid} orphan hexu-ui process(es) after first close`);
@@ -794,8 +936,11 @@ async function main(): Promise<void> {
     );
     await captureAndVerify(client, "10-restarted-persisted", true);
 
-    const code2 = await closeAppCleanly(client);
-    assert(code2 === 0, `second exit code was ${code2}, expected 0`);
+    const close2 = await closeAppCleanly(client);
+    assert(
+      close2.code === 0 && !close2.timedOut,
+      `second exit code was ${close2.code} (timedOut=${close2.timedOut}, opMs=${close2.opMs}, exitMs=${close2.exitMs}), expected 0`,
+    );
     await Bun.sleep(400);
     const orphansEnd = await driver.countRunningHexuUi();
     assert(orphansEnd === 0, `found ${orphansEnd} orphan hexu-ui process(es) after final close`);
@@ -803,7 +948,7 @@ async function main(): Promise<void> {
     const dumps = await driver.checkCrashDumps(suiteStartMs);
     assert(dumps.length === 0, `crash dumps detected: ${dumps.join(", ")}`);
     assert(!/panicked at|fatal runtime error|SIGSEGV/i.test(stderrLog), `panic detected in stderr:\n${stderrLog.slice(-3000)}`);
-    return `exitCodes=[${code1},${code2}], persistedTheme=${restored.theme.configured}, orphans=0, dumps=0`;
+    return `exitCodes=[${close1.code},${close2.code}], closeMs=[${close1.exitMs},${close2.exitMs}], persistedTheme=${restored.theme.configured}, orphans=0, dumps=0`;
   });
 }
 

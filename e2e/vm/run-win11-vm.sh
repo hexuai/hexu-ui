@@ -17,7 +17,7 @@ SSH_PORT="${E2E_WIN11_SSH_PORT:-22522}"
 VNC_DISPLAY="${E2E_WIN11_VNC_DISPLAY:-25}"
 RAM_MB="${E2E_VM_RAM_MB:-6144}"
 VCPUS="${E2E_VM_VCPUS:-4}"
-SSH_USER="${E2E_WIN11_USER:-maci}"
+SSH_USER="${E2E_WIN11_USER:-user}"
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -132,16 +132,95 @@ for i in $(seq 1 180); do
   sleep 1
 done
 
-# Wait for explorer.exe (interactive desktop auto-login)
+# Wait for either interactive desktop (explorer) or LogonUI before unlocking via QMP
 for i in $(seq 1 60); do
-  if vm_ssh 'if (Get-Process explorer -ErrorAction SilentlyContinue) { "desktop_ok" }' | grep -q desktop_ok; then
-    echo "[win11-vm] Interactive Windows desktop ready"
+  STATE="$(vm_ssh 'if (Get-Process explorer -ErrorAction SilentlyContinue) { "desktop" } elseif (Get-Process LogonUI -ErrorAction SilentlyContinue) { "logonui" } else { "booting" }' 2>/dev/null | tr -d '\r\n' || true)"
+  if [[ "$STATE" == "desktop" || "$STATE" == "logonui" ]]; then
+    echo "[win11-vm] Session state: $STATE (${i}s)"
     break
   fi
   sleep 2
 done
 
-echo "[win11-vm] Ensuring Bun and Git are available inside Windows guest..."
+# Ensure interactive desktop session (Session 1) is logged in; unlock via QMP or AutoAdminLogon reboot on disposable overlay
+qmp_sign_in() {
+  local pw="$1"
+  python3 - "$WORK_ROOT/qmp.sock" "$pw" <<'PY'
+import json, socket, sys, time
+sock_path, pw = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX)
+s.connect(sock_path)
+f = s.makefile("rw")
+def cmd(c):
+    f.write(json.dumps(c) + "\n"); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r or "error" in r:
+            return r
+f.readline()
+cmd({"execute": "qmp_capabilities"})
+def send_keys(keys):
+    cmd({"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": k} for k in keys]}})
+# Dismiss any error dialog / lock screen curtain, clear input box, enter password
+send_keys(["ret"])
+time.sleep(2.0)
+send_keys(["ctrl", "a"])
+time.sleep(0.15)
+send_keys(["backspace"])
+time.sleep(0.2)
+for ch in pw:
+    keys = ["shift", ch.lower()] if ch.isupper() else [ch]
+    send_keys(keys)
+    time.sleep(0.08)
+time.sleep(0.4)
+send_keys(["ret"])
+PY
+}
+
+if [[ "${STATE:-}" != "desktop" ]]; then
+  echo "[win11-vm] Interactive desktop not logged in yet; configuring ephemeral AutoAdminLogon on disposable overlay..."
+  EPHEMERAL_PW="E2ePass1234"
+  vm_ssh "
+net accounts /maxpwage:unlimited | Out-Null
+net user ${SSH_USER} ${EPHEMERAL_PW} | Out-Null
+Set-LocalUser -Name ${SSH_USER} -PasswordNeverExpires \$true
+\$wl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Set-ItemProperty -Path \$wl -Name AutoAdminLogon -Value '1'
+Set-ItemProperty -Path \$wl -Name DefaultUserName -Value '${SSH_USER}'
+Set-ItemProperty -Path \$wl -Name DefaultPassword -Value '${EPHEMERAL_PW}'
+" >/dev/null 2>&1 || true
+  sleep 4
+  qmp_sign_in "$EPHEMERAL_PW"
+  for _ in $(seq 1 8); do
+    if vm_ssh 'if (Get-Process explorer -ErrorAction SilentlyContinue) { "desktop_ok" }' 2>/dev/null | grep -q desktop_ok; then
+      STATE="desktop"
+      break
+    fi
+    sleep 2
+  done
+  if [[ "${STATE:-}" != "desktop" ]]; then
+    echo "[win11-vm] Rebooting disposable overlay into AutoAdminLogon desktop..."
+    vm_ssh 'Restart-Computer -Force' >/dev/null 2>&1 || true
+    sleep 8
+    for i in $(seq 1 120); do
+      if vm_ssh 'if (Get-Process explorer -ErrorAction SilentlyContinue) { "desktop_ok" }' 2>/dev/null | grep -q desktop_ok; then
+        STATE="desktop"
+        echo "[win11-vm] AutoAdminLogon desktop ready after ${i}s"
+        break
+      fi
+      sleep 2
+    done
+  fi
+fi
+
+if [[ "${STATE:-}" == "desktop" ]]; then
+  echo "[win11-vm] Interactive Windows desktop ready"
+else
+  echo "[win11-vm] Failed to sign into interactive Windows desktop" >&2
+  exit 1
+fi
+
+echo "[win11-vm] Ensuring Bun is available inside Windows guest..."
 vm_ssh '
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force -Path C:\e2e-run\e2e, C:\e2e-run\out | Out-Null
@@ -158,7 +237,7 @@ scp -q -i "$WORK_ROOT/ssh_key" -P "$SSH_PORT" -o StrictHostKeyChecking=no -o Use
 scp -q -r -i "$WORK_ROOT/ssh_key" -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   "$REPO_ROOT/e2e" "${SSH_USER}@127.0.0.1:C:/e2e-run/"
 
-echo "[win11-vm] Launching FULL E2E suite in interactive desktop session (via scheduled task so GUI is visible on WinSta0)..."
+echo "[win11-vm] Launching FULL E2E suite in interactive desktop session (via Task Scheduler LogonType Interactive)..."
 WIN_STATUS=0
 vm_ssh '
 $ErrorActionPreference = "Stop"
@@ -172,8 +251,13 @@ Set-Content -Path C:\e2e-run\suite.exit -Value `$LASTEXITCODE
 "@
 Set-Content -Path C:\e2e-run\run-in-desktop.ps1 -Value $runner -Encoding UTF8
 Remove-Item -Force -ErrorAction SilentlyContinue C:\e2e-run\suite.exit, C:\e2e-run\suite.log
-schtasks /Create /TN HexuUiE2E /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\e2e-run\run-in-desktop.ps1" /SC ONCE /ST 00:00 /RL HIGHEST /IT /F | Out-Null
-schtasks /Run /TN HexuUiE2E | Out-Null
+$me = (whoami).Trim()
+Unregister-ScheduledTask -TaskName HexuUiE2E -Confirm:$false -ErrorAction SilentlyContinue
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File C:\e2e-run\run-in-desktop.ps1"
+$principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName HexuUiE2E -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName HexuUiE2E
 '
 
 # Poll completion from host while streaming progress and taking an independent host QMP screendump

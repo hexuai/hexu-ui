@@ -62,13 +62,13 @@ mod imp {
         GEO.get_or_init(|| Mutex::new(FrameGeometry::default()))
     }
 
-    /// Resets per-frame recorded widget geometry before UI layout begins.
+    /// Resets per-frame segmented control checks before UI layout begins.
+    /// Semantic layout rects are updated in place so retained-cache frames keep valid geometry.
     pub fn begin_frame() {
         if !super::is_active() {
             return;
         }
         if let Ok(mut geo) = geometry().lock() {
-            geo.rects.clear();
             geo.segmented.clear();
         }
     }
@@ -363,7 +363,7 @@ mod imp {
         let non_uniform_ratio = diff_from_first as f64 / n;
         let mut hasher = Sha256::new();
         hasher.update(raw);
-        let digest = format!("{:x}", hasher.finalize());
+        let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
 
         Ok(json!({
             "ok": true,
@@ -463,7 +463,7 @@ mod imp {
                     "thinkingOptionId": s.effective_thinking_option_id.as_ref().or(s.thinking_option_id.as_ref()),
                     "status": s.status,
                     "requiresAttention": s.requires_attention,
-                    "pendingPermissionsCount": s.pending_permissions.len(),
+                    "pendingPermissionsCount": s.pending_permissions.as_ref().map_or(0, Vec::len),
                 })
             })
             .collect();
@@ -480,7 +480,7 @@ mod imp {
                 for row in &tl.rows {
                     match &row.kind {
                         TimelineRowKind::User { text, .. } => users.push(text.clone()),
-                        TimelineRowKind::Assistant { text, .. } => assistants.push(text.clone()),
+                        TimelineRowKind::Assistant { md, .. } => assistants.push(md.source.clone()),
                         TimelineRowKind::ToolCall { .. } => tools += 1,
                         _ => {}
                     }
@@ -497,6 +497,8 @@ mod imp {
             .map(|a| {
                 a.snapshot
                     .pending_permissions
+                    .as_deref()
+                    .unwrap_or_default()
                     .iter()
                     .map(|p| {
                         json!({
@@ -609,7 +611,7 @@ mod imp {
             "connectionReason": conn_reason,
             "daemonUrl": state.daemon_url,
             "serverInfo": server_info,
-            "savedHosts": state.config.hosts.iter().map(|h| json!({"id": h.id, "label": h.label, "url": h.url})).collect::<Vec<_>>(),
+            "savedHosts": state.config.hosts.iter().map(|h| json!({"id": h.id, "label": h.label, "url": h.ws_url})).collect::<Vec<_>>(),
             "activeView": format!("{:?}", state.active_view),
             "selectedWorkspace": state.selected_workspace_id,
             "selectedAgent": state.selected_agent_id,
@@ -697,6 +699,7 @@ mod imp {
                 "density": format!("{:?}", state.config.density),
             },
             "terminal": {
+                "ghosttyEnabled": cfg!(hexu_ui_ghostty),
                 "tabCount": state.terminal_tabs.entries.len(),
                 "selectedId": state.terminal_tabs.selected,
                 "ready": state.terminal_dock.ready,
@@ -895,7 +898,11 @@ mod imp {
                     .map(PathBuf::from)
                     .collect();
                 let pos = body.get("pos").and_then(Value::as_array).and_then(|a| {
-                    (a.len() == 2).then(|| egui::pos2(a[0].as_f64()? as f32, a[1].as_f64()? as f32)).flatten()
+                    if a.len() == 2 {
+                        Some(egui::pos2(a[0].as_f64()? as f32, a[1].as_f64()? as f32))
+                    } else {
+                        None
+                    }
                 });
                 state.positioned_file_drops.push(PositionedDrop { paths, pos });
                 state.changes.everything();
