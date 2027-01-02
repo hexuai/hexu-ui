@@ -6776,7 +6776,7 @@ mod tests {
         choose(&mut state, "Clipboard sync", &["Clipboard sync settings"], "Pause clipboard sync");
         assert!(state.clipboard_sync.paused);
 
-        choose(&mut state, "Vibe Mode", &[], "Start Vibe Mode");
+        choose(&mut state, "Vibe Mode", &[], "Start Vibe Mode (Windowed)");
         assert!(state.vibe.active);
         state.exit_vibe_mode(&ctx);
 

@@ -1,4 +1,4 @@
-//! Vibe Mode: the agents as a record that plays their work, fullscreen and with voice input.
+//! Vibe Mode: the agents as a record that plays their work, with voice input.
 //!
 //! Every agent has a groove. What it does becomes a note there, heard and seen when it passes the
 //! needle, and gone after one turn. The music comes from [`crate::band`].
@@ -223,12 +223,19 @@ struct SentEcho {
     started: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VibeView {
+    Fullscreen,
+    Windowed,
+}
+
 pub struct VibeState {
     pub active: bool,
     /// Running in the background as a small dock orb while music keeps playing.
     pub minimized: bool,
-    /// Whether the window was fullscreen before.
-    pub was_fullscreen: bool,
+    /// Whether Vibe Mode put the window into fullscreen.
+    pub(crate) owns_fullscreen: bool,
+    pub(crate) restore_view: VibeView,
     pub band: Arc<Band>,
     player: Option<Player>,
     /// Logical audio toggle (mirrors `player.is_some()` outside `cfg!(test)`).
@@ -285,7 +292,8 @@ impl VibeState {
         Self {
             active: false,
             minimized: false,
-            was_fullscreen: false,
+            owns_fullscreen: false,
+            restore_view: VibeView::Fullscreen,
             band: Arc::default(),
             player: None,
             audio_enabled: false,
@@ -323,7 +331,7 @@ impl VibeState {
         }
     }
 
-    /// Whether Vibe Mode is active in fullscreen or minimized to the dock orb.
+    /// Whether the Vibe view is open or minimized to the dock orb.
     pub fn is_running(&self) -> bool {
         self.active || self.minimized
     }
@@ -374,7 +382,8 @@ impl VibeState {
     }
 
     /// Opens the view with the choices of the last time. Returns whether the microphone stays open.
-    pub fn enter(&mut self, ctx: &egui::Context, animated: bool, docked: bool) -> bool {
+    pub(crate) fn enter(&mut self, ctx: &egui::Context, animated: bool, view: Option<VibeView>) -> bool {
+        let docked = view.is_none();
         let now = ctx.input(|i| i.time);
         let prev_fading = self.fading_out.take();
         let dock_rect = self.dock_rect;
@@ -403,7 +412,6 @@ impl VibeState {
         *self = Self {
             active: !docked,
             minimized: docked,
-            was_fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             band,
             player,
             audio_enabled,
@@ -429,23 +437,23 @@ impl VibeState {
             self.band.set_fade(1.0);
             self.play(true);
         }
-        if docked {
+        let Some(view) = view else {
             self.orb_started = motion::now();
             ctx.request_repaint();
             return false;
-        }
+        };
         // Keys must not reach the message box behind.
         ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);
             }
         });
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        self.apply_view(ctx, view);
         ctx.request_repaint();
         taste.is_some_and(|taste| taste.hands_free)
     }
 
-    /// Minimizes fullscreen Vibe Mode into the dock orb while keeping music playing.
+    /// Minimizes the Vibe view into the dock orb while keeping music playing.
     pub fn minimize(&mut self, ctx: &egui::Context, palette: &Palette, animated: bool) {
         if !self.active {
             return;
@@ -458,9 +466,7 @@ impl VibeState {
         });
         let mood = self.band.mood();
         let bg = Colors::new(mood, palette).bg;
-        if !self.was_fullscreen {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        }
+        self.release_fullscreen(ctx);
         self.active = false;
         self.minimized = true;
         self.orb_started = motion::now();
@@ -485,15 +491,14 @@ impl VibeState {
         ctx.request_repaint();
     }
 
-    /// Reopens minimized Vibe Mode in fullscreen without restarting audio playback.
-    pub fn restore(&mut self, ctx: &egui::Context, animated: bool) -> bool {
+    /// Reopens minimized Vibe Mode without restarting audio playback.
+    pub(crate) fn restore(&mut self, ctx: &egui::Context, animated: bool, view: VibeView) -> bool {
         if !self.minimized {
             return false;
         }
         let now = ctx.input(|i| i.time);
         let screen = ctx.viewport_rect();
         let from = self.dock_rect.unwrap_or_else(|| default_dock_rect(screen));
-        self.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         self.minimized = false;
         self.active = true;
         self.pointer_moved = now;
@@ -510,9 +515,24 @@ impl VibeState {
                 m.surrender_focus(id);
             }
         });
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        self.apply_view(ctx, view);
         ctx.request_repaint();
         recall::<Taste>(TASTE).is_some_and(|taste| taste.hands_free)
+    }
+
+    fn apply_view(&mut self, ctx: &egui::Context, view: VibeView) {
+        self.restore_view = view;
+        self.owns_fullscreen =
+            view == VibeView::Fullscreen && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if self.owns_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+    }
+
+    fn release_fullscreen(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.owns_fullscreen) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
     }
 
     pub fn tracks_resources(&self) -> bool {
@@ -526,14 +546,12 @@ impl VibeState {
 
     pub fn exit(&mut self, ctx: &egui::Context, palette: &Palette, animated: bool) {
         let now = ctx.input(|i| i.time);
-        let was_fullscreen_vibe = self.active;
+        let was_active = self.active;
         let from_minimized = self.minimized;
         let mood = self.band.mood();
         let dock_rect = self.dock_rect;
-        let exit_fade = (was_fullscreen_vibe && animated).then(|| (now, Colors::new(mood, palette).bg));
-        if was_fullscreen_vibe && !self.was_fullscreen {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-        }
+        let exit_fade = (was_active && animated).then(|| (now, Colors::new(mood, palette).bg));
+        self.release_fullscreen(ctx);
 
         let current_progress = self.audio_fade.map_or(1.0, |f| f.progress);
         self.random.disable();
@@ -3486,8 +3504,13 @@ mod tests {
     }
 
     #[test]
-    fn vibe_launch_buttons_offer_the_menu_before_entry() {
-        for sidebar in [true, false] {
+    fn vibe_launch_menus_start_the_selected_view() {
+        for (sidebar, label, view) in [
+            (true, "Start Vibe Mode (Windowed)", VibeView::Windowed),
+            (false, "Start Vibe Mode (Windowed)", VibeView::Windowed),
+            (true, "Start Vibe Mode (Fullscreen)", VibeView::Fullscreen),
+            (false, "Start Vibe Mode (Fullscreen)", VibeView::Fullscreen),
+        ] {
             let ctx = egui::Context::default();
             let (mut state, _sent) = window();
             state.config.animate_interface = false;
@@ -3496,9 +3519,51 @@ mod tests {
             let pos = state.vibe.dock_rect.unwrap().center();
             let shapes = right_click(&ctx, &mut state, 1.2, pos);
             assert!(!state.vibe.is_running());
-            let start = find_text(&shapes, "Start Vibe Mode").unwrap();
+            let start = find_text(&shapes, label).unwrap();
             click_at(&ctx, &mut state, 1.4, start);
             assert!(state.vibe.active);
+            assert_eq!(state.vibe.restore_view, view);
+
+            state.minimize_vibe_mode(&ctx);
+            frame(&ctx, &mut state, 1.6, &[]);
+            let orb = state.vibe.dock_rect.unwrap().center();
+            click_at(&ctx, &mut state, 1.8, orb);
+            assert!(state.vibe.active);
+            assert_eq!(state.vibe.owns_fullscreen, view == VibeView::Fullscreen);
+        }
+    }
+
+    #[test]
+    fn vibe_only_restores_fullscreen_it_entered() {
+        for (view, initial_fullscreen, entered_fullscreen, enter, exit) in [
+            (VibeView::Windowed, false, false, None, None),
+            (VibeView::Windowed, true, true, None, None),
+            (VibeView::Windowed, false, true, None, None),
+            (VibeView::Fullscreen, false, true, Some(true), Some(false)),
+            (VibeView::Fullscreen, true, true, None, None),
+        ] {
+            let ctx = egui::Context::default();
+            let (mut state, _sent) = window();
+            let fullscreen_commands = |fullscreen, action: &mut dyn FnMut()| {
+                let mut input = egui::RawInput::default();
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().fullscreen = Some(fullscreen);
+                let mut out = ctx.run_ui(input, |_| action());
+                out.textures_delta.clear();
+                out.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        egui::ViewportCommand::Fullscreen(on) => Some(*on),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let enter_commands = fullscreen_commands(initial_fullscreen, &mut || state.show_vibe_mode(&ctx, view));
+            assert_eq!(enter_commands, Vec::from_iter(enter));
+            assert!(state.vibe.active);
+            let exit_commands = fullscreen_commands(entered_fullscreen, &mut || state.exit_vibe_mode(&ctx));
+            assert_eq!(exit_commands, Vec::from_iter(exit));
+            assert!(!state.vibe.is_running());
         }
     }
 
@@ -3573,7 +3638,7 @@ mod tests {
 
         // Right-click dock orb -> Restore reopens fullscreen Vibe Mode.
         let menu_shapes = right_click(&ctx, &mut state, 2.1, dock_pos);
-        let restore_pos = find_text(&menu_shapes, "Restore Vibe Mode").expect("Restore menu row");
+        let restore_pos = find_text(&menu_shapes, "Restore Vibe Mode (Fullscreen)").expect("Restore menu row");
         assert!(find_text(&menu_shapes, "Exit Vibe Mode").is_some(), "Exit Vibe Mode menu row");
         click_at(&ctx, &mut state, 2.2, restore_pos);
         assert!(state.vibe.active && !state.vibe.minimized);

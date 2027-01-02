@@ -532,11 +532,7 @@ impl Session {
                 view.outer_rect,
             )
         });
-        let saved_fullscreen = if state.vibe.active {
-            state.vibe.was_fullscreen
-        } else {
-            fullscreen
-        };
+        let saved_fullscreen = fullscreen && !state.vibe.owns_fullscreen;
         let size = if maximized || fullscreen || minimized {
             previous.size
         } else {
