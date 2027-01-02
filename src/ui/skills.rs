@@ -1,9 +1,10 @@
+mod duplicates;
 mod usage;
 
 use crate::browser::{open_external_file, open_link};
 use crate::display::{home_relative, plural};
 use crate::icons::Icon;
-use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
+use crate::skills::{Action, CLI_VERSION, Filter, Skill, Status};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
@@ -41,7 +42,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         } else if busy {
             "Scanning skill folders"
         } else {
-            "Review installed skills and check for updates on this device."
+            match library.filter {
+                Filter::Hygiene => "Compare installations and link identical copies.",
+                Filter::Updates => "Check tracked installations against their sources.",
+                Filter::Usage => "See which skills your agents use.",
+                Filter::All => "Browse installed skills, their sources and where they’re used.",
+            }
         };
         page_header(ui, &p, "Skills", subtitle, |ui| {
             ui.add_enabled_ui(!busy, |ui| {
@@ -53,6 +59,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     check
                 };
                 if check.show(ui, &p).clicked() {
+                    library.filter = Filter::Updates;
+                    library.query.clear();
                     library.refresh(ui.ctx(), true);
                 }
                 if IconButton::new(Icon::FolderOpen, "Rescan skill folders")
@@ -84,28 +92,36 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
         if library.filter == Filter::Hygiene {
             library.ensure_consolidations(ui.ctx());
-            let busy = library.busy();
-            show_hygiene(
-                ui,
-                &p,
-                &library.inventory,
-                busy,
-                &mut library.pending,
-                &mut error,
-            );
+            show_hygiene(ui, &p, library, &mut error);
             return;
         }
-        if library.filter == Filter::Updates && unavailable > 0 && !busy {
-            notice(
-                ui,
-                &p,
-                Icon::TriangleAlert,
-                Tone::Warning,
-                &format!(
-                    "Couldn’t verify {}.",
-                    plural(unavailable, "skill")
-                ),
-            );
+        if library.filter == Filter::Updates {
+            match updates_toolbar(ui, &p, library) {
+                Some(UpdateAction::InstallAll) => {
+                    library.pending =
+                        Some(Action::UpdateAll(library.inventory.available_updates()));
+                }
+                Some(UpdateAction::RetryVerification) => library.refresh(ui.ctx(), true),
+                None => {}
+            }
+            ui.add_space(8.0);
+            let current = library.inventory.current_count;
+            let tracked = library.inventory.tracked_count;
+            let manual = library.inventory.skills.len() - tracked;
+            let other = tracked.saturating_sub(updates + current + unavailable);
+            ui.horizontal_wrapped(|ui| {
+                badge(ui, &p, Tone::Info, &format!("{updates} available"));
+                badge(ui, &p, Tone::Success, &format!("{current} up to date"));
+                if unavailable > 0 {
+                    badge(ui, &p, Tone::Warning, &format!("{unavailable} unverified"));
+                }
+                if other > 0 {
+                    ui.label(muted(&p, format!("{other} unchecked")));
+                }
+                if manual > 0 {
+                    ui.label(muted(&p, format!("{manual} managed elsewhere or local")));
+                }
+            });
             ui.add_space(10.0);
         }
         let width = ui.available_width();
@@ -137,7 +153,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             .iter()
             .enumerate()
             .filter(|(index, skill)| {
-                (library.filter != Filter::Updates || skill.status == Status::Update)
+                matches_filter(library.filter, skill)
                     && (query.is_empty() || library.search_haystack(*index).contains(&query))
             })
             .map(|(_, skill)| skill)
@@ -147,6 +163,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 std::cmp::Reverse(library.usage_timestamp(&skill.file))
             });
         }
+        if library.filter == Filter::Updates {
+            shown.sort_by_key(|skill| match skill.status {
+                Status::Update => 0,
+                Status::Unavailable => 1,
+                Status::Current => 3,
+                _ => 2,
+            });
+        }
         let mut groups: Vec<Vec<&Skill>> = Vec::new();
         let mut by_name = HashMap::new();
         for skill in shown {
@@ -154,6 +178,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 let index = *by_name.entry(&skill.name).or_insert(groups.len());
                 if let Some(group) = groups.get_mut(index) {
                     group.push(skill);
+                    // Lead with a managed installation even when a local copy sorts first.
+                    if skill.update.is_some() && group[0].update.is_none() {
+                        let last = group.len() - 1;
+                        group.swap(0, last);
+                    }
                     continue;
                 }
             }
@@ -165,13 +194,20 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     "Loading skills",
                     "The list will refresh when the scan finishes.",
                 )
-            } else if library.filter == Filter::Updates && updates == 0 {
-                let detail = if library.checking {
-                    "Verified updates appear here."
+            } else if library.filter == Filter::Updates && query.is_empty() {
+                if inventory.tracked_count == 0 {
+                    (
+                        "No tracked installations",
+                        "See Provenance in the library for installation details.",
+                    )
+                } else if inventory.current_count < inventory.tracked_count {
+                    (
+                        "Check for skill updates",
+                        "Check tracked installations against their sources.",
+                    )
                 } else {
-                    "Check for updates to compare tracked skills with their sources."
-                };
-                ("No updates to show", detail)
+                    ("Skills are up to date", "")
+                }
             } else if total == 0 {
                 (
                     "No installed skills found",
@@ -219,19 +255,35 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             });
         }
     });
-    if let Some(action) = library.pending.clone() {
-        let (title, detail, button) = match &action {
+    if let Some(action) = library.pending.as_ref() {
+        let (title, detail, button) = match action {
             Action::Update(update) => (
                 "Update skill", format!(
                     "Update {} from {} in {} scope? The skills manager may replace local edits. If the CLI is missing, this runs skills {CLI_VERSION} via npm.",
                     update.name, update.source(), update.scope(),
                 ), "Update",
             ),
+            Action::UpdateAll(updates) => (
+                "Update all skills?",
+                format!(
+                    "Install {} in user and workspace folders as applicable? This may replace local edits.",
+                    plural(updates.len(), "update")
+                ),
+                "Update all",
+            ),
             Action::Consolidate(copy) => (
                 "Replace copy with symlink", format!(
                     "Replace {} with a directory symlink to {}? Edits through either path will affect the same files.",
                     home_relative(&copy.path), home_relative(&copy.target),
                 ), "Create symlink",
+            ),
+            Action::ConsolidateAll(copies) => (
+                "Symlink identical copies?",
+                format!(
+                    "Replace {} with links to the folders shown below. Edits will be shared. Each copy is checked again before linking. Changed folders are skipped.",
+                    plural(copies.len(), "folder")
+                ),
+                "Symlink all",
             ),
             Action::Unlink(link) => (
                 "Remove broken link", format!("Remove the link at {}?", home_relative(&link.path)), "Remove link",
@@ -240,12 +292,28 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         let kind = if matches!(action, Action::Unlink(_)) { ButtonKind::Danger } else { ButtonKind::Primary };
         let text = |ui: &mut Ui| {
             ui.add(egui::Label::new(muted(&p, detail)).wrap());
+            if let Action::ConsolidateAll(copies) = action {
+                duplicates::preview(ui, &p, copies);
+            }
         };
-        let answer = confirm_dialog(ui.ctx(), &p, "skills_confirm", 420.0, title, text, TextButton::new(kind, button));
-        if answer.is_some() {
-            library.pending = None;
-        }
-        if answer == Some(true) {
+        let width = if matches!(action, Action::ConsolidateAll(_)) {
+            600.0
+        } else {
+            420.0
+        };
+        let answer = confirm_dialog(
+            ui.ctx(),
+            &p,
+            "skills_confirm",
+            width,
+            title,
+            text,
+            TextButton::new(kind, button),
+        );
+        if let Some(confirmed) = answer
+            && let Some(action) = library.pending.take()
+            && confirmed
+        {
             library.apply(ui.ctx(), action);
         }
     }
@@ -255,6 +323,60 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     if let Some(agent) = open_session {
         state.select_agent(agent);
     }
+}
+
+enum UpdateAction {
+    InstallAll,
+    RetryVerification,
+}
+
+fn updates_toolbar(
+    ui: &mut Ui,
+    p: &Palette,
+    library: &crate::skills::Library,
+) -> Option<UpdateAction> {
+    let updates = library.inventory.update_count();
+    let progress = library.update_progress();
+    let label = match progress {
+        Some((completed, total)) if completed == total => "Refreshing skills".to_owned(),
+        Some((completed, total)) => format!("Updating {completed} of {total}"),
+        None => format!("Update all ({updates})"),
+    };
+    let busy = library.busy();
+    ui.horizontal_wrapped(|ui| {
+        let button = TextButton::new(ButtonKind::Primary, &label).icon(Icon::ArrowDown);
+        let button = if progress.is_some() {
+            button.busy()
+        } else {
+            button
+        };
+        if ui
+            .add_enabled_ui(!busy && updates > 0, |ui| button.show(ui, p))
+            .inner
+            .clicked()
+        {
+            return Some(UpdateAction::InstallAll);
+        }
+        if library.inventory.unavailable_count > 0
+            && ui
+                .add_enabled_ui(!busy, |ui| {
+                    TextButton::new(ButtonKind::Secondary, "Retry verification")
+                        .icon(Icon::RefreshCw)
+                        .show(ui, p)
+                })
+                .inner
+                .clicked()
+        {
+            return Some(UpdateAction::RetryVerification);
+        }
+        None
+    })
+    .inner
+}
+
+fn matches_filter(filter: Filter, skill: &Skill) -> bool {
+    filter != Filter::Updates
+        || (skill.update.is_some() && matches!(skill.status, Status::Update | Status::Unavailable))
 }
 
 fn overview(
@@ -363,11 +485,12 @@ fn overview(
 fn show_hygiene(
     ui: &mut Ui,
     p: &Palette,
-    inventory: &Inventory,
-    busy: bool,
-    pending: &mut Option<Action>,
+    library: &mut crate::skills::Library,
     error: &mut Option<String>,
 ) {
+    let busy = library.busy();
+    let inventory = &library.inventory;
+    let pending = &mut library.pending;
     if inventory.broken_links.is_empty()
         && inventory.unmatched.is_empty()
         && inventory.duplicates.is_empty()
@@ -433,60 +556,8 @@ fn show_hygiene(
         ui.add_space(14.0);
     }
     if !inventory.duplicates.is_empty() {
-        hygiene_heading(
-            ui,
-            p,
-            "Duplicate names",
-            inventory.duplicates.len(),
-            Tone::Neutral,
-        );
-        list_card(ui, p, |ui| {
-            for (index, name) in inventory.duplicates.iter().enumerate() {
-                if index > 0 {
-                    hairline(ui, p);
-                }
-                let copies: Vec<_> = inventory.skills.iter().filter(|skill| skill.name == *name).collect();
-                hygiene_row(ui, |ui| {
-                    ui.label(muted(p, format!("{name} · {}", plural(copies.len(), "folder"))));
-                    for skill in copies {
-                        show_copy(ui, p, inventory, skill, busy, pending);
-                    }
-                });
-            }
-        });
+        duplicates::show(ui, p, library);
     }
-}
-
-/// One of the folders that hold a skill of the same name.
-fn show_copy(
-    ui: &mut Ui,
-    p: &Palette,
-    inventory: &Inventory,
-    skill: &Skill,
-    busy: bool,
-    pending: &mut Option<Action>,
-) {
-    let same = inventory.consolidations.binary_search_by(|copy| copy.path.cmp(&skill.directory));
-    let same = same.ok().and_then(|index| inventory.consolidations.get(index));
-    let version = if skill.version.is_empty() {
-        "No version".to_owned()
-    } else {
-        format!("Version {}", skill.version)
-    };
-    let detail = match same {
-        Some(copy) => format!("{version} · identical to {}", home_relative(&copy.target)),
-        None if !inventory.consolidations_ready => format!("{version} · checking for identical copies"),
-        None => version,
-    };
-    setting_row(ui, p, &home_relative(&skill.directory), &detail, |ui| {
-        let Some(copy) = same else {
-            return;
-        };
-        let button = TextButton::new(ButtonKind::Secondary, "Replace with symlink");
-        if ui.add_enabled_ui(!busy, |ui| button.show(ui, p).clicked()).inner {
-            *pending = Some(Action::Consolidate(copy.clone()));
-        }
-    });
 }
 
 fn hygiene_heading(ui: &mut Ui, p: &Palette, title: &str, count: usize, tone: Tone) {
@@ -546,7 +617,7 @@ fn show_browser<'a>(
                         .id_salt(("skills_browser", view))
                         .max_height(viewport)
                         .content_margin(egui::Margin::same(4))
-                        .auto_shrink([false, false])
+                        .auto_shrink([false, true])
                         .show_rows(ui, row_height, skills.len(), |ui, rows| {
                             for row in rows {
                                 let group = &skills[row];
@@ -557,6 +628,7 @@ fn show_browser<'a>(
                                     skill,
                                     selected[0].directory == skill.directory,
                                     row_height,
+                                    view == "updates",
                                 ) {
                                     selected = group;
                                     ui.ctx().data_mut(|data| {
@@ -608,7 +680,49 @@ fn show_browser<'a>(
     update
 }
 
-fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, height: f32) -> bool {
+fn skill_list_row(
+    ui: &mut Ui,
+    p: &Palette,
+    skill: &Skill,
+    selected: bool,
+    height: f32,
+    updates: bool,
+) -> bool {
+    // The same skill can be there once per agent, and then only the folder tells them apart.
+    let folder = skill
+        .locations
+        .first()
+        .and_then(|location| location.path.parent());
+    let folder = folder.map(home_relative).unwrap_or_default();
+    let meta = if skill.source.is_none() && !folder.is_empty() {
+        folder
+    } else if updates && skill.status == Status::Unavailable {
+        format!("Unverified · {}", origin(skill))
+    } else if folder.is_empty() {
+        origin(skill).to_owned()
+    } else {
+        format!("{} · {folder}", origin(skill))
+    };
+    browser_row(
+        ui,
+        p,
+        skill,
+        selected,
+        height,
+        &meta,
+        status_tone(skill.status),
+    )
+}
+
+fn browser_row(
+    ui: &mut Ui,
+    p: &Palette,
+    skill: &Skill,
+    selected: bool,
+    height: f32,
+    meta: &str,
+    tone: Tone,
+) -> bool {
     let width = ui.available_width();
     let (rect, response) = ui
         .push_id(&skill.directory, |ui| {
@@ -630,26 +744,21 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         paint_hover(ui, p, response.id, rect, egui::CornerRadius::same(6), hot);
     }
     let p = &p.when_selected(selected);
-    // The same skill can be there once per agent, and then only the folder tells them apart.
-    let folder = skill
-        .locations
-        .first()
-        .and_then(|location| location.path.parent());
-    let folder = folder.map(home_relative).unwrap_or_default();
-    let meta = if skill.source.is_none() && !folder.is_empty() {
-        folder
-    } else if folder.is_empty() {
-        format!("{} · {}", origin(skill), skill.status.label())
-    } else {
-        format!("{} · {} · {folder}", origin(skill), skill.status.label())
-    };
     let x = rect.left() + 10.0;
     let offset = ui_row(9.0);
+    let dot = tone != Tone::Neutral;
+    if dot {
+        ui.painter().circle_filled(
+            egui::pos2(rect.right() - 13.0, rect.center().y - offset),
+            3.0,
+            tone.color(p),
+        );
+    }
     paint_truncated_text(
         ui.painter(),
         x,
         rect.center().y - offset,
-        width - 20.0,
+        width - if dot { 30.0 } else { 20.0 },
         &skill.name,
         ui_font(Weight::Medium, 13.0),
         p.foreground,
@@ -659,9 +768,9 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         x,
         rect.center().y + offset,
         width - 20.0,
-        &meta,
+        meta,
         ui_font(Weight::Regular, 12.0),
-        p.status_text(status_tone(skill.status).color(p), p.surface1),
+        p.foreground_muted,
     );
     tooltip(response, p, &skill.name, None).clicked()
 }
@@ -700,12 +809,79 @@ fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str
             ui.label(muted(p, &skill.version));
         }
         if let Some(tokens) = skill.instruction_tokens {
-            let label = ui.label(muted(p, format!("~{} instruction tokens", format_tokens(tokens))));
-            tooltip(label, p, "Estimated from SKILL.md size at about four bytes per token", None);
+            let label = ui.add(
+                egui::Label::new(muted(
+                    p,
+                    format!("~{} instruction tokens", format_tokens(tokens)),
+                ))
+                .wrap_mode(TextWrapMode::Extend),
+            );
+            tooltip(
+                label,
+                p,
+                "Estimated from SKILL.md size at about four bytes per token",
+                None,
+            );
         }
         if let Some(at) = last_used.and_then(|at| at.parse::<jiff::Timestamp>().ok()) {
             let label = ui.label(muted(p, format!("Used {}", usage::day(at.as_second()))));
             tooltip(label, p, "Based on successful SKILL.md reads in local agent history", None);
+        }
+    });
+}
+
+fn provenance(ui: &mut Ui, p: &Palette, skill: &Skill) {
+    ui.label(RichText::new("Provenance").font(ui_font(Weight::SemiBold, 12.0)));
+    let Some(source) = skill.source.as_ref() else {
+        ui.label(muted(p, "Local files · No upstream source recorded"));
+        return;
+    };
+    let kind = match source.source_type.as_str() {
+        "github" => "GitHub",
+        "well-known" => "Well-known index",
+        "" => "Source",
+        kind => kind,
+    };
+    ui.add(egui::Label::new(format!("{kind} · {}", origin(skill))).wrap());
+    if !source.skill_path.is_empty() {
+        ui.add(egui::Label::new(muted(p, &source.skill_path)).wrap());
+    }
+    if !source.source_ref.is_empty() {
+        ui.label(muted(p, format!("Ref · {}", source.source_ref)));
+    }
+    if let Some((label, revision)) = source.revision() {
+        let short = revision.strip_prefix("sha256:").unwrap_or(revision);
+        ui.horizontal(|ui| {
+            let resp = ui.label(muted(
+                p,
+                format!("{label} · {}", &short[..short.floor_char_boundary(12)]),
+            ));
+            tooltip(resp, p, revision, None);
+            crate::ui::widgets::copy_button(ui, p, "Copy revision", revision);
+        });
+    }
+    if let Some(update) = &skill.update {
+        let lock = if update.scope() == "user" {
+            ".skill-lock.json"
+        } else {
+            "skills-lock.json"
+        };
+        ui.label(muted(p, format!("{} · {}", update.scope(), lock)));
+    }
+    if source.installed_at.is_empty() && source.updated_at.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (label, date) in [
+            ("Installed", &source.installed_at),
+            ("Recorded", &source.updated_at),
+        ] {
+            if !date.is_empty() {
+                ui.label(muted(
+                    p,
+                    format!("{label} {}", date.get(..10).unwrap_or(date)),
+                ));
+            }
         }
     });
 }
@@ -717,14 +893,34 @@ fn show_skill_details(
     busy: bool,
     error: &mut Option<String>,
 ) -> bool {
+    let installing = skill.update.is_some()
+        && skill.status == Status::Update
+        && update_button(ui, p, busy, "Install update");
     if !skill.description.is_empty() {
         ui.label(&skill.description);
     }
-    if let Some(source) = &skill.source
-        && !source.updated_at.is_empty()
-    {
-        let recorded = source.updated_at.get(..10).unwrap_or(&source.updated_at);
-        ui.label(muted(p, format!("Revision recorded {recorded}")));
+    ui.add_space(8.0);
+    provenance(ui, p, skill);
+    match skill.status {
+        Status::Unavailable => {
+            notice(
+                ui,
+                p,
+                Icon::TriangleAlert,
+                Tone::Warning,
+                skill
+                    .verification_error
+                    .as_deref()
+                    .unwrap_or("Couldn’t verify this revision."),
+            );
+        }
+        Status::Unsupported => {
+            ui.label(muted(
+                p,
+                "This lock record needs the skills CLI to check for updates.",
+            ));
+        }
+        _ => {}
     }
     ui.add_space(8.0);
     ui.label(RichText::new("Installed locations").font(ui_font(Weight::SemiBold, 12.0)));
@@ -754,15 +950,19 @@ fn show_skill_details(
     ui.add_space(4.0);
     let source = skill.source.as_ref().and_then(|source| source.url());
     file_buttons(ui, p, &skill.file, source.as_ref().map(|url| url.as_str()), error);
-    if skill.update.is_some() {
-        let label = if skill.status == Status::Update {
-            "Install update"
-        } else {
-            "Update skill"
-        };
-        return update_button(ui, p, busy, label);
-    }
-    false
+    let fallback = skill.update.is_some()
+        && matches!(
+            skill.status,
+            Status::Unavailable | Status::Unchecked | Status::Unsupported
+        )
+        && ui
+            .add_enabled_ui(!busy, |ui| {
+                TextButton::new(ButtonKind::Secondary, "Update via CLI")
+                    .show(ui, p)
+                    .clicked()
+            })
+            .inner;
+    installing || fallback
 }
 
 fn file_buttons(ui: &mut Ui, p: &Palette, file: &Path, source: Option<&str>, error: &mut Option<String>) {
@@ -787,12 +987,7 @@ fn file_buttons(ui: &mut Ui, p: &Palette, file: &Path, source: Option<&str>, err
             }
             crate::ui::link_menu::show_link_context_menu(&resp, p, url, None);
         }
-        if IconButton::new(Icon::Copy, "Copy SKILL.md path")
-            .show(ui, p)
-            .clicked()
-        {
-            ui.ctx().copy_text(file.to_string_lossy().into_owned());
-        }
+        crate::ui::widgets::copy_button(ui, p, "Copy SKILL.md path", &file.to_string_lossy());
     });
 }
 
@@ -875,7 +1070,7 @@ fn show_skill<'a>(
 
 fn update_button(ui: &mut Ui, p: &Palette, busy: bool, label: &str) -> bool {
     ui.add_enabled_ui(!busy, |ui| {
-        TextButton::new(ButtonKind::Secondary, label)
+        TextButton::new(ButtonKind::Primary, label)
             .icon(Icon::ArrowDown)
             .show(ui, p)
             .clicked()
@@ -886,6 +1081,136 @@ fn update_button(ui: &mut Ui, p: &Palette, busy: bool, label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tracked_skill(name: &str, status: Status) -> Skill {
+        let directory = PathBuf::from("/example/skills").join(name);
+        Skill {
+            name: name.into(),
+            file: directory.join("SKILL.md"),
+            directory,
+            description: String::new(),
+            version: String::new(),
+            instruction_tokens: Some(1400),
+            locations: Vec::new(),
+            source: None,
+            status,
+            verification_error: None,
+            update: Some(crate::skills::Update::fixture(name)),
+        }
+    }
+
+    #[test]
+    fn updates_toolbar_click_targets_available_updates_even_with_a_search() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut library = crate::skills::Library::default();
+        library.query = "no match".into();
+        library.inventory.skills = vec![
+            tracked_skill("first", Status::Update),
+            tracked_skill("second", Status::Current),
+            tracked_skill("third", Status::Unavailable),
+        ];
+        library.inventory.recompute_stats();
+        let mut action = None;
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = updates_toolbar(ui, &state.palette, &library);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let pos = frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Update all (1)" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("update all button");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+        assert!(matches!(action, Some(UpdateAction::InstallAll)));
+        let updates = library.inventory.available_updates();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].name, "first");
+    }
+
+    #[test]
+    fn updates_show_failures_and_shrink_the_left_card() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut failed = tracked_skill("unverified-skill", Status::Unavailable);
+        failed.verification_error = Some("Source endpoint not found (HTTP 404).".into());
+        let current = tracked_skill("checked-skill", Status::Current);
+        assert!(matches_filter(Filter::Updates, &failed));
+        assert!(!matches_filter(Filter::Updates, &current));
+        assert!(matches_filter(Filter::All, &current));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(960.0, 840.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show_browser(
+                    ui,
+                    &state.palette,
+                    "updates",
+                    &[vec![&failed]],
+                    &HashMap::new(),
+                    false,
+                    &mut None,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.contains("HTTP 404")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("instruction tokens")),
+            "{texts:?}"
+        );
+        let left_card = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == state.palette.surface1
+                        && rect.rect.left() < 20.0
+                        && rect.rect.width() > 300.0 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("left card");
+        assert!(left_card.height() < ui_row(100.0), "{left_card:?}");
+    }
 
     #[test]
     fn a_long_skill_name_stays_inside_the_column() {
@@ -900,6 +1225,7 @@ mod tests {
             instruction_tokens: None,
             source: None,
             status: Status::Local,
+            verification_error: None,
             update: None,
         };
         let mut taken = egui::Rect::NOTHING;
