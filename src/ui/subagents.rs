@@ -106,12 +106,23 @@ fn show_children(
     let popup_id = ui.make_persistent_id(("subagents", parent_id));
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let total = children.len() + provider_children.len();
-    let mut statuses: Vec<_> = children.iter().map(|id| state.agent_status(id)).collect();
+    let mut waiting = 0;
+    let mut statuses = Vec::with_capacity(total);
+    for id in children {
+        if state.agents.get(id).is_some_and(|entry| waiting_count(&entry.snapshot) > 0) {
+            waiting += 1;
+        } else {
+            statuses.push(state.agent_status(id));
+        }
+    }
     statuses.extend(provider_children.iter().map(ProviderSubagentDescriptor::agent_status));
     let pending = state.pending_subagent_count(parent_id);
     let name = plural(total, "subagent");
     let mut parts = vec![(Mark::Icon(Icon::Bot), name.clone())];
     parts.extend(busy_parts(&statuses).into_iter().map(|(s, text)| (Mark::Status(s), text)));
+    if waiting > 0 {
+        parts.push((Mark::Tinted(Icon::Clock, p.dot_running), format!("{waiting} waiting")));
+    }
     if pending > 0 {
         parts.push((Mark::Icon(Icon::Archive), format!("{pending} archiving")));
     }
@@ -311,6 +322,14 @@ pub(super) fn state_color(p: &Palette, status: AgentStatus, under: Color32) -> C
     p.status_text(color, under)
 }
 
+pub(super) fn waiting_count(agent: &crate::protocol::AgentSnapshot) -> usize {
+    if matches!(agent.agent_status(), AgentStatus::Idle | AgentStatus::Unread) {
+        agent.waiting_on.unwrap_or_else(|| agent.background_tasks())
+    } else {
+        0
+    }
+}
+
 pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option<Link> {
     let entry = state.agents.get(id)?;
     let size = Vec2::new(ui.available_width(), menu_row_height());
@@ -320,7 +339,12 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     let cy = rect.center().y;
     let mark_at = Pos2::new(rect.left() + 15.0, cy);
     let status = state.agent_status(id);
-    paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
+    let waiting = waiting_count(&entry.snapshot);
+    if waiting > 0 {
+        paint_icon(ui, Icon::Clock, mark_at, 14.0, p.dot_running);
+    } else {
+        paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
+    }
     let mut right = rect.right() - 8.0;
     let mut archive = false;
     let mut detach = false;
@@ -341,6 +365,11 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
                 .clicked();
             right -= 26.0;
         }
+    } else if waiting > 0 {
+        let text = format!("Waiting · {waiting}");
+        let color = p.status_text(p.dot_running, p.surface1);
+        right -= paint_cached_text(ui.painter(), Pos2::new(right, cy), Align2::RIGHT_CENTER,
+            text, ui_font(Weight::Medium, 11.0), color).width() + 10.0;
     } else if let Some(prog) = progress.as_ref().filter(|prog| {
         status == AgentStatus::Running || prog.percent < 100
     }) {
@@ -369,7 +398,10 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
         ui_font(Weight::Regular, 13.0),
         p.foreground,
     );
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
+    resp.widget_info(|| {
+        let name = if waiting > 0 { format!("{title}, waiting for {waiting}") } else { title.to_owned() };
+        WidgetInfo::labeled(egui::Role::Button, true, name)
+    });
     if let Some(prog) = progress.as_ref() {
         let tip = match prog.status.as_deref() {
             Some(status) => format!("{title}\n{status}: {}%", prog.percent),
@@ -765,4 +797,20 @@ mod tests {
         assert!(texts.iter().any(|t| t == "parser-helper"), "texts={texts:?}");
         assert!(texts.iter().any(|t| t == "waiting"), "texts={texts:?}");
     }
+}
+
+#[test]
+fn waiting_uses_daemon_count_and_falls_back_to_running_background_tasks() {
+    let mut agent = crate::protocol::AgentSnapshot {
+        status: "idle".into(),
+        background_work: Some(crate::protocol::BackgroundWorkSummary { count: 4, running_count: Some(2) }),
+        ..Default::default()
+    };
+    assert_eq!(waiting_count(&agent), 2);
+    agent.waiting_on = Some(0);
+    assert_eq!(waiting_count(&agent), 0);
+    agent.waiting_on = Some(3);
+    assert_eq!(waiting_count(&agent), 3);
+    agent.status = "running".into();
+    assert_eq!(waiting_count(&agent), 0);
 }

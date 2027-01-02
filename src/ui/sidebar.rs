@@ -1,4 +1,6 @@
 mod footer;
+#[cfg(not(target_arch = "wasm32"))]
+mod hosts;
 mod themes;
 pub(super) mod tools;
 
@@ -144,6 +146,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         state.provider_subagents_version.hash(&mut h);
         state.project_icons_version.hash(&mut h);
         state.command_center.open.hash(&mut h);
+        state.directories.revision.hash(&mut h);
+        state.directories.all.hash(&mut h);
+        state.config.hosts.len().hash(&mut h);
         state.inbox_open.hash(&mut h);
         state.working_open.hash(&mut h);
         state.tools_open.hash(&mut h);
@@ -304,10 +309,16 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         }
         // Header displays match count and grouping toggle.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-        pane::row(ui, part("list_header"), |ui| {
-            show_list_header(ui, state, tree, &p, full_width);
-            0.0
-        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if state.config.hosts.len() > 1 {
+            hosts::selector(ui, state, &p);
+        }
+        if !state.directories.all {
+            pane::row(ui, part("list_header"), |ui| {
+                show_list_header(ui, state, tree, &p, full_width);
+                0.0
+            });
+        }
         ui.add_space(list_gap);
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
@@ -341,6 +352,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list.intersect(ui.clip_rect()));
+            #[cfg(not(target_arch = "wasm32"))]
+            if state.directories.all {
+                hosts::list(ui, state, &p);
+                return;
+            }
             if tree.rows().is_empty() {
                 show_empty_list(ui, state, &p);
             } else {
@@ -4245,6 +4261,13 @@ fn draw_agent_row(
         paint_icon(ui, Icon::ShieldCheck, center, 12.0, tint);
         right -= 16.0;
     }
+    let waiting = super::subagents::waiting_count(&entry.snapshot);
+    if waiting > 0 {
+        let text = format!("Waiting · {waiting}");
+        let color = p.status_text(p.dot_running, p.surface_sidebar);
+        right -= paint_cached_text(ui.painter(), Pos2::new(right, title_y), Align2::RIGHT_CENTER,
+            text, ui_font(Weight::Medium, 11.0), color).width() + 8.0;
+    }
     if waiting_for_quota && !two_line {
         let text = ui.painter().layout_no_wrap(
             "Quota limit".into(),
@@ -4294,7 +4317,9 @@ fn draw_agent_row(
         );
     }
     resp.widget_info(|| {
-        let label = if waiting_for_quota {
+        let label = if waiting > 0 {
+            std::borrow::Cow::Owned(format!("{title}, waiting for {waiting}"))
+        } else if waiting_for_quota {
             std::borrow::Cow::Owned(format!("{title}, waiting for quota"))
         } else {
             std::borrow::Cow::Borrowed(title.as_str())
@@ -4910,6 +4935,8 @@ pub(crate) fn saved_host_status(state: &AppState, host: &SavedHost) -> (bool, &'
     let current = host.is_at(&state.daemon_url) || at_relay;
     let status = if current {
         connection_status(state)
+    } else if let Some(feed) = state.directories.feeds.get(&host.id) {
+        feed.status
     } else {
         match state.host_presence.get(host.server_id.as_deref().unwrap_or(&host.id)) {
             Some(HostStatus::Online) => "Online",

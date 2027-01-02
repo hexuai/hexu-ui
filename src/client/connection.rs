@@ -1487,6 +1487,7 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         .or_else(|| crate::relay::close_reason(frame.as_ref()))
                                         .unwrap_or_else(|| closed_reason(requests.handshake_accepted))
                                         .to_owned();
+                                    if super::password_needed(&reason) { backoff = Duration::from_secs(86400); }
                                     log::warn!(target: super::LOG_TARGET, "daemon ws closed: {reason}");
                                     disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
@@ -1662,6 +1663,9 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                     handover_deadline = None;
                 }
                 if !disconnected_emitted && !reconnect_requested && !handover_reconnect && !in_handover {
+                    if requests.handshake_failure.as_deref().is_some_and(super::password_needed) {
+                        backoff = Duration::from_secs(86400);
+                    }
                     emit(
                         &event_tx,
                         &egui_ctx,

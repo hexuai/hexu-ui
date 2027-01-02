@@ -415,11 +415,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // 3. Clipboard shortcuts (image + text paste), active tab drag, and global keyboard shortcuts
     tab_drag::begin_frame(&ctx, state);
     state.sync_terminal_tabs();
-    quick_terminal::handle_shortcut(&ctx, state);
-    handle_clipboard_events(&ctx, state);
-    handle_shortcuts(&ctx, state);
-
-    navigate_frame(&ctx, state);
+    if state.directories.prompt.is_none() {
+        quick_terminal::handle_shortcut(&ctx, state);
+        handle_clipboard_events(&ctx, state);
+        handle_shortcuts(&ctx, state);
+        navigate_frame(&ctx, state);
+    }
 
     let shown = (
         state.active_view,
@@ -655,6 +656,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
     show_remove_host_confirm_modal(&ctx, state);
+    super::dialogs::host_password(&ctx, state);
     show_lan_pairing_incoming(&ctx, state);
     if let Some(wheel) = held_preview_wheel {
         restore_preview_wheel(&ctx, wheel);
