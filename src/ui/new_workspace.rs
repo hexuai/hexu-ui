@@ -8,7 +8,7 @@ use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{DaybreakState, SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{AppState, WorkspacePlacement, starting_thinking};
+use crate::state::{AppState, LastPick, WorkspacePlacement, starting_thinking};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::profiles::{self, Pick};
@@ -1224,46 +1224,48 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         microvm_clicked = toggle.show(ui, p, &pills[i], widths[i]).clicked();
     }
     let mut controls_input_changed = false;
+    // A profile's own choices come back without it.
+    let in_draft = draft.profile.is_none();
+    let mut last_pick = None;
     if let Some(model) = picked_model {
-        draft.model = model;
+        draft.model = model.clone();
+        draft.model_picked |= in_draft;
+        last_pick = Some(LastPick::Model(model));
         draft.thinking_option_id = starting_thinking(config, providers, &draft.provider, draft.model.as_deref());
         draft.thinking_picked = false;
         controls_input_changed = true;
     }
-    if let Some(thinking) = &picked_thinking {
+    if let Some(thinking) = picked_thinking {
         draft.thinking_option_id = thinking.clone();
-        draft.thinking_picked |= draft.profile.is_none();
+        draft.thinking_picked |= in_draft;
+        last_pick = Some(LastPick::Thinking(thinking));
         controls_input_changed = true;
     }
     if let Some(mode_id) = picked_mode {
-        draft.mode_id = Some(mode_id);
+        draft.mode_id = Some(mode_id.clone());
+        draft.mode_picked |= in_draft;
+        last_pick = Some(LastPick::Mode(mode_id));
         controls_input_changed = true;
     }
     if let Some((key, _, value)) = picked_option {
         if value.is_null() {
             draft.provider_options.remove(&key);
         } else {
-            draft.provider_options.insert(key, value);
+            draft.provider_options.insert(key.clone(), value.clone());
         }
+        draft.options_picked |= in_draft;
+        last_pick = Some(LastPick::Option(key, value));
     }
     if let Some(account) = picked_account {
         draft.subscription_account_id = account;
     }
     if let Some(provider) = picked_provider {
-        draft.clear_profile();
-        draft.mode_id = None;
-        draft.provider = provider;
-        draft.model = None;
-        draft.thinking_option_id = starting_thinking(config, providers, &draft.provider, None);
-        draft.thinking_picked = false;
-        draft.provider_options.clear();
-        draft.subscription_account_id = None;
-        draft.daybreak = None;
+        draft.use_provider(provider);
+        state.restore_last_picks();
         controls_input_changed = true;
-    }
-    if let Some(thinking) = picked_thinking {
-        let provider = state.new_workspace.provider.clone();
-        state.remember_thinking(&provider, thinking);
+    } else if let Some(pick) = last_pick {
+        let provider = draft.provider.clone();
+        state.remember_pick(&provider, pick);
     }
     if let Some(i) = profile_at {
         let mut picked = None;
@@ -1275,7 +1277,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             Some(Pick::Profile(id)) => { state.select_profile(&id); }
             Some(Pick::Clear) => {
                 state.new_workspace.clear_profile();
-                state.restore_thinking();
+                state.restore_last_picks();
             }
             Some(Pick::Manage) => profiles::manage(state),
             None => {}

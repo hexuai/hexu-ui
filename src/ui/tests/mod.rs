@@ -5,7 +5,7 @@ mod conversation;
 mod instant_commands;
 mod high_contrast;
 mod keyboard;
-mod last_thinking;
+mod last_picks;
 mod layout;
 mod motion_and_replay;
 mod navigation;

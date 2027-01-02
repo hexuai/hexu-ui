@@ -776,6 +776,7 @@ impl AppState {
                     mode_id: setting("modeId"),
                     thinking_option_id: setting("thinkingOptionId"),
                     provider_options,
+                    own_options: true,
                 },
             );
         }

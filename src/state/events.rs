@@ -910,21 +910,14 @@ impl AppState {
                             p.provider == self.new_workspace.provider && p.enabled != Some(false)
                         })
                     {
-                        self.new_workspace.clear_profile();
-                        self.new_workspace.mode_id = None;
-                        self.new_workspace.provider = first_enabled.provider.clone();
-                        self.new_workspace.model = None;
-                        self.new_workspace.thinking_option_id = None;
-                        self.new_workspace.thinking_picked = false;
-                        self.new_workspace.provider_options.clear();
-                        self.new_workspace.subscription_account_id = None;
+                        self.new_workspace.use_provider(first_enabled.provider.clone());
                     }
                     self.providers = list;
-                    self.restore_thinking();
                     self.profile_revision += 1;
                     self.provider_controls_cache.clear();
                     self.provider_controls_order.clear();
                     self.provider_controls_in_flight.clear();
+                    self.restore_last_picks();
                     self.sidebar_tree.mark_dirty();
                 }
                 DaemonEvent::ProviderControlsLoaded {
@@ -952,6 +945,7 @@ impl AppState {
                                 &controls,
                                 &mut self.new_workspace.provider_options,
                             );
+                            self.restore_draft_options();
                         }
                         let matching_switches: Vec<String> = self
                             .staged_switches
@@ -963,6 +957,7 @@ impl AppState {
                             if let Some(sw) = self.staged_switches.get_mut(&aid) {
                                 reconcile_provider_options(&previous, &controls, &mut sw.provider_options);
                             }
+                            self.restore_staged_options(&aid);
                         }
                     }
                     self.changes.pane(crate::pane::Pane::Composer);

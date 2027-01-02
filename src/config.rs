@@ -1544,12 +1544,26 @@ pub struct AppConfig {
     /// Parent folder of last cloned/created project.
     #[serde(default)]
     pub project_location: String,
-    /// Starts new chats with the thinking level in `last_thinking` instead of Default.
+    /// These start new chats with what was last picked for the provider instead of its default.
+    #[serde(default)]
+    pub keep_last_model: bool,
     #[serde(default)]
     pub keep_last_thinking: bool,
-    /// The thinking level last picked for each provider. One without an entry uses Default.
+    #[serde(default)]
+    pub keep_last_mode: bool,
+    #[serde(default)]
+    pub keep_last_options: bool,
+    /// The last picks by provider. One without an entry uses the default.
+    #[serde(default)]
+    pub last_model: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub last_thinking: std::collections::BTreeMap<String, String>,
+    /// The permission mode.
+    #[serde(default)]
+    pub last_mode: std::collections::BTreeMap<String, String>,
+    /// Values by the key of the option, such as `fast_mode`.
+    #[serde(default)]
+    pub last_options: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
     /// Lists every usage limit on the account pill of the composer, not only the highest.
@@ -1863,8 +1877,14 @@ impl Default for AppConfig {
             import_temporary: false,
             new_workspace_isolation: WorkspaceIsolation::default(),
             project_location: String::new(),
+            keep_last_model: false,
             keep_last_thinking: false,
+            keep_last_mode: false,
+            keep_last_options: false,
+            last_model: Default::default(),
             last_thinking: Default::default(),
+            last_mode: Default::default(),
+            last_options: Default::default(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
             show_all_usage_limits: false,

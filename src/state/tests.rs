@@ -205,8 +205,8 @@ fn atomicity_workspace_pin_archive_cancel_and_control_double_failure_rollbacks()
 
     // 2. Chained control double-failure (m1 -> m2 -> m3) must revert to confirmed m1, not m2,
     //    and must carry expected_provider.
-    state.request_set_model("a1", Some("m2".into()));
-    state.request_set_model("a1", Some("m3".into()));
+    state.request_set_model("a1", Some("m2".into()), false);
+    state.request_set_model("a1", Some("m3".into()), false);
     let mut ids = Vec::new();
     while let Ok(cmd) = cmd_rx.try_recv() {
         if let UiCommand::SetModel { request_id, expected_provider, .. } = cmd {

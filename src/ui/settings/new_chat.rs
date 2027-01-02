@@ -1,5 +1,6 @@
 use super::{SelectStyle, card, group_heading, ping_row, row_rule, select, setting_row};
 use crate::arena::ModelChoice;
+use crate::config::AppConfig;
 use crate::display::{model_name, provider_name};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
@@ -11,13 +12,13 @@ use egui::{Role, Ui, WidgetInfo};
 const WIDTH: f32 = 190.0;
 
 /// The agent and model that new chats start with. The New workspace page changes the same choice.
-/// Returns whether `keep_thinking` changed.
+/// Returns whether `config` changed.
 pub(super) fn show(
     ui: &mut Ui,
     p: &Palette,
     providers: &[ProviderSnapshotEntry],
     choice: &mut ModelChoice,
-    keep_thinking: &mut bool,
+    config: &mut AppConfig,
 ) -> bool {
     let mut changed = false;
     group_heading(ui, p, Icon::MessageSquare, "New chats", "What a new chat starts with. Choosing something else there changes it here.");
@@ -61,11 +62,15 @@ pub(super) fn show(
             choice.model = model;
             choice.thinking_option_id = None;
         }
-        row_rule(ui, p);
-        let title = "Keep last thinking level";
-        setting_row(ui, p, title, "New chats start with the level you last picked for that agent.", |ui| {
-            changed = toggle_switch(ui, p, keep_thinking, title);
-        });
+        for (title, detail, keep) in [
+            ("Keep last model", "New chats start with the model you last picked for that agent.", &mut config.keep_last_model),
+            ("Keep last thinking level", "New chats start with the level you last picked for that agent.", &mut config.keep_last_thinking),
+            ("Keep last permission mode", "The mode you last picked for that agent, even one that acts without asking.", &mut config.keep_last_mode),
+            ("Keep last agent options", "What you last picked for that agent, such as fast mode.", &mut config.keep_last_options),
+        ] {
+            row_rule(ui, p);
+            setting_row(ui, p, title, detail, |ui| changed |= toggle_switch(ui, p, keep, title));
+        }
     });
     changed
 }

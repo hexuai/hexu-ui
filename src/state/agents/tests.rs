@@ -684,7 +684,7 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
 
     // 1. Rejection reverts optimistic model change and shows error toast.
-    state.request_set_model("a1", Some("model-b".into()));
+    state.request_set_model("a1", Some("model-b".into()), false);
     assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-b"));
     let req_id = match cmd_rx.try_recv().unwrap() {
         UiCommand::SetModel { request_id, .. } => request_id,
@@ -699,7 +699,7 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     );
 
     // 2. Client-side timeout reverts optimistic mode change.
-    state.request_set_mode("a1", "plan".into());
+    state.request_set_mode("a1", "plan".into(), false);
     assert_eq!(state.agents["a1"].snapshot.current_mode_id.as_deref(), Some("plan"));
     let _ = cmd_rx.try_recv().unwrap();
     assert!(state.expire_timed_out_control_requests(Instant::now() + CONTROL_REQUEST_TIMEOUT).is_none());
@@ -711,12 +711,12 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     );
 
     // 3. A late failure for an older selection must NOT overwrite a newer user selection.
-    state.request_set_model("a1", Some("model-b".into()));
+    state.request_set_model("a1", Some("model-b".into()), false);
     let first_req = match cmd_rx.try_recv().unwrap() {
         UiCommand::SetModel { request_id, .. } => request_id,
         other => panic!("expected SetModel, got {other:?}"),
     };
-    state.request_set_model("a1", Some("model-c".into()));
+    state.request_set_model("a1", Some("model-c".into()), false);
     let _second_req = cmd_rx.try_recv().unwrap();
     state.finish_control_request(&first_req, Some("stale timeout".into()), None);
     assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-c"));
@@ -1120,7 +1120,7 @@ fn request_set_option_works_for_modern_and_legacy_daemons_across_harnesses() {
         .agents
         .insert("a-codex".into(), AgentEntry::from_snapshot(codex_snap, None));
 
-    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("fast"));
+    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("fast"), false);
     assert_eq!(
         state.agents["a-codex"].snapshot.options.as_ref().and_then(|o| o.get("service_tier")),
         Some(&json!("fast"))
@@ -1158,7 +1158,7 @@ fn request_set_option_works_for_modern_and_legacy_daemons_across_harnesses() {
     );
     assert!(state.toast_text().is_some_and(|msg| msg.contains("Tier unavailable")));
 
-    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("ultrafast"));
+    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("ultrafast"), false);
     let req_id2 = match cmd_rx.try_recv().unwrap() {
         UiCommand::SetOption { request_id, value, .. } => {
             assert_eq!(value, json!("ultrafast"));
@@ -1201,7 +1201,7 @@ fn request_set_option_works_for_modern_and_legacy_daemons_across_harnesses() {
         .agents
         .insert("a-claude".into(), AgentEntry::from_snapshot(claude_snap, None));
 
-    state.request_set_option("a-claude", "fast_mode".into(), "Fast".into(), json!(true));
+    state.request_set_option("a-claude", "fast_mode".into(), "Fast".into(), json!(true), false);
     assert_eq!(
         state.agents["a-claude"].snapshot.options.as_ref().and_then(|o| o.get("fast_mode")),
         Some(&json!(true))

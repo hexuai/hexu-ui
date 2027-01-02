@@ -4,7 +4,7 @@ pub(super) mod shell;
 
 use super::{
     ActiveView, AgentTimeline, AppState, ConnectionState, TimelineRowKind, UserImage,
-    WorkspacePlacement, starting_thinking,
+    WorkspacePlacement, starting_model, starting_mode, starting_thinking,
 };
 use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::clipboard::PastedImage;
@@ -31,6 +31,8 @@ pub struct StagedProviderSwitch {
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
     pub provider_options: serde_json::Map<String, serde_json::Value>,
+    /// The options came with a profile or a queued message, so the last picks are not added.
+    pub own_options: bool,
 }
 
 pub(super) struct UnansweredEntry {
@@ -547,22 +549,23 @@ impl AppState {
             self.staged_switches.remove(agent_id);
             return;
         }
-        let mode_id = self
-            .providers
-            .iter()
-            .find(|e| e.provider == provider)
-            .and_then(|e| e.default_mode_id.clone());
-        let thinking_option_id = starting_thinking(&self.config, &self.providers, &provider, None);
+        let (config, providers) = (&self.config, &self.providers);
+        let default_mode = || providers.iter().find(|e| e.provider == provider)?.default_mode_id.clone();
+        let mode_id = starting_mode(config, providers, &provider).or_else(default_mode);
+        let model = starting_model(config, providers, &provider);
+        let thinking_option_id = starting_thinking(config, providers, &provider, model.as_deref());
         self.staged_switches.insert(
             agent_id.to_owned(),
             StagedProviderSwitch {
                 provider,
-                model: None,
+                model,
                 mode_id,
                 thinking_option_id,
                 provider_options: serde_json::Map::new(),
+                own_options: false,
             },
         );
+        self.restore_staged_options(agent_id);
     }
 
     pub fn clear_staged_provider_switch(&mut self, agent_id: &str) {
@@ -592,7 +595,7 @@ impl AppState {
         }
         let draft = &mut self.new_workspace;
         draft.clear_profile();
-        draft.thinking_picked = false;
+        draft.forget_picks();
         draft.title.clear();
         draft.branch_name.clear();
         draft.ref_name = None;
@@ -602,7 +605,7 @@ impl AppState {
             text: std::mem::take(&mut draft.prompt),
             images: std::mem::take(&mut self.new_workspace_images),
         };
-        self.restore_thinking();
+        self.restore_last_picks();
         if let Some(error) = error {
             self.show_toast(Toast::failed("Message not sent").detail(error));
             self.drafts.insert(id.clone(), message);
