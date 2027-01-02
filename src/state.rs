@@ -1871,6 +1871,7 @@ impl AppState {
             | ActiveView::AgentGraph
             | ActiveView::Arena
             | ActiveView::Browser
+            | ActiveView::FilePreview
             | ActiveView::Cua
             | ActiveView::Statistics
             | ActiveView::Map
