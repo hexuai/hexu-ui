@@ -125,7 +125,6 @@ enum Command {
     LocalDaemonLogs,
     LocalDaemonDoctor,
     ToggleHud,
-    Stroll,
     ToggleVibeMode,
     ToggleYoloMode,
     Restart,
@@ -137,6 +136,7 @@ pub(super) enum Page {
     Tasks,
     Schedules,
     AgentGraph,
+    Office,
     Arena,
     Spydr,
     Processes,
@@ -180,6 +180,7 @@ impl Page {
             Self::Tasks => ActiveView::Tasks,
             Self::Schedules => ActiveView::Schedules,
             Self::AgentGraph => ActiveView::AgentGraph,
+            Self::Office => ActiveView::Office,
             Self::Arena => ActiveView::Arena,
             Self::Spydr => ActiveView::Spydr,
             Self::Processes => ActiveView::Processes,
@@ -199,7 +200,7 @@ impl Page {
 
     pub(super) fn is_available(self, state: &AppState) -> bool {
         match self {
-            Self::Tasks => true,
+            Self::Tasks | Self::Office => true,
             Self::Schedules => state.config.builtin_plugin_uis.use_schedules(),
             Self::AgentGraph => state.config.builtin_plugin_uis.use_agent_graph(),
             Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
@@ -261,6 +262,7 @@ impl Menu {
             Self::Go => &[
                 &[
                     Command::Open(Page::Tasks),
+                    Command::Open(Page::Office),
                     Command::Open(Page::Schedules),
                     Command::Open(Page::Processes),
                     Command::Open(Page::Subscriptions),
@@ -309,7 +311,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 91] = [
+    const ALL: [Self; 92] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -344,6 +346,7 @@ impl Command {
         Self::Open(Page::Skills),
         Self::Open(Page::Aliases),
         Self::Open(Page::AgentGraph),
+        Self::Open(Page::Office),
         Self::Open(Page::Map),
         Self::Open(Page::Processes),
         Self::Open(Page::Statistics),
@@ -404,7 +407,7 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 15] = [
+    const SYSTEM: [Self; 14] = [
         Self::Settings,
         Self::ExperimentalSettings,
         Self::SetupWizard,
@@ -416,7 +419,6 @@ impl Command {
         Self::LocalDaemonLogs,
         Self::LocalDaemonDoctor,
         Self::ToggleHud,
-        Self::Stroll,
         Self::ToggleVibeMode,
         Self::ToggleYoloMode,
         Self::Restart,
@@ -445,7 +447,6 @@ impl Command {
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::ToggleDictation => crate::dictation::CAPTURE_AVAILABLE,
             Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
-            Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => state.config.timeline_tasks.enabled,
             Self::NewAgentInWorkspace | Self::TogglePinWorkspace | Self::ArchiveWorkspace => {
                 state.selected_workspace_id.is_some()
@@ -640,7 +641,7 @@ impl Command {
             Self::LocalDaemonLogs => "Local daemon: View logs",
             Self::LocalDaemonDoctor => "Local daemon: Doctor",
             Self::ToggleHud => "Toggle frame timing",
-            Self::Stroll => "Go for a stroll",
+            Self::Open(Page::Office) => "Agent Office",
             Self::ToggleVibeMode => "Vibe Mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
             Self::Restart => "Restart hexu",
@@ -744,7 +745,7 @@ impl Command {
             Self::LocalDaemonLogs => "hexu logs tail output local daemon",
             Self::LocalDaemonDoctor => "hexu doctor diagnostics health check local daemon",
             Self::ToggleHud => "fps performance benchmark stats overlay",
-            Self::Stroll => "walk promenade easter egg animation",
+            Self::Open(Page::Office) => "team desks activity status workstations review approval lounge",
             Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient hands free",
             Self::ToggleYoloMode => "yolo auto approve permissions allow all",
             Self::Restart => "reload update relaunch",
@@ -840,7 +841,7 @@ impl Command {
             Self::LocalDaemonLogs => Icon::FileText,
             Self::LocalDaemonDoctor => Icon::Activity,
             Self::ToggleHud => Icon::Gauge,
-            Self::Stroll => Icon::Bot,
+            Self::Open(Page::Office) => Icon::Bot,
             Self::ToggleVibeMode => Icon::Disc3,
             Self::ToggleYoloMode => Icon::Zap,
             Self::Restart => Icon::CircleArrowUp,
@@ -881,7 +882,7 @@ impl Command {
             Self::AnswerRequest { allow: false } => Cow::Borrowed("Alt+Shift+Backspace"),
             Self::ToggleFocus => mapped(ShortcutAction::FocusMode),
             Self::CycleTheme => mapped(ShortcutAction::CycleTheme),
-            Self::Stroll => mapped(ShortcutAction::Stroll),
+            Self::Open(Page::Office) => mapped(ShortcutAction::Office),
             Self::ToggleVibeMode => mapped(ShortcutAction::VibeMode),
             Self::ToggleZen => mapped(ShortcutAction::ZenMode),
             Self::ToggleQuickTerminal => mapped(ShortcutAction::QuickTerminal),
@@ -2653,7 +2654,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         let is_theme = matches!(item, Item::Theme(_) | Item::PluginTheme { .. });
         let takes_own_focus = matches!(
             item,
-            Item::Command(Command::AddProject | Command::Stroll | Command::Settings)
+            Item::Command(Command::AddProject | Command::Open(Page::Office) | Command::Settings)
         );
         palette.open = false;
         state.prefetch_palette_highlight(ctx, None, None);
@@ -4064,7 +4065,6 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Restart => state.restart_requested = true,
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
-        Command::Stroll => crate::ui::stroll::open(ctx),
         Command::ToggleZen => state.toggle_zen_mode(ctx),
         Command::ToggleHud => {
             state.frame_stats.show_hud = !state.frame_stats.show_hud;
@@ -4297,10 +4297,10 @@ mod tests {
         state.config.builtin_plugin_uis.enabled = false;
         for command in Command::ALL {
             let Command::Open(page) = command else { continue };
-            let native = page == Page::Tasks;
+            let native = matches!(page, Page::Tasks | Page::Office);
             assert_eq!(command.is_available(&state), native, "{}", command.label());
             state.open_view(page.view());
-            let expected = if native { ActiveView::Tasks } else { ActiveView::Conversation };
+            let expected = if native { page.view() } else { ActiveView::Conversation };
             assert_eq!(state.active_view, expected, "{}", command.label());
         }
     }

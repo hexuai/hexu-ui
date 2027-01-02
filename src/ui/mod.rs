@@ -73,7 +73,7 @@ pub mod bug_reports;
 pub mod statistics;
 mod storage;
 pub mod stale;
-pub mod stroll;
+pub mod office;
 pub mod subagents;
 pub mod sweep;
 pub mod switcher;

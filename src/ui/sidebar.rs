@@ -1644,6 +1644,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Tasks => "tasks",
         Page::Schedules => "hexu-ui-schedules",
         Page::AgentGraph => "hexu-ui-agent-graph",
+        Page::Office => "office",
         Page::Arena => "hexu-ui-agent-arena",
         Page::Spydr => "hive",
         Page::Processes => "hexu-ui-resources",
@@ -1892,7 +1893,7 @@ fn show_nav_menu(
                             action = Some(ToolMenuAction::GraphSetFlat(!ms.graph_flat));
                         }
                     }
-                    Page::Map | Page::VisualAsk => {}
+                    Page::Map | Page::VisualAsk | Page::Office => {}
                     Page::Processes => {
                         let refresh_row = MenuRow {
                             icon: Some(Icon::RefreshCw),
@@ -2274,6 +2275,7 @@ fn page_detail(state: &AppState, page: Page, trailing: usize) -> (NavFigure, &'s
             }
         }
         Page::VisualAsk => (count(state.visual_ask.pending_queue.len()), "Interactive visual prompts · Pending visual asks"),
+        Page::Office => (count(0), "See agents at work and open their chats"),
         Page::AgentGraph => (count(0), "Explore agents, projects and messages in 2D or 3D"),
         Page::Processes => {
             let usage = if state.sees_processes() {

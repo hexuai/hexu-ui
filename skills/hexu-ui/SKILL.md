@@ -14,7 +14,7 @@ Window actions need one connected `hexu-ui` window replying on `manager.ui.actio
 - **Layout and tabs:** `manager_layout_action` (`list`, `split_right`, `split_down`, `maximize`, `swap`, `focus_pane`, `equalize`, `unsplit`, `resize_split`, `create_tab`, `switch_tab`, `rename_tab`, `close_tab`, `group`, `ungroup`, `rename_group`, `set_group_color`, `set_group_collapsed`, `order_pinned_workspaces`, `order_tabs`, `order_groups`).
 - **Terminals and ports:** `manager_terminal_action` (`list`, `create`, `open`, `focus`, `close`, `quick`, `send`, `run`, `capture`, `list_ports`, `open_port`, `forward`, `reverse`, `stop_forward`).
 - **Browser:** `manager_browser_action` (`list`, `open`, `focus`, `navigate`, `reload`, `back`, `forward`, `close`).
-- **Views and boards:** `manager_views_action` (`sweep`, `arena`, `arena_launch`, `explorer`, `open_file`, `board_read`, `board_post`, `board_reply`, `board_pin`, `board_unpin`, `board_delete`, `vibe`, `zen`, `stroll`, `timeline_inspect`, `hive_timeline`, `review_open`, `bug_triage`).
+- **Views and boards:** `manager_views_action` (`sweep`, `arena`, `arena_launch`, `explorer`, `open_file`, `board_read`, `board_post`, `board_reply`, `board_pin`, `board_unpin`, `board_delete`, `vibe`, `zen`, `stroll` (Agent Office), `timeline_inspect`, `hive_timeline`, `review_open`, `bug_triage`).
 - **System, resources, plugins, settings:** `manager_system_action`, `manager_resource_action` (`summary`, `inspect`, `history`, QoS/limits), `manager_plugin_actions`, `manager_plugin_summaries` (read-only, sanitized), `manager_builtin_action`, `manager_set_setting`, `manager_microvm_action`, `manager_statistics`, `manager_active_ui`.
 
 Safety:

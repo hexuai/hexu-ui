@@ -176,6 +176,8 @@ pub enum ActiveView {
     AotPlugin,
     Settings,
     AgentGraph,
+    #[serde(alias = "stroll", alias = "Stroll", alias = "office")]
+    Office,
     Arena,
     #[serde(rename = "Hive")]
     Spydr,
@@ -193,7 +195,7 @@ pub enum ActiveView {
 
 impl ActiveView {
     #[cfg(test)]
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Conversation,
         Self::NewWorkspace,
         Self::Tasks,
@@ -207,6 +209,7 @@ impl ActiveView {
         Self::AotPlugin,
         Self::Settings,
         Self::AgentGraph,
+        Self::Office,
         Self::Arena,
         Self::Spydr,
         Self::Terminal,
@@ -292,6 +295,7 @@ impl Default for LanPairingState {
 
 pub struct AppState {
     pub arena: crate::arena::Arena,
+    pub(crate) office: Option<Box<crate::ui::office::Office>>,
     pub(crate) active_host_id: String,
     pub(crate) closed_workspace_tools: Vec<crate::tabs_layout::PaneContent>,
     pub(crate) hive_dir: Option<std::path::PathBuf>,
@@ -964,6 +968,7 @@ impl AppState {
             add_project: AddProjectState::default(),
             creating: false,
             daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
+            office: None,
             arena: crate::arena::Arena::for_host(&active_host_id),
             active_host_id,
             closed_workspace_tools: Vec::new(),
@@ -1561,6 +1566,11 @@ impl AppState {
 
     /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
+        if view != ActiveView::Office {
+            self.office = None;
+        } else if cfg!(target_os = "ios") {
+            self.show_left_sidebar = false;
+        }
         if view == ActiveView::ImportSessions && self.active_view != view && !self.live_cli.busy {
             self.live_cli.reset();
         }
@@ -1967,6 +1977,7 @@ impl AppState {
             | ActiveView::Cleanup
             | ActiveView::Yolo
             | ActiveView::AotPlugin
+            | ActiveView::Office
             | ActiveView::AgentGraph
             | ActiveView::Arena
             | ActiveView::Browser

@@ -4,7 +4,6 @@ use super::{
 };
 use crate::state::{ActiveView, AppState};
 use crate::ui::sidebar::BAR_HEIGHT;
-use crate::ui::stroll;
 use egui::{Key, Modifiers, Pos2, Vec2};
 
 #[test]
@@ -159,34 +158,34 @@ fn keys_step_through_the_tabs_and_jump_to_one() {
 }
 
 #[test]
-fn a_click_on_an_agent_out_for_a_stroll_opens_it() {
+fn a_click_on_an_office_agent_opens_its_chat() {
     let (ctx, mut state) = state_with_tabs(3);
-    stroll::open(&ctx);
+    state.open_view(ActiveView::Office);
     run_pass(&ctx, &mut state, Vec::new());
-    assert!(stroll::is_open(&ctx));
+    assert!(state.office.is_some());
     run_pass(&ctx, &mut state, key_press(Key::Escape));
-    assert!(!stroll::is_open(&ctx));
+    assert!(state.office.is_none());
     assert_eq!(state.active_view, ActiveView::Conversation);
 
-    stroll::open(&ctx);
+    state.open_view(ActiveView::Office);
     run_pass(&ctx, &mut state, Vec::new());
     state.command_center.open = true;
     state.command_center.just_opened = true;
     run_pass(&ctx, &mut state, Vec::new());
-    assert!(!stroll::is_open(&ctx));
-    run_pass(&ctx, &mut state, vec![egui::Event::Text("paseo".into())]);
-    assert_eq!(state.command_center.query, "paseo");
+    assert_eq!(state.active_view, ActiveView::Office);
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("query".into())]);
+    assert_eq!(state.command_center.query, "query");
     state.command_center.open = false;
 
-    stroll::open(&ctx);
+    state.open_view(ActiveView::Office);
     run_pass(&ctx, &mut state, Vec::new());
     let before = state.selected_agent_id.clone();
-    let seats = ["tab-0", "tab-1", "tab-2"].map(|id| stroll::where_is(&ctx, id).unwrap());
+    let seats = ["tab-0", "tab-1", "tab-2"].map(|id| state.office.as_ref().unwrap().hit(id).unwrap().center());
     for (seat, id) in seats.into_iter().zip(["tab-0", "tab-1", "tab-2"]) {
         if before.as_deref() == Some(id) {
             continue;
         }
-        let pos = seat - Vec2::new(0.0, 24.0);
+        let pos = seat;
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -197,7 +196,7 @@ fn a_click_on_an_agent_out_for_a_stroll_opens_it() {
         run_pass(&ctx, &mut state, vec![button(true)]);
         run_pass(&ctx, &mut state, vec![button(false)]);
         assert_eq!(state.selected_agent_id.as_deref(), Some(id));
-        assert!(!stroll::is_open(&ctx));
+        assert!(state.office.is_none());
         break;
     }
 }

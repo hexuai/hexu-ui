@@ -384,6 +384,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
     arena::release_inactive(ui.ctx(), state);
     super::restore_bar::show(ui, state, p);
     match state.active_view {
+        ActiveView::Office => super::office::show(ui, state, p),
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Arena => arena::show(ui, state),
@@ -602,6 +603,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                     ActiveView::Settings => show_settings(ui, state, p),
                     ActiveView::AgentGraph
                     | ActiveView::AotPlugin
+                    | ActiveView::Office
                     | ActiveView::Arena
                     | ActiveView::Spydr
                     | ActiveView::NewWorkspace
