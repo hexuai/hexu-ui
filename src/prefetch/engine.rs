@@ -384,3 +384,49 @@ impl AdaptivePrefetchEngine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefetch::model::{AgentLifecycle, ViewBucket};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn engine_persists_flushes_reloads_and_resets_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "hexu-prefetch-engine-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let ctx = PrefetchContext {
+            view: ViewBucket::Conversation,
+            lifecycle: AgentLifecycle::JustFinished,
+            has_dirty_diff: true,
+            ..Default::default()
+        };
+        let mut engine = AdaptivePrefetchEngine::with_store_dir(dir.clone(), 1_700_000_000);
+        assert!(engine.is_enabled());
+        for i in 0..8 {
+            let _ = engine.observe_action(ActionId::OpenChanges, 0, ctx, 1_000 + i * 500, Some(50.0));
+            let _ = engine.observe_action(
+                ActionId::OpenChangedFileDiff,
+                0,
+                ctx,
+                1_250 + i * 500,
+                Some(20.0),
+            );
+        }
+        engine.flush(10_000);
+
+        let mut reloaded = AdaptivePrefetchEngine::with_store_dir(dir.clone(), 1_700_000_100);
+        assert_eq!(reloaded.model.step, 16);
+        assert!(reloaded.is_enabled());
+
+        reloaded.reset();
+        assert_eq!(reloaded.model.step, 0);
+        assert!(store::load_from_dir(&dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
