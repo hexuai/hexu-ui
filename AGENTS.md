@@ -31,7 +31,9 @@ Every prompt, skill, system instruction, and tool/schema description shipped to 
 
 ## Release Notes & Changelog Standards
 
-- Curate release notes manually; never ship raw auto-generated commit dumps (`--generate-notes` alone).
-- Group user-facing changes under `### New Features`, `### Improvements`, `### Bug Fixes`, and `### Migration & Chores`, include distinct **Windows Vista Aero** and **macOS Liquid Glass** sections, plus verified checksums and a `Full Changelog:` link.
-- Write each bullet as concrete, user-observable behavior in plain active sentences with explicit upgrade/migration steps wherever behavior changes.
-- Zero `paseo` or `turbopaseo` release asset filenames, zero em dashes, zero AI attribution; verify SHA-256 digests against every uploaded release asset.
+- Curate release notes manually; never publish raw `--generate-notes` commit dumps.
+- Group tight, user-visible bullets strictly under `### New Features`, `### Improvements`, `### Bug Fixes`, `### Breaking Changes` / `### Upgrade Guide` (only when applicable), and `### Chores` (brief).
+- Omit decorative boilerplate sections (such as theme callouts) unless that release changed or fixed the theme.
+- Write one plain, direct sentence per bullet with PR links (`#123`), without bolded mini-headline prefixes on every bullet or internal CI summaries at the top.
+- End with concise install or upgrade commands when relevant, a verified `Asset | Size (bytes) | SHA-256` `### Checksums` table, and a `Full Changelog:` link.
+- Enforce zero `paseo` or `turbopaseo` release asset filenames, zero em or en dashes, zero personal home paths, zero third-party harness names, and zero AI attribution; verify SHA-256 digests against every uploaded release asset.
