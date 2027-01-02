@@ -327,10 +327,8 @@ impl AdaptivePrefetchEngine {
     pub fn reset(&mut self) {
         let enabled = self.scheduler.enabled;
         self.model = TransitionModel::default();
-        self.scheduler = PrefetchScheduler {
-            enabled,
-            ..Default::default()
-        };
+        self.scheduler = PrefetchScheduler::default();
+        self.scheduler.enabled = enabled;
         self.metrics = MetricsTracker::default();
         self.dirty_updates = 0;
         if let Some(dir) = &self.store_dir {

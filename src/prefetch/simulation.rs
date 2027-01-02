@@ -450,12 +450,24 @@ fn sim_review_heavy_developer_beats_static_hover_baseline() {
     let adaptive = run_adaptive_engine(&trace);
 
     eprintln!(
-        "[SIM review_heavy] hover: recall={:.1}% saved={:.0}ms | adaptive: precision={:.1}% recall={:.1}% saved={:.0}ms brier={:?}",
+        "[SIM review_heavy] navs={} | hover: issued={} hits={} partial={} misses={} recall={:.1}% saved={:.0}ms waste={}B | adaptive: issued={} hits={} partial={} misses={} precision={:.1}% recall={:.1}% saved={:.0}ms waste={}B brier={:?}->{:?}",
+        adaptive.total_navigations,
+        hover.issued,
+        hover.hits,
+        hover.partial_hits,
+        hover.misses,
         hover.recall * 100.0,
         hover.latency_saved_ms,
+        hover.wasted_bytes,
+        adaptive.issued,
+        adaptive.hits,
+        adaptive.partial_hits,
+        adaptive.misses,
         adaptive.precision * 100.0,
         adaptive.recall * 100.0,
         adaptive.latency_saved_ms,
+        adaptive.wasted_bytes,
+        adaptive.early_brier,
         adaptive.late_brier
     );
 

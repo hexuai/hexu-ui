@@ -156,6 +156,7 @@ impl ActionId {
         )
     }
 
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::SelectAgentHovered => "select_agent_hovered",
@@ -264,6 +265,7 @@ pub enum TransportTier {
 }
 
 impl TransportTier {
+    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::LocalShm => "local_shm",
@@ -285,6 +287,7 @@ pub enum IdleBucket {
 }
 
 impl IdleBucket {
+    #[allow(dead_code)]
     pub const fn from_elapsed_ms(elapsed_ms: u64) -> Self {
         if elapsed_ms < 2_000 {
             Self::Active

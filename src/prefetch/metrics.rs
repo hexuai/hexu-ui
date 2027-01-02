@@ -44,6 +44,7 @@ struct ResolvedSample {
 }
 
 /// Compact read-only telemetry summary surfaced to the Perf HUD, Help menu, and Settings.
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct PrefetchDiagnostics {
     pub enabled: bool,
@@ -156,6 +157,7 @@ impl MetricsTracker {
         Some(*entry)
     }
 
+    #[allow(dead_code)]
     pub fn cancel_by_id(&mut self, id: u64) -> Option<IssuedPrefetch> {
         let pos = self.active.iter().position(|e| e.id == id)?;
         let entry = self.active.remove(pos);

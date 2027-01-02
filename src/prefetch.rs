@@ -7,12 +7,10 @@ pub mod store;
 mod simulation;
 
 pub use engine::{AdaptivePrefetchEngine, ephemeral_target_hash};
-pub use metrics::{PrefetchDiagnostics, PrefetchOutcome};
+pub use metrics::PrefetchDiagnostics;
 pub use model::{
-    ActionId, AgentLifecycle, HoverIntent, IdleBucket, LearnedTransition, PrefetchContext,
-    TransportTier, ViewBucket,
+    ActionId, AgentLifecycle, HoverIntent, IdleBucket, PrefetchContext, TransportTier, ViewBucket,
 };
-pub use scheduler::{GuardrailReason, OperationCost, PrefetchDecision, ThrottleState};
 
 use std::collections::VecDeque;
 use std::time::Duration;
