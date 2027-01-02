@@ -33,7 +33,7 @@ use crate::ui::fs_stats::{
 };
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
-use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row, slider};
+use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::units::show_units;
@@ -62,7 +62,7 @@ pub const ROW_HEIGHT: f32 = 30.0;
 const INDENT: f32 = 20.0;
 pub const FIRST_CHEVRON_X: f32 = 18.0;
 const ACTION_W: f32 = 36.0;
-const FOLD_HOLD_SECONDS: f64 = 0.45;
+const FOLD_HOLD_SECONDS: f64 = 0.20;
 const PID_W: f32 = 76.0;
 const COMPACT_PID_W: f32 = 58.0;
 /// The memory, disk, and network columns.
@@ -4175,6 +4175,17 @@ fn show_column_titles(
             view.built_from = None;
         }
     }
+    let center = Pos2::new(row.right() - ACTION_W * 0.5, cy);
+    show_fold_depth(ui, p, view, center, slot.id.with("fold"));
+}
+
+const FOLD_POPUP_WIDTH: f32 = 48.0;
+const FOLD_POPUP_PAD: i8 = 8;
+const FOLD_POPUP_GAP: f32 = 4.0;
+const FOLD_THUMB_RADIUS: f32 = 6.0;
+const FOLD_READOUT_HEIGHT: f32 = 20.0;
+
+fn show_fold_depth(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, center: Pos2, id: egui::Id) {
     let depth = view.deepest_open_level();
     let (icon, tip) = if depth.is_some() {
         (
@@ -4184,68 +4195,271 @@ fn show_column_titles(
     } else {
         (Icon::ListChevronsUpDown, "Expand all. Hold to set depth.")
     };
-    let center = Pos2::new(row.right() - ACTION_W * 0.5, cy);
     let button = IconButton::new(icon, tip)
         .small()
-        .show_at(ui, p, center, slot.id.with("fold"));
-    let hold_id = button.id.with("held");
-    let held = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(hold_id))
-        .unwrap_or(false);
-    let remaining = ui.input(|input| {
-        if button.is_pointer_button_down_on() && input.pointer.primary_down() {
-            input
-                .pointer
-                .press_start_time()
-                .map(|start| FOLD_HOLD_SECONDS - (input.time - start))
-        } else {
-            None
-        }
+        .show_at(ui, p, center, id);
+    let ctx = ui.ctx();
+    let hold_id = id.with("held");
+    let slider_id = id.with("depth_slider");
+    let popup_id = id.with("popup");
+    let viewport = ctx.content_rect();
+    let width = FOLD_POPUP_WIDTH.min(viewport.width());
+    let top = button.rect.bottom() + FOLD_POPUP_GAP;
+    let pad = f32::from(FOLD_POPUP_PAD);
+    let height = (viewport.bottom() - top - 2.0 * pad).min(132.0);
+    let fits = width > 2.0 * pad && height > FOLD_READOUT_HEIGHT + 2.0 * FOLD_THUMB_RADIUS;
+
+    let button_focused = button.has_focus();
+    let pressed_on_button = button.is_pointer_button_down_on();
+    if button_focused {
+        lock_fold_arrows(ui, button.id);
+    }
+    let (down, remaining, pointer, pressed, escape, keyboard_open) = ui.input(|input| {
+        let down = input.pointer.primary_down();
+        let remaining = (down && pressed_on_button)
+            .then(|| input.pointer.press_start_time())
+            .flatten()
+            .map(|start| FOLD_HOLD_SECONDS - (input.time - start));
+        let pointer = input.pointer.interact_pos();
+        let keyboard_open = button_focused && input.key_pressed(egui::Key::ArrowDown);
+        (
+            down,
+            remaining,
+            pointer,
+            input.pointer.any_pressed(),
+            input.key_pressed(egui::Key::Escape),
+            keyboard_open,
+        )
     });
-    let mut open = None;
-    if let Some(remaining) = remaining {
-        if !held {
+    let (was_held, was_open) = ctx.data(|data| {
+        (
+            data.get_temp::<bool>(hold_id).unwrap_or(false),
+            data.get_temp::<bool>(popup_id).unwrap_or(false),
+        )
+    });
+    let mut held = was_held;
+    let mut open = was_open && ctx.read_response(slider_id).is_some();
+    if !held {
+        if let Some(remaining) = remaining {
             if remaining > 0.0 {
-                ui.ctx().request_repaint_after(Duration::from_secs_f64(remaining));
+                ctx.request_repaint_after(Duration::from_secs_f64(remaining));
             } else {
-                ui.ctx().data_mut(|data| data.insert_temp(hold_id, true));
-                open = Some(egui::SetOpenCommand::Bool(true));
+                held = true;
+                open = fits;
             }
-        }
-    } else {
-        if held {
-            ui.ctx().data_mut(|data| data.remove::<bool>(hold_id));
+        } else if keyboard_open && fits {
+            open = true;
         } else if button.clicked() {
             view.fold_to(depth);
-            open = Some(egui::SetOpenCommand::Bool(false));
+            open = false;
         }
     }
+    let left =
+        (button.rect.center().x - width * 0.5).clamp(viewport.left(), viewport.right() - width);
+    let popup_rect =
+        Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, height + 2.0 * pad));
+    if !fits || escape || (!held && pressed && pointer.is_some_and(|pos| !popup_rect.contains(pos)))
+    {
+        open = false;
+    }
 
-    egui::Popup::from_response(&button)
-        .open_memory(open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .gap(4.0)
-        .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_width(176.0);
-            menu_caption(ui, p, "Tree depth");
-            let selected = depth.map_or(0, |depth| depth.saturating_add(1));
-            let mut wanted = f32::from(selected);
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                slider(ui, p, &mut wanted, 0.0..=f32::from(view.max_depth.max(1)), 1.0, "Tree depth");
-                ui.add_space(4.0);
-                ui.label(muted(p, selected.to_string()));
-                ui.add_space(8.0);
-            });
-            ui.add_space(4.0);
-            let wanted = wanted as u8;
-            if wanted != selected {
+    if open {
+        let content_size = popup_rect.size() - Vec2::splat(2.0 * pad);
+        if !was_open {
+            ctx.request_discard("Measure tree depth popup");
+        }
+        let show_slider = |ui: &mut Ui| {
+            let (rect, _) = ui.allocate_exact_size(content_size, Sense::hover());
+            let track = fold_depth_track(rect);
+            let hit = Rect::from_min_max(
+                rect.min,
+                Pos2::new(rect.right(), rect.bottom() - FOLD_READOUT_HEIGHT),
+            );
+            let mut slider = ui.interact(hit, slider_id, Sense::click_and_drag());
+            if keyboard_open {
+                slider.request_focus();
+            }
+            let max = view.max_depth;
+            let selected = depth.map_or(0, |d| d.saturating_add(1)).min(max);
+            let focused = slider.has_focus();
+            if focused {
+                lock_fold_arrows(ui, slider.id);
+            }
+            // The button still owns the original press, so sample that pointer
+            // directly until release, including when it leaves the popup.
+            let scrub = if held {
+                pointer
+            } else {
+                slider.interact_pointer_pos()
+            };
+            let wanted = if let Some(pos) = scrub {
+                fold_depth_at(pos.y, track, max)
+            } else if focused && !keyboard_open {
+                ui.input(|input| {
+                    use egui::Key;
+                    if input.key_pressed(Key::Home) {
+                        0
+                    } else if input.key_pressed(Key::End) {
+                        max
+                    } else {
+                        let deeper =
+                            input.num_presses(Key::ArrowDown) + input.num_presses(Key::ArrowRight);
+                        let shallower =
+                            input.num_presses(Key::ArrowUp) + input.num_presses(Key::ArrowLeft);
+                        (i32::from(selected) + deeper as i32 - shallower as i32)
+                            .clamp(0, i32::from(max)) as u8
+                    }
+                })
+            } else {
+                selected
+            };
+            let changed = if held {
+                view.fold_depth != Some(wanted) || !view.toggled.is_empty()
+            } else {
+                wanted != selected
+            };
+            if changed {
                 view.fold_to(Some(wanted));
-                ui.ctx().request_repaint();
+                slider.mark_changed();
+                ctx.request_repaint();
+            }
+            slider.widget_info(|| {
+                egui::WidgetInfo::slider(ui.is_enabled(), f64::from(wanted), "Tree depth")
+            });
+            paint_fold_depth(
+                ui,
+                p,
+                rect,
+                track,
+                wanted,
+                max,
+                held || slider.is_pointer_button_down_on(),
+                focused,
+            );
+        };
+        egui::Area::new(popup_id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(popup_rect.min)
+            .default_size(popup_rect.size())
+            .constrain(false)
+            .fade_in(false)
+            .accessibility_parent(button.id)
+            .accessible_name("Tree depth")
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .inner_margin(FOLD_POPUP_PAD)
+                    .stroke(Stroke::NONE)
+                    .fill(p.surface2)
+                    .show(ui, show_slider);
+            });
+    }
+    if held && !down {
+        if open {
+            ctx.request_discard("Close tree depth popup after scrubbing");
+        }
+        held = false;
+        open = false;
+    }
+    if held != was_held || open != was_open {
+        ctx.data_mut(|data| {
+            if held {
+                data.insert_temp(hold_id, true);
+            } else {
+                data.remove::<bool>(hold_id);
+            }
+            if open {
+                data.insert_temp(popup_id, true);
+            } else {
+                data.remove::<bool>(popup_id);
             }
         });
+        ctx.request_repaint();
+    }
+}
+
+fn lock_fold_arrows(ui: &Ui, id: egui::Id) {
+    ui.memory_mut(|memory| {
+        memory.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                vertical_arrows: true,
+                horizontal_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+}
+
+fn fold_depth_track(rect: Rect) -> egui::Rangef {
+    egui::Rangef::new(
+        rect.top() + FOLD_THUMB_RADIUS,
+        rect.bottom() - FOLD_READOUT_HEIGHT - FOLD_THUMB_RADIUS,
+    )
+}
+
+fn fold_depth_at(y: f32, track: egui::Rangef, max: u8) -> u8 {
+    egui::remap_clamp(y, track, 0.0..=f32::from(max)).round() as u8
+}
+
+fn paint_fold_depth(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    track: egui::Rangef,
+    depth: u8,
+    max: u8,
+    active: bool,
+    focused: bool,
+) {
+    let x = rect.center().x;
+    let pos = |depth| {
+        Pos2::new(
+            x,
+            egui::lerp(track, f32::from(depth) / f32::from(max.max(1))),
+        )
+    };
+    let paint = ui.painter();
+    paint.line_segment(
+        [Pos2::new(x, track.min), Pos2::new(x, track.max)],
+        Stroke::new(4.0, if p.dark { p.surface3 } else { p.surface4 }),
+    );
+    let tick_step = (f32::from(max) * 4.0 / track.span()).ceil().max(1.0) as usize;
+    for step in (0..max).step_by(tick_step).chain(std::iter::once(max)) {
+        let y = pos(step).y.round();
+        paint.line_segment(
+            [Pos2::new(x + 8.0, y), Pos2::new(x + 12.0, y)],
+            Stroke::new(1.0, p.foreground),
+        );
+    }
+    let thumb = pos(depth);
+    if depth > 0 {
+        paint.line_segment([pos(0), thumb], Stroke::new(4.0, p.accent));
+    }
+    if active || focused {
+        paint.circle_stroke(
+            thumb,
+            FOLD_THUMB_RADIUS + 2.0,
+            Stroke::new(1.5, p.accent_bright),
+        );
+    }
+    paint.circle(
+        thumb,
+        FOLD_THUMB_RADIUS,
+        p.foreground,
+        Stroke::new(1.0, p.accent_bright),
+    );
+    let text = if max > 0 && depth == max {
+        "All".to_owned()
+    } else {
+        depth.to_string()
+    };
+    paint.text(
+        Pos2::new(x, rect.bottom()),
+        Align2::CENTER_BOTTOM,
+        text,
+        ui_mono(12.0),
+        p.foreground,
+    );
 }
 
 /// What every row needs to draw itself.
@@ -5161,6 +5375,308 @@ mod tests {
     use crate::state::AgentEntry;
     use crate::theme::{ThemeKind, contrast};
     use crate::ui::widgets::text_baselines;
+
+
+    const FOLD_TEST_CENTER: Pos2 = Pos2::new(120.0, 30.0);
+
+    fn fold_frame(
+        ctx: &egui::Context,
+        page: &mut ProcessPage,
+        p: &Palette,
+        center: Pos2,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 240.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| show_fold_depth(ui, p, page, center, egui::Id::unique("fold-test")),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    fn fold_popup_open(ctx: &egui::Context, popup: egui::Id) -> bool {
+        ctx.data(|d| d.get_temp::<bool>(popup).unwrap_or(false))
+    }
+
+    fn fold_pointer(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn fold_depth_steps_round_and_clamp() {
+        let track = egui::Rangef::new(20.0, 60.0);
+        assert_eq!(
+            [0.0, 24.9, 25.0, 40.0, 50.0, 60.0, 100.0].map(|y| fold_depth_at(y, track, 4)),
+            [0, 0, 1, 2, 3, 4, 4],
+        );
+        assert_eq!(fold_depth_at(50.0, track, 0), 0);
+    }
+
+    #[test]
+    fn fold_depth_short_click_expands_then_collapses_without_popup() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let state = state();
+        let mut page = ProcessPage::default();
+        page.fold_to(Some(0));
+        let pos = FOLD_TEST_CENTER;
+        let popup = egui::Id::unique("fold-test").with("popup");
+
+        for time in [1.0, 2.0] {
+            page.ensure_fresh(&state);
+            let previous_depth = page.deepest_open_level();
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                pos,
+                time - 0.01,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                pos,
+                time,
+                vec![fold_pointer(pos, true)],
+            );
+            assert!(!fold_popup_open(&ctx, popup));
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                pos,
+                time + FOLD_HOLD_SECONDS - 0.01,
+                vec![fold_pointer(pos, false)],
+            );
+            assert_eq!(page.fold_depth, previous_depth);
+            assert!(!fold_popup_open(&ctx, popup));
+        }
+        assert!(page.fold_depth.is_some());
+    }
+
+    #[test]
+    fn fold_depth_hold_scrubs_down_and_back_up_before_release_in_both_themes() {
+        for theme in [ThemeKind::Light, ThemeKind::HexuDark] {
+            let ctx = egui::Context::default();
+            let p = Palette::for_theme(theme);
+            ctx.set_theme(if p.dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let state = state();
+            let mut page = ProcessPage::default();
+            page.ensure_fresh(&state);
+            let center = if p.dark {
+                Pos2::new(224.0, 100.0)
+            } else {
+                FOLD_TEST_CENTER
+            };
+            let id = egui::Id::unique("fold-test");
+            let popup = id.with("popup");
+
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                center,
+                0.0,
+                vec![egui::Event::PointerMoved(center)],
+            );
+            let button = ctx.read_response(id).unwrap().rect;
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                center,
+                1.0,
+                vec![fold_pointer(center, true)],
+            );
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                center,
+                1.0 + FOLD_HOLD_SECONDS - 0.01,
+                vec![],
+            );
+            assert!(!fold_popup_open(&ctx, popup));
+
+            let opened = 1.0 + FOLD_HOLD_SECONDS + 0.01;
+            fold_frame(&ctx, &mut page, &p, center, opened, vec![]);
+            assert!(fold_popup_open(&ctx, popup));
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<bool>(id.with("held"))),
+                Some(true)
+            );
+            assert_eq!(page.fold_depth, Some(0));
+            let hit = ctx.read_response(id.with("depth_slider")).unwrap().rect;
+            assert!(hit.top() > button.bottom());
+            assert!(hit.height() > hit.width());
+            assert!(hit.right() + f32::from(FOLD_POPUP_PAD) <= 240.0);
+            assert!(hit.bottom() + FOLD_READOUT_HEIGHT + f32::from(FOLD_POPUP_PAD) <= 240.0);
+            if !p.dark {
+                assert!((hit.center().x - button.center().x).abs() < 1.0);
+            }
+
+            let track = hit.y_range().shrink(FOLD_THUMB_RADIUS);
+            let max = page.max_depth;
+            assert!(max > 1);
+            let position = |depth| {
+                Pos2::new(
+                    center.x,
+                    egui::lerp(track, f32::from(depth) / f32::from(max)),
+                )
+            };
+            for (frame, depth) in (1..=max).chain([max - 1]).enumerate() {
+                let output = fold_frame(
+                    &ctx,
+                    &mut page,
+                    &p,
+                    center,
+                    opened + 0.01 * (frame + 1) as f64,
+                    vec![egui::Event::PointerMoved(position(depth))],
+                );
+                assert_eq!(page.fold_depth, Some(depth));
+                assert!(fold_popup_open(&ctx, popup));
+                let readout = if depth == max {
+                    "All".to_owned()
+                } else {
+                    depth.to_string()
+                };
+                assert!(output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == readout)
+                }));
+            }
+
+            fold_frame(
+                &ctx,
+                &mut page,
+                &p,
+                center,
+                2.0,
+                vec![fold_pointer(position(1), false)],
+            );
+            assert_eq!(page.fold_depth, Some(1));
+            assert!(!fold_popup_open(&ctx, popup));
+            assert_eq!(ctx.data(|d| d.get_temp::<bool>(id.with("held"))), None);
+        }
+    }
+
+    #[test]
+    fn fold_depth_accepts_keyboard_and_direct_pointer_input() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let state = state();
+        let mut page = ProcessPage::default();
+        page.fold_to(Some(0));
+        page.ensure_fresh(&state);
+        let center = FOLD_TEST_CENTER;
+        let id = egui::Id::unique("fold-test");
+        let popup = id.with("popup");
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        fold_frame(&ctx, &mut page, &p, center, 0.0, vec![]);
+        ctx.memory_mut(|m| m.request_focus(id));
+        fold_frame(&ctx, &mut page, &p, center, 0.1, vec![]);
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.2,
+            vec![key(egui::Key::ArrowDown)],
+        );
+        assert!(fold_popup_open(&ctx, popup));
+        fold_frame(&ctx, &mut page, &p, center, 0.3, vec![key(egui::Key::End)]);
+        assert_eq!(page.fold_depth, Some(page.max_depth));
+        page.ensure_fresh(&state);
+
+        let hit = ctx.read_response(id.with("depth_slider")).unwrap().rect;
+        let top = Pos2::new(hit.center().x, hit.top() + FOLD_THUMB_RADIUS);
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.4,
+            vec![egui::Event::PointerMoved(top)],
+        );
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.5,
+            vec![fold_pointer(top, true)],
+        );
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.6,
+            vec![fold_pointer(top, false)],
+        );
+        assert_eq!(page.fold_depth, Some(0));
+        assert!(fold_popup_open(&ctx, popup));
+
+        page.ensure_fresh(&state);
+        let bottom = Pos2::new(hit.center().x, hit.bottom() - FOLD_THUMB_RADIUS);
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.7,
+            vec![fold_pointer(top, true)],
+        );
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.8,
+            vec![egui::Event::PointerMoved(bottom)],
+        );
+        assert_eq!(page.fold_depth, Some(page.max_depth));
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            0.9,
+            vec![fold_pointer(bottom, false)],
+        );
+        fold_frame(
+            &ctx,
+            &mut page,
+            &p,
+            center,
+            1.0,
+            vec![key(egui::Key::Escape)],
+        );
+        assert!(!fold_popup_open(&ctx, popup));
+    }
 
     fn process(pid: u32, parent: u32, agent: &str, name: &str, cpu: f32) -> ProcessInfo {
         ProcessInfo {
