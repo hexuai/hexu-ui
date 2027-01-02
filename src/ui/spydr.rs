@@ -1233,7 +1233,7 @@ impl Page<'_> {
 
     /// Keys for the hive: arrows go from task to task, and Enter opens the chat of the one selected.
     fn steer(&mut self, ui: &Ui, run: TaskId, tasks: &BTreeMap<TaskId, Task>, mode: Mode, live: bool) -> Option<Action> {
-        if !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
+        if !self.active || !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
             return None;
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));

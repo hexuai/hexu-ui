@@ -119,7 +119,7 @@ pub(crate) fn release_inactive(ctx: &egui::Context, state: &AppState) {
     let host = &state.active_host_id;
     let split = if state.is_split_visible() { state.split_visible_contents() } else { Vec::new() };
     update_stages(ctx, |stages| stages.retain(|(owner, workspace), _| {
-        if owner != host || !state.config.show_arena_visualizations() {
+        if owner != host || !state.config.builtin_plugin_uis.use_agent_arena() || !state.config.show_arena_visualizations() {
             return false;
         }
         let session = state.arena.session(workspace.as_deref());

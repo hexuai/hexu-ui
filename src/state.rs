@@ -1925,7 +1925,7 @@ impl AppState {
         use crate::prefetch::{
             AgentLifecycle, HoverIntent, IdleBucket, PrefetchContext, ViewBucket,
         };
-        let view = match self.active_view {
+        let view = match self.active_workspace_tool().unwrap_or(self.active_view) {
             ActiveView::Conversation => ViewBucket::Conversation,
             ActiveView::Terminal => ViewBucket::Terminal,
             ActiveView::Tasks | ActiveView::Spydr => ViewBucket::TasksBoard,
@@ -1948,7 +1948,8 @@ impl AppState {
             | ActiveView::Sweep
             | ActiveView::ImportSessions
             | ActiveView::BugReports
-            | ActiveView::VisualAsk => ViewBucket::Tools,
+            | ActiveView::VisualAsk
+            | ActiveView::FilePreview => ViewBucket::Tools,
         };
         let lifecycle = self
             .selected_agent_id
