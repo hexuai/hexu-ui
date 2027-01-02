@@ -227,6 +227,9 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
 
     let mut offline = std::mem::take(&mut link.waiting);
     let mut reconnect_errors = std::mem::take(&mut link.owed);
+    let mut handover_deadline: Option<Instant> = None;
+    let mut handover_retry_wait: Option<Duration> = None;
+    let mut handover_error_backoff = Duration::from_millis(15);
     'retry: loop {
         for cmd in &offline {
             if let UiCommand::Reconnect {
@@ -234,6 +237,9 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 password: new_pw,
             } = cmd
             {
+                handover_deadline = None;
+                handover_retry_wait = None;
+                handover_error_backoff = Duration::from_millis(15);
                 requests.reset_for_host_switch(*new_url != url);
                 url.clone_from(new_url);
                 password.clone_from(new_pw);
@@ -248,13 +254,17 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
             link.owed = reconnect_errors;
             return Exit::HostSwitched;
         }
-        emit(
-            &event_tx,
-            &egui_ctx,
-            DaemonEvent::Connecting {
-                url: shown_address(&url),
-            },
-        );
+        let in_handover = handover_deadline.is_some_and(|deadline| Instant::now() < deadline);
+        if !in_handover {
+            handover_deadline = None;
+            emit(
+                &event_tx,
+                &egui_ctx,
+                DaemonEvent::Connecting {
+                    url: shown_address(&url),
+                },
+            );
+        }
 
         for event in reconnect_errors.drain(..) {
             emit(&event_tx, &egui_ctx, event);
@@ -296,13 +306,15 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                     Some((dev.public_key_b64(), dev.label())),
                 );
                 if socket.send(Message::Text(hello.into())).await.is_err() {
-                    emit(
-                        &event_tx,
-                        &egui_ctx,
-                        DaemonEvent::Disconnected {
-                            reason: "The connection closed while sending the daemon handshake. Check that the host is online and retry.".into(),
-                        },
-                    );
+                    if !in_handover {
+                        emit(
+                            &event_tx,
+                            &egui_ctx,
+                            DaemonEvent::Disconnected {
+                                reason: "The connection closed while sending the daemon handshake. Check that the host is online and retry.".into(),
+                            },
+                        );
+                    }
                     break 'attempt;
                 }
 
@@ -314,9 +326,13 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 latency_interval.tick().await;
 
                 let mut reconnect_requested = false;
+                let mut handover_reconnect = false;
                 let mut attention_changed = false;
                 let mut disconnected_emitted = false;
                 requests.forget_requests();
+                requests.warm_handover_supported = false;
+                requests.handover_pending = false;
+                requests.handover_retry_after_ms = None;
                 requests.pinned_daemon_public_key_b64 = pinned_key;
                 // Unanswered deduplicated messages are NOT sent here: they wait until
                 // `hello.challenge` pinned-key verification and `server_info` confirm the
@@ -1439,6 +1455,26 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                         requests.resume_seq,
                                         requests.cached_directory.clone(),
                                     );
+                                    let is_handover_close = requests.warm_handover_supported
+                                        && (requests.handover_pending
+                                            || frame.as_ref().is_some_and(|f| {
+                                                u16::from(f.code) == 1012
+                                                    && f.reason == "warm_handover"
+                                            }));
+                                    if is_handover_close {
+                                        let retry_ms = requests
+                                            .handover_retry_after_ms
+                                            .take()
+                                            .unwrap_or(0)
+                                            .min(1000);
+                                        requests.handover_pending = false;
+                                        handover_reconnect = true;
+                                        handover_retry_wait = Some(Duration::from_millis(retry_ms));
+                                        handover_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                        handover_error_backoff = Duration::from_millis(15);
+                                        log::info!(target: super::LOG_TARGET, "daemon warm handover close; reconnecting immediately");
+                                        break;
+                                    }
                                     let reason = frame.as_ref()
                                         .and_then(|f| hello_close_message(f.code.into(), &f.reason))
                                         .or_else(|| crate::relay::close_reason(frame.as_ref()))
@@ -1451,6 +1487,20 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 }
                                 Some(Ok(_)) => {}
                                 Some(Err(err)) => {
+                                    if requests.warm_handover_supported && requests.handover_pending {
+                                        let retry_ms = requests
+                                            .handover_retry_after_ms
+                                            .take()
+                                            .unwrap_or(0)
+                                            .min(1000);
+                                        requests.handover_pending = false;
+                                        handover_reconnect = true;
+                                        handover_retry_wait = Some(Duration::from_millis(retry_ms));
+                                        handover_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                        handover_error_backoff = Duration::from_millis(15);
+                                        log::info!(target: super::LOG_TARGET, "daemon socket ended after handover notice; reconnecting immediately");
+                                        break;
+                                    }
                                     let reason = error_text(&err);
                                     log::warn!(target: super::LOG_TARGET, "daemon ws error: {reason}");
                                     disconnected_emitted = true;
@@ -1458,6 +1508,20 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                     break;
                                 }
                                 None => {
+                                    if requests.warm_handover_supported && requests.handover_pending {
+                                        let retry_ms = requests
+                                            .handover_retry_after_ms
+                                            .take()
+                                            .unwrap_or(0)
+                                            .min(1000);
+                                        requests.handover_pending = false;
+                                        handover_reconnect = true;
+                                        handover_retry_wait = Some(Duration::from_millis(retry_ms));
+                                        handover_deadline = Some(Instant::now() + Duration::from_secs(2));
+                                        handover_error_backoff = Duration::from_millis(15);
+                                        log::info!(target: super::LOG_TARGET, "daemon stream ended after handover notice; reconnecting immediately");
+                                        break;
+                                    }
                                     log::warn!(target: super::LOG_TARGET, "daemon ws stream ended");
                                     disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
@@ -1584,10 +1648,13 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                 }
 
                 // An open socket proves little: a relay or a daemon that refuses the sign-in opens one too.
-                if requests.handshake_accepted || reconnect_requested {
+                if requests.handshake_accepted || reconnect_requested || handover_reconnect {
                     backoff = FIRST_RETRY;
                 }
-                if !disconnected_emitted && !reconnect_requested {
+                if requests.handshake_accepted && !handover_reconnect {
+                    handover_deadline = None;
+                }
+                if !disconnected_emitted && !reconnect_requested && !handover_reconnect && !in_handover {
                     emit(
                         &event_tx,
                         &egui_ctx,
@@ -1829,8 +1896,28 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                     reconnect_errors.extend(deferred_rx.try_iter());
                     continue 'retry;
                 }
+                if handover_reconnect {
+                    if let Some(wait) = handover_retry_wait.take()
+                        && !wait.is_zero()
+                    {
+                        tokio::time::sleep(wait).await;
+                    }
+                    continue 'retry;
+                }
             }
             Err(error) => {
+                if let Some(deadline) = handover_deadline {
+                    let now = Instant::now();
+                    if now < deadline {
+                        let wait = handover_error_backoff.min(deadline - now);
+                        handover_error_backoff =
+                            (handover_error_backoff * 2).min(Duration::from_millis(240));
+                        tokio::time::sleep(wait).await;
+                        continue 'retry;
+                    }
+                }
+                handover_deadline = None;
+                handover_error_backoff = Duration::from_millis(15);
                 if error == MISSING_RELAY_KEY {
                     // Only another address helps.
                     backoff = Duration::from_secs(24 * 60 * 60);

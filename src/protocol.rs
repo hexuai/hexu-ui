@@ -79,6 +79,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub usage_setting: bool,
     #[serde(default)]
+    pub warm_handover: bool,
+    #[serde(default)]
     pub metadata_generation_instructions: bool,
     #[serde(default)]
     pub lan_pairing: bool,
