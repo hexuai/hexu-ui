@@ -265,9 +265,10 @@ async fn a_switch_without_a_prompt_fails_when_the_connection_drops() {
             }}
         });
         daemon.send(Message::Text(info.to_string().into())).await.unwrap();
-        while !matches!(event_rx.try_recv(), Ok(DaemonEvent::Connected(_))) {
-            tokio::task::yield_now().await;
-        }
+        // The first startup frame proves the client processed server_info.
+        // Leave the UI events queued for the disconnect assertion below.
+        let startup = daemon.next().await.unwrap().unwrap();
+        assert!(startup.is_text() || startup.is_binary());
         daemon
     };
     let test = async {
