@@ -1,4 +1,4 @@
-mod footer;
+pub(super) mod footer;
 #[cfg(not(target_arch = "wasm32"))]
 mod hosts;
 mod reorder;
@@ -4989,12 +4989,12 @@ fn host_status(state: &AppState, p: &Palette, host: &SavedHost) -> (bool, egui::
     (current, dot, detail)
 }
 
-fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -> bool {
-    let (current, dot, detail) = host_status(state, p, host);
+fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost, detail: &str) -> bool {
+    let (current, dot, _) = host_status(state, p, host);
     menu_row(ui, p, MenuRow {
         dot: Some(dot),
         label: &host.label,
-        detail: &detail,
+        detail,
         announce_detail: true,
         selected: current,
         ..Default::default()
@@ -5234,7 +5234,8 @@ mod tests {
         ctx.enable_accesskit();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(270.0);
-            show_host_row(ui, state, &state.palette, host);
+            let detail = host_status(state, &state.palette, host).2;
+            show_host_row(ui, state, &state.palette, host, &detail);
         });
         out.textures_delta.clear();
         assert!(out.shapes.iter().any(|shape| {
@@ -6993,6 +6994,83 @@ mod tests {
         let texts = open_host_menu(&ctx, &mut state, &mut time, name, egui::PointerButton::Primary);
         click_menu_row(&ctx, &mut state, &mut time, &texts, "Build server in the basement");
         assert_eq!(state.daemon_url, "ws://basement.test:6767/ws");
+    }
+
+    /// Where the tab bar names the host of the open tool.
+    fn tool_host(named: &[(String, Rect)], name: &str) -> Option<Rect> {
+        named.iter().find_map(|(label, rect)| (label == name && rect.top() < 60.0 && rect.left() > 600.0).then_some(*rect))
+    }
+
+    #[test]
+    fn a_tool_names_its_host_and_stays_open_when_the_host_changes() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.animate_interface = false;
+        save_hosts(&mut state);
+        connect(&mut state, "devbox.lan");
+        state.rtt = Some(std::time::Duration::from_millis(8));
+        let mut time = 0.0;
+        footer_frame(&ctx, &mut state, &mut time, Vec::new());
+        let (named, _) = footer_frame(&ctx, &mut state, &mut time, Vec::new());
+        assert_eq!(tool_host(&named, "Devbox"), None, "a chat has its workspace in the sidebar");
+
+        state.open_view(ActiveView::Schedules);
+        footer_frame(&ctx, &mut state, &mut time, Vec::new());
+        let (named, _) = footer_frame(&ctx, &mut state, &mut time, Vec::new());
+        let button = tool_host(&named, "Devbox").expect("the host of the tool");
+        for event in pointer_click(button.center(), egui::PointerButton::Primary) {
+            footer_frame(&ctx, &mut state, &mut time, vec![event]);
+        }
+        time += 1.0;
+        let texts = footer_frame(&ctx, &mut state, &mut time, Vec::new()).1;
+        for expected in ["Online · devbox.lan · 8 ms", "relay · Unknown"] {
+            assert!(texts.iter().any(|(text, _)| text == expected), "misses {expected:?}: {texts:?}");
+        }
+        click_menu_row(&ctx, &mut state, &mut time, &texts, "Build server in the basement");
+        assert_eq!(state.daemon_url, "ws://basement.test:6767/ws");
+        assert_eq!(state.active_view, ActiveView::Schedules);
+        let (named, _) = footer_frame(&ctx, &mut state, &mut time, Vec::new());
+        assert!(tool_host(&named, "Devbox").is_none(), "{named:?}");
+
+        state.config.hosts.truncate(1);
+        state.daemon_url.clone_from(&state.config.hosts[0].ws_url);
+        assert!(!footer::has_tool_host(&state), "there is no other host");
+    }
+
+    #[test]
+    fn only_bug_reports_warn_about_another_computer() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        connect(&mut state, &crate::redact::host_name());
+        state.active_view = ActiveView::BugReports;
+        assert_eq!(footer::tool_obstacle(&state), None, "this computer");
+        state.daemon_url = "ws://basement.test:6767/ws".into();
+        connect(&mut state, "basement");
+        assert!(footer::tool_obstacle(&state).is_some());
+        state.active_view = ActiveView::Schedules;
+        assert_eq!(footer::tool_obstacle(&state), None);
+    }
+
+    #[test]
+    fn the_tab_bar_repaints_when_the_host_of_the_tool_changes() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        save_hosts(&mut state);
+        connect(&mut state, "devbox.lan");
+        state.active_view = ActiveView::BugReports;
+        let key = |state: &AppState| crate::ui::tab_rail::chrome_rail_key(state, false, 900.0, 1.0, 1200.0);
+        let mut keys = vec![key(&state)];
+        state.config.hosts[0].label = "Renamed".into();
+        keys.push(key(&state));
+        connect(&mut state, "elsewhere.lan");
+        keys.push(key(&state));
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        keys.push(key(&state));
+        state.reconnecting = true;
+        keys.push(key(&state));
+        state.config.hosts.truncate(1);
+        keys.push(key(&state));
+        for (index, key) in keys.iter().enumerate() {
+            assert!(!keys[..index].contains(key), "change {index} keeps the old picture");
+        }
     }
 
     #[test]

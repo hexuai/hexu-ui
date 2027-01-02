@@ -12,6 +12,13 @@ Settings, Connection has both sides of a remote connection. The server button in
 | Name the local daemon | While connected to it, change `Display name` at the top of the page. An empty name restores `Local daemon`. |
 | Fix a host marked `Needs pairing link` | Click `Paste pairing link` and paste a new link from that computer. |
 
+## See and switch the computer of a tool
+
+With another saved host, the tab bar of Settings and of every tool names the computer that the window is at. Click the
+name to switch. The whole window moves to that computer, and the page stays open.
+
+Agents of Bug reports work only on this computer. While the window is at another one, the name has a warning there.
+
 ## List several computers together
 
 With two or more saved hosts, open the selector above the workspace list and choose **All hosts**. The list then has the
