@@ -22,11 +22,14 @@ pub struct SidebarRow {
     pub kind: SidebarRowKind,
 }
 
-/// The hosts of a project in the combined list. Empty for a project on one host.
+/// The other hosts that have the project of a header.
 #[derive(Clone, Debug, Default, Hash)]
 pub struct ProjectHosts {
     /// The folder that joins the project, which `SidebarConfig::split_projects` goes by.
     pub key: String,
+    /// The ID of the host that the others are added to.
+    pub base: String,
+    /// Empty for a project on one host, and below the headers of hosts that are apart.
     pub hosts: Vec<ProjectHost>,
     /// The name of the host that the header is for, if it has the project apart from the others.
     pub only: String,
@@ -38,7 +41,7 @@ pub struct ProjectHost {
     pub label: String,
     /// Its workspaces in the project.
     pub count: usize,
-    /// Whether it shares the header with other hosts.
+    /// Whether its workspaces are below the header.
     pub joined: bool,
 }
 
@@ -668,12 +671,12 @@ impl SidebarTree {
         let mut others: Vec<_> = state.host_workspaces().collect();
         self.total_workspaces = if state.workspaces.is_empty() && others.is_empty() {
             state.listed_agent_ids.len()
-        } else if state.lists_current_host() {
+        } else {
+            let own = state.own_listing();
             state.sorted_workspace_ids.iter()
                 .filter(|id| !state.is_internal_manager_workspace(id))
+                .filter(|id| state.workspaces.get(id.as_str()).is_none_or(|ws| state.lists_workspace(&own, ws)))
                 .count()
-        } else {
-            0
         } + others.len();
         self.path_suffixes = crate::ui::bulk_archive::path_suffixes(
             state.workspaces.values()
@@ -737,12 +740,12 @@ impl SidebarTree {
                 focus.is_none_or(|set| set.holds(row.ws))
             }
         });
-        let lists_current = state.lists_current_host();
+        let own = state.own_listing();
         let visible = state.sorted_workspace_ids.iter().filter_map(|id| {
-            if !lists_current || state.is_internal_manager_workspace(id) {
+            let ws = state.workspaces.get(id);
+            if state.is_internal_manager_workspace(id) || ws.is_some_and(|ws| !state.lists_workspace(&own, ws)) {
                 return None;
             }
-            let ws = state.workspaces.get(id);
             let matches = if has_filter {
                 ws.is_some_and(|ws| filter.accepts(state, id, ws))
             } else {
@@ -940,6 +943,7 @@ impl SidebarTree {
                     label,
                     main_dir: None,
                     scope: OWN_HOST_SCOPE.to_owned(),
+                    shared_dir: shared_folder(state, &root).into_owned(),
                     root,
                     norm_dir,
                     collapse_key,
@@ -948,6 +952,7 @@ impl SidebarTree {
                     split,
                     home: None,
                     hosts: Vec::new(),
+                    base: None,
                 });
             }
         }
@@ -983,6 +988,7 @@ impl SidebarTree {
                     label: prj.effective_name().to_owned(),
                     main_dir: None,
                     scope: OWN_HOST_SCOPE.to_owned(),
+                    shared_dir: shared_folder(state, &root).into_owned(),
                     root,
                     norm_dir,
                     collapse_key,
@@ -991,6 +997,7 @@ impl SidebarTree {
                     split: split.filter(|_| joins_hosts),
                     home: None,
                     hosts: Vec::new(),
+                    base: None,
                 });
             }
         }
@@ -1002,6 +1009,7 @@ impl SidebarTree {
             main_dir: None,
             scope: OWN_HOST_SCOPE.to_owned(),
             root: String::new(),
+            shared_dir: dir.to_owned(),
             norm_dir: dir.to_owned(),
             collapse_key: key.to_owned(),
             item_ids: Vec::new(),
@@ -1009,26 +1017,34 @@ impl SidebarTree {
             split,
             home: None,
             hosts: Vec::new(),
+            base: None,
         };
         let mut unowned_others = Vec::new();
+        // The list of one host keeps its own keys, which its order and folds go by.
+        let own_keys: HashMap<String, usize> = if state.combines_hosts() || others.is_empty() {
+            HashMap::new()
+        } else {
+            projects.iter().enumerate().map(|(idx, proj)| (proj.shared_dir.clone(), idx)).collect()
+        };
         for (at, row) in others.iter().enumerate() {
-            let root = row.ws.project_root_path.as_deref().unwrap_or_default();
-            let dir = home_relative_key(&normalize_folder_path_cow(root)).into_owned();
+            let dir = project_folder(row.ws.project_root_path.as_deref().unwrap_or_default()).into_owned();
             if dir.is_empty() {
                 unowned_others.push(at);
                 continue;
             }
-            let (key, split) = host_project_key(state, &dir, Some((row.at, &row.host.id)));
-            let idx = *group_map.entry(key).or_insert_with_key(|key| {
-                projects.push(new_group(&dir, key, split, row.ws.effective_project_name()));
-                projects.len() - 1
+            let idx = own_keys.get(&dir).copied().unwrap_or_else(|| {
+                let (key, split) = host_project_key(state, &dir, Some((row.at, &row.host.id)));
+                *group_map.entry(key).or_insert_with_key(|key| {
+                    projects.push(new_group(&dir, key, split, row.ws.effective_project_name()));
+                    projects.len() - 1
+                })
             });
             projects[idx].others.push(at);
             *members.entry(dir).or_default().entry(row.at).or_default() += 1;
         }
         if include_empty {
             for (at, host, prj) in state.host_empty_projects() {
-                let dir = home_relative_key(&normalize_folder_path_cow(&prj.project_root_path)).into_owned();
+                let dir = project_folder(&prj.project_root_path).into_owned();
                 if dir.is_empty() || focus.is_some_and(|set| !set.members.contains(&prj.project_id)) {
                     continue;
                 }
@@ -1042,25 +1058,37 @@ impl SidebarTree {
         }
         if let Some((at, _)) = current.filter(|_| !members.is_empty()) {
             for proj in projects.iter().filter(|proj| !proj.root.is_empty()) {
-                if let Some(hosts) = members.get_mut(&proj.norm_dir) {
+                if let Some(hosts) = members.get_mut(&proj.shared_dir) {
                     *hosts.entry(at).or_default() += proj.item_ids.len();
                 }
             }
         }
+        // A search knows only the hosts of its matches, which are no choice.
+        let everywhere = if include_empty { hosts_by_folder(state) } else { members.clone() };
+        let links = state.linked_projects();
         for proj in &mut projects {
-            let hosts = members.get(&proj.norm_dir);
+            let hosts = members.get(&proj.shared_dir);
             proj.home = proj.split.or_else(|| {
                 let Some(hosts) = hosts else { return current.map(|(at, _)| at) };
-                let is_joined = |at: &&usize| host_project_key(state, &proj.norm_dir, Some((**at, &state.config.hosts[**at].id))).1.is_none();
+                let is_joined = |at: &&usize| host_project_key(state, &proj.shared_dir, Some((**at, &state.config.hosts[**at].id))).1.is_none();
                 let mut joined = hosts.keys().filter(is_joined);
                 joined.next().copied().filter(|_| joined.next().is_none())
             });
-            let Some(hosts) = hosts.filter(|hosts| hosts.len() > 1) else { continue };
-            proj.hosts = hosts.iter().map(|(&at, &count)| {
-                let host = &state.config.hosts[at];
-                let joined = host_project_key(state, &proj.norm_dir, Some((at, &host.id))).1.is_none();
-                ProjectHost { id: host.id.clone(), label: host.label.clone(), count, joined }
+            let Some(hosts) = everywhere.get(&proj.shared_dir).filter(|hosts| hosts.len() > 1) else { continue };
+            let host = |at: usize| &state.config.hosts[at];
+            let shown = |at: usize| state.shows_host(host(at));
+            let base = current.map(|(at, _)| at).filter(|at| hosts.contains_key(at) && shown(*at))
+                .or_else(|| hosts.keys().copied().find(|&at| shown(at)));
+            let Some(base) = base else { continue };
+            let split = state.config.sidebar.split_projects.get(&proj.shared_dir).filter(|_| state.combines_hosts());
+            let is_split = |at: usize| split.is_some_and(|ids| ids.contains(&host(at).id));
+            let linked = links.iter().find(|(dir, _)| *dir == proj.shared_dir).map(|(_, ids)| *ids);
+            proj.hosts = hosts.iter().filter(|&(&at, _)| at != base).map(|(&at, &count)| {
+                let host = host(at);
+                let is_listed = shown(at) || linked.is_some_and(|ids| ids.contains(&host.id));
+                ProjectHost { id: host.id.clone(), label: host.label.clone(), count, joined: is_listed && !is_split(at) && !is_split(base) }
             }).collect();
+            proj.base = (include_empty && proj.split == is_split(base).then_some(base)).then(|| host(base).id.clone());
         }
 
         projects.sort_by(|a, b| {
@@ -1177,7 +1205,12 @@ impl SidebarTree {
                     hosts: if proj.hosts.is_empty() {
                         ProjectHosts::default()
                     } else {
-                        ProjectHosts { key: proj.norm_dir.clone(), hosts: proj.hosts.clone(), only: only.unwrap_or_default() }
+                        ProjectHosts {
+                            key: proj.shared_dir.clone(),
+                            hosts: if proj.base.is_some() { proj.hosts.clone() } else { Vec::new() },
+                            base: proj.base.clone().unwrap_or_default(),
+                            only: only.unwrap_or_default(),
+                        }
                     },
                     collapse_key: proj.collapse_key.clone(),
                     label: proj.label.clone(),
@@ -1798,6 +1831,7 @@ impl SidebarTree {
                         .map(normalize_folder_path),
                     scope,
                     root: String::new(),
+                    shared_dir: String::new(),
                     norm_dir,
                     collapse_key,
                     item_ids: vec![id],
@@ -1805,6 +1839,7 @@ impl SidebarTree {
                     split: None,
                     home: None,
                     hosts: Vec::new(),
+                    base: None,
                 });
             }
         }
@@ -1984,10 +2019,59 @@ fn home_relative_key(dir: &str) -> Cow<'_, str> {
 
 /// What a project goes by: its folder, which the combined list shares between hosts.
 fn project_dir<'a>(state: &AppState, root: &'a str) -> Cow<'a, str> {
-    let Some(rest) = below_home(root).filter(|_| state.combines_hosts()) else { return Cow::Borrowed(root) };
+    if state.combines_hosts() { shared_folder(state, root) } else { Cow::Borrowed(root) }
+}
+
+/// The folder of a project on another host, by the name that it has on all of them.
+pub(crate) fn project_folder(root: &str) -> Cow<'_, str> {
+    match normalize_folder_path_cow(root) {
+        Cow::Borrowed(root) => home_relative_key(root),
+        Cow::Owned(root) => Cow::Owned(home_relative_key(&root).into_owned()),
+    }
+}
+
+/// The folder `root` of a project on the open host, by the name that it has on all hosts.
+pub(crate) fn shared_folder<'a>(state: &AppState, root: &'a str) -> Cow<'a, str> {
+    let root = normalize_folder_path_cow(root);
+    let Some(rest) = below_home(&root).filter(|_| state.has_other_hosts()) else { return root };
     // Two users of the open host can have a folder of that name. Their projects stay apart.
-    let is_taken = state.project_by_root.keys().any(|other| other != root && below_home(other) == Some(rest));
-    if is_taken { Cow::Borrowed(root) } else { home_relative_key(root) }
+    let is_taken = state.project_by_root.keys().any(|other| *other != root && below_home(other) == Some(rest));
+    if is_taken { root } else { Cow::Owned(format!("~/{rest}")) }
+}
+
+/// The number of workspaces of each host in a project, by its folder.
+fn hosts_by_folder(state: &AppState) -> HashMap<String, BTreeMap<usize, usize>> {
+    let mut folders: HashMap<String, BTreeMap<usize, usize>> = HashMap::new();
+    if !state.has_other_hosts() {
+        return folders;
+    }
+    let mut add = |dir: Cow<'_, str>, at: usize, count: usize| {
+        if !dir.is_empty() {
+            *folders.entry(dir.into_owned()).or_default().entry(at).or_default() += count;
+        }
+    };
+    if let Some((at, _)) = state.current_host() {
+        // Most workspaces share their folder with others.
+        let mut own: HashMap<&str, usize> = HashMap::new();
+        for ws in state.workspaces.values().filter(|ws| !state.is_internal_manager_workspace(&ws.id)) {
+            *own.entry(ws.project_root_path.as_deref().unwrap_or_default()).or_default() += 1;
+        }
+        for (root, count) in own {
+            add(shared_folder(state, root), at, count);
+        }
+        for project in state.empty_projects.iter().filter(|project| !state.is_internal_manager_project(project)) {
+            add(shared_folder(state, &project.project_root_path), at, 0);
+        }
+    }
+    for (at, _, feed) in state.feeds() {
+        for ws in feed.workspaces.values().filter(|ws| !crate::state::workspaces::is_manager_directory(ws.directory())) {
+            add(project_folder(ws.project_root_path.as_deref().unwrap_or_default()), at, 1);
+        }
+        for project in feed.empty_projects.iter().filter(|project| !state.is_internal_manager_project(project)) {
+            add(project_folder(&project.project_root_path), at, 0);
+        }
+    }
+    folders
 }
 
 /// The main workspace of each project: the one in the project's own folder that is named main or
@@ -2214,6 +2298,8 @@ pub(crate) struct ProjectGroup<T> {
     scope: String,
     /// The folder on the open host, if it has the project.
     root: String,
+    /// The folder that joins it with the same project on other hosts.
+    shared_dir: String,
     norm_dir: String,
     collapse_key: String,
     pub(crate) item_ids: Vec<T>,
@@ -2223,7 +2309,10 @@ pub(crate) struct ProjectGroup<T> {
     split: Option<usize>,
     /// The place of its host, if it is on one only.
     home: Option<usize>,
+    /// The other hosts that have it, whether they are listed or not.
     hosts: Vec<ProjectHost>,
+    /// The ID of the host that they are added to, in the group of that host.
+    base: Option<String>,
 }
 
 pub(crate) struct WorkspaceProjects<T> {
@@ -2806,6 +2895,57 @@ mod tests {
     }
 
     #[test]
+    fn a_host_adds_to_one_project_without_being_listed() {
+        let mut state = two_hosts();
+        state.config.sidebar.all_hosts = false;
+        let header = |state: &AppState| {
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(state, true);
+            let header = tree.rows().iter().find_map(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { hosts, collapse_key, .. } => Some((hosts.clone(), collapse_key.clone())),
+                _ => None,
+            });
+            (header.expect("the header of gust"), tree.total_workspaces())
+        };
+        let ((hosts, key), total) = header(&state);
+        assert_eq!((hosts.key.as_str(), hosts.base.as_str(), total), ("~/gust", "here", 3));
+        assert!(matches!(&hosts.hosts[..], [ProjectHost { id, count: 2, joined: false, .. }] if id == "x570"));
+
+        // Only this project gets rows, and the keys that its order and fold go by stay.
+        state.link_project("~/gust", "here", &[("x570".into(), true)]);
+        assert_eq!(outline(&state), ["# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "# Solo 1", " Main"]);
+        let ((hosts, linked_key), total) = header(&state);
+        assert_eq!((hosts.hosts[0].joined, linked_key, total), (true, key, 5));
+
+        // A workspace that is opened there keeps the list, with its rows from the other side.
+        let before = outline(&state);
+        state.open_host_workspace("x570".into(), "b".into(), &egui::Context::default());
+        assert_eq!((state.daemon_url.as_str(), outline(&state)), (FAR, before.clone()));
+        let feed = state.directories.feeds.remove("x570").unwrap();
+        state.workspaces = feed.workspaces.into();
+        state.rebuild_sorted_workspaces();
+        assert_eq!(outline(&state), before);
+        assert_eq!(header(&state).1, 5);
+
+        state.link_project("~/gust", "here", &[("x570".into(), false)]);
+        assert!(state.config.sidebar.linked_projects.is_empty());
+        assert_eq!(outline(&state), ["# gust 2", " Cache", " Docs", "# Solo 1", " Main"]);
+
+        // Without the project on a listed host there is nothing to add to.
+        state.link_project("~/gust", "here", &[("x570".into(), true)]);
+        state.directories.feeds.get_mut("here").unwrap().workspaces.retain(|id, _| !id.starts_with("gust"));
+        assert_eq!(outline(&state), ["# Solo 1", " Main"]);
+    }
+
+    #[test]
+    fn a_windows_folder_joins_the_same_project() {
+        let state = two_hosts();
+        assert_eq!(shared_folder(&state, "C:\\Users\\u\\gust\\"), "~/gust");
+        assert_eq!(project_folder("C:\\Users\\u\\gust\\"), "~/gust");
+        assert_eq!(shared_folder(&state, "D:\\gust"), "D:/gust");
+    }
+
+    #[test]
     fn a_project_moves_past_one_that_only_another_host_has() {
         let mut state = two_hosts();
         let order = |state: &AppState| outline(state).into_iter().filter(|row| !row.starts_with(' ')).collect::<Vec<_>>();
@@ -2833,28 +2973,29 @@ mod tests {
             tree.ensure_fresh(state, true);
             let joined = |hosts: &ProjectHosts| hosts.hosts.iter().map(|host| (host.label.clone(), host.count, host.joined)).collect::<Vec<_>>();
             tree.rows().iter().filter_map(|row| match &row.kind {
-                SidebarRowKind::GroupHeader { hosts, project_root, .. } if !hosts.hosts.is_empty() => Some((hosts.only.clone(), joined(hosts), project_root.is_some())),
+                SidebarRowKind::GroupHeader { hosts, project_root, .. } if !hosts.key.is_empty() => Some((hosts.only.clone(), joined(hosts), project_root.is_some())),
                 _ => None,
             }).collect::<Vec<_>>()
         };
-        let all = |x570, here, nas| vec![("x570".to_owned(), 2, x570), ("here".to_owned(), 2, here), ("nas".to_owned(), 1, nas)];
+        // The other hosts, for the header of the open one.
+        let others = |x570, nas| vec![("x570".to_owned(), 2, x570), ("nas".to_owned(), 1, nas)];
         let whole = outline(&state);
         assert_eq!(whole, [
             "# gust 1", " Main · x570", "# gust 5", " Arena · x570", " Pings · x570", " Cache", " Docs", " Bench · nas", "# Solo 1", " Main",
         ]);
-        assert_eq!(headers(&state), [(String::new(), all(true, true, true), true)]);
+        assert_eq!(headers(&state), [(String::new(), others(true, true), true)]);
 
         let split = |state: &mut AppState, ids: &[&str]| {
             let ids = ids.iter().map(|id| (*id).to_owned()).collect();
             state.config.sidebar.split_projects = [("~/gust".to_owned(), ids)].into();
         };
-        // One workspace is enough for a header, which has the way back. Its rows need no host.
+        // One workspace is enough for a header, which names the host. Its rows need none.
         split(&mut state, &["nas"]);
         assert_eq!(outline(&state), [
             "# gust 1", " Main · x570", "# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "# gust 1", " Bench", "# Solo 1", " Main",
         ]);
         assert_eq!(headers(&state), [
-            (String::new(), all(true, true, false), true), ("nas".into(), all(true, true, false), false),
+            (String::new(), others(true, false), true), ("nas".into(), Vec::new(), false),
         ]);
 
         // Each part folds by itself, and keeps its place when its host is opened.
@@ -2862,7 +3003,9 @@ mod tests {
         split(&mut state, &["nas", "x570", "here"]);
         let apart = outline(&state);
         assert_eq!(apart, ["# gust 1", " Main · x570", "# gust 2", " Arena", "# gust 2", " Cache", " Docs", "# gust 1", " Bench", "# Solo 1", " Main"]);
-        assert_eq!(headers(&state).iter().map(|(only, ..)| only.as_str()).collect::<Vec<_>>(), ["x570", "here", "nas"]);
+        assert_eq!(headers(&state), [
+            ("x570".into(), Vec::new(), false), ("here".into(), others(false, false), true), ("nas".into(), Vec::new(), false),
+        ]);
         state.connect_to("ws://nas.test/ws".into(), None);
         assert_eq!(outline(&state), apart);
         let feed = state.directories.feeds.remove("nas").unwrap();

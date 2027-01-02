@@ -22,21 +22,24 @@ Agents of Bug reports work only on this computer. While the window is at another
 
 ## List several computers together
 
-With two or more saved hosts, open the selector above the workspace list and choose **All hosts**. The list then has the
-workspaces of every computer, with the same grouping, sorting and search as those of one. Related workspaces are not
-bundled there.
+With two or more saved hosts, a chip for each computer is above the workspace list. Click a chip to show or hide the
+projects of that computer. The list then has the workspaces of every chosen computer, with the same grouping, sorting and
+search as those of one. **Group similar names** has no effect while several computers are
+shown.
 
+- **Open computer:** its chip says **Open**. If you hide it, another shown computer opens. One computer always stays shown.
+- **Many computers:** chips take up to two lines. The last one, such as **+7**, lists all computers. Click a check box to
+  show or hide one, a name to show only that one, or **All hosts**.
 - **Projects:** a folder with the same path on several computers is one project. Paths are compared below the home
   folder, so `/home/ana/code/app` and `/Users/ana/code/app` are both `~/code/app`.
-- **Hosts of a project:** point at a project that is on several computers and click the link button. Clear the check mark
-  of a computer to give it a header of its own, or use **Split all** and **Join all**. This changes only that project.
+- **Link one project:** a project that other computers also have has a chain button. A gray chain with `6` means it is on
+  6 other computers, a green one with `2/6` that 2 of them are linked. Click it and check the computers whose workspaces
+  belong under this project. This changes only that project, and works while the list shows one computer.
 - **Names:** rows from another computer carry its name, or the header above them does. Click one to open the workspace on that computer.
-- **Choice of computers:** under **Shown together**, clear the check mark of a computer to leave it out. This also closes
-  its connection, unless you opened that computer before in this window.
 - **Actions:** archive, pin, rename and the `+` of a project work on the open computer. Open a workspace of another
   computer first to change it. **Ctrl+1** to **Ctrl+9** open the workspaces of the open computer.
 
-Choose one computer in the selector to return to its own list.
+Hexu stays connected to every saved computer, also to hidden ones, to know which projects they have.
 
 If a computer shows **Sign in** above the list, select it and enter its daemon password in the prompt.
 Hexu remembers that sign-in for the current window.

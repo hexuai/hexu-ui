@@ -2931,28 +2931,7 @@ pub fn toggle_pill(
     let sense = if clickable { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ui_row(CONTROL_HEIGHT)), sense);
     let hot = clickable && (resp.hovered() || resp.has_focus());
-    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
-    let mut ink = None;
-    if p.macos9 {
-        macos9::button(ui.painter(), rect, &resp, false, on);
-    } else if let Some(station) = p.workstation {
-        ink = station.button(ui.painter(), rect, &resp, false, on);
-    } else if p.win2k {
-        paint_tool_button(ui, rect, hot, on, false);
-    } else if p.winxp {
-        winxp::paint_button(ui.painter(), rect, XpButtonKind::Toolbar, hot, on, resp.has_focus(), on);
-    } else {
-        if on {
-            ui.painter().rect(
-                rect,
-                radius,
-                p.accent_bright.gamma_multiply(0.16),
-                Stroke::new(1.0, p.accent_bright),
-                StrokeKind::Inside,
-            );
-        }
-        paint_hover(ui, p, resp.id, rect, radius, hot);
-    }
+    let ink = paint_pill_face(ui, p, rect, &resp, on, hot);
     let color = if on || hot || p.is_square() {
         ink.unwrap_or(p.foreground)
     } else if clickable {
@@ -2969,6 +2948,32 @@ pub fn toggle_pill(
     }
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, clickable && ui.is_enabled(), on, tip));
     tooltip(resp, p, tip, None)
+}
+
+/// The background of a [`toggle_pill`]. Returns the color of text on it, if the theme has one for it.
+pub fn paint_pill_face(ui: &Ui, p: &Palette, rect: Rect, resp: &Response, on: bool, hot: bool) -> Option<Color32> {
+    let radius = CornerRadius::same((rect.height() * 0.5) as u8);
+    if p.macos9 {
+        macos9::button(ui.painter(), rect, resp, false, on);
+    } else if let Some(station) = p.workstation {
+        return station.button(ui.painter(), rect, resp, false, on);
+    } else if p.win2k {
+        paint_tool_button(ui, rect, hot, on, false);
+    } else if p.winxp {
+        winxp::paint_button(ui.painter(), rect, XpButtonKind::Toolbar, hot, on, resp.has_focus(), on);
+    } else {
+        if on {
+            ui.painter().rect(
+                rect,
+                radius,
+                p.accent_bright.gamma_multiply(0.16),
+                Stroke::new(1.0, p.accent_bright),
+                StrokeKind::Inside,
+            );
+        }
+        paint_hover(ui, p, resp.id, rect, radius, hot);
+    }
+    None
 }
 
 /// Gives the scroll bar of a menu room of its own, as a floating one would cover check marks.

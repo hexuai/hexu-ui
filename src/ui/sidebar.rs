@@ -92,8 +92,8 @@ struct ListActions {
     open_workspace: Option<String>,
     /// The IDs of a saved host and of a workspace there.
     open_host_workspace: Option<(String, String)>,
-    /// A project by its joined folder, and which of its hosts to set apart or to join. None joins all.
-    split_hosts: Option<(String, Vec<(String, bool)>)>,
+    /// The folder and the host of a project, and which other hosts add their workspaces to it.
+    link_hosts: Option<(String, String, Vec<(String, bool)>)>,
     open_agent: Option<String>,
     open_provider_subagent: Option<(String, String)>,
     archive_provider_subagent: Option<(String, String)>,
@@ -317,7 +317,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         #[cfg(not(target_arch = "wasm32"))]
         if state.config.hosts.len() > 1 {
-            hosts::selector(ui, state, &p);
+            hosts::chips(ui, state, &p);
         }
         pane::row(ui, part("list_header"), |ui| {
             show_list_header(ui, state, tree, &p, full_width);
@@ -2651,8 +2651,9 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     let focus = state.active_focus_set();
     let count = match focus.filter(|_| state.sidebar_filter.trim().is_empty()) {
         Some(set) => {
+            let own = state.own_listing();
             let matching = state.workspaces.values()
-                .filter(|ws| state.lists_current_host() && !state.is_internal_manager_workspace(&ws.id))
+                .filter(|ws| !state.is_internal_manager_workspace(&ws.id) && state.lists_workspace(&own, ws))
                 .chain(state.host_workspaces().map(|row| row.ws))
                 .filter(|ws| set.holds(ws))
                 .count();
@@ -3278,7 +3279,7 @@ fn apply_actions(
         state.select_workspace(id);
     }
     if let Some((host, workspace_id)) = actions.open_host_workspace {
-        state.handle_deep_link(crate::deep_link::DeepLink::Workspace { host: Some(host), workspace_id }, ctx);
+        state.open_host_workspace(host, workspace_id, ctx);
     }
     if let Some((parent_id, sub_id)) = actions.open_provider_subagent {
         state.open_provider_subagent(parent_id, sub_id);
@@ -3345,24 +3346,9 @@ fn apply_actions(
         }
         tree.mark_dirty();
     }
-    if let Some((project, hosts)) = actions.split_hosts {
-        let split = state.config.sidebar.split_projects.entry(project.clone()).or_default();
-        if hosts.is_empty() {
-            split.clear();
-        }
-        for (host, apart) in hosts {
-            if apart {
-                split.insert(host);
-            } else {
-                split.remove(&host);
-            }
-        }
-        if split.is_empty() {
-            state.config.sidebar.split_projects.remove(&project);
-        }
-        state.config.save();
+    if let Some((dir, base, hosts)) = actions.link_hosts {
+        state.link_project(&dir, &base, &hosts);
         tree.mark_dirty();
-        state.changes.pane(Pane::Sidebar);
         ctx.request_repaint();
     }
     if let Some((set, member)) = actions.toggle_focus {
@@ -3472,20 +3458,19 @@ fn draw_row(
                 left = slot.left() + TEXT_COLUMN_X + indent;
             }
             let step = if compact { 22.0 } else { 28.0 };
-            let plus_w = if project_root.is_none() { 0.0 } else if reorder.is_some() { 2.0 * step } else { step };
-            // It stays there unseen, so that the keyboard gets to it.
+            let plus_w: f32 = if project_root.is_none() { 0.0 } else if reorder.is_some() { 2.0 * step } else { step };
+            // It keeps its place when the buttons beside it come and go.
             #[cfg(not(target_arch = "wasm32"))]
-            let hosts_w = if shared.hosts.is_empty() {
-                0.0
-            } else {
-                let at = Pos2::new(slot.right() - ROW_INSET_X - plus_w, cy);
-                hosts::join_button(ui, p, at, hosts_id, label, shared, hot, actions)
-            };
+            let hosts_left = (!shared.hosts.is_empty()).then(|| {
+                let count_w = cached_no_wrap_galley(ui.painter(), count_label, ui_font(Weight::Regular, 11.0), egui::Color32::PLACEHOLDER).size().x;
+                let beside = plus_w.max(count_w + 2.0 * (TRAILING_X - ROW_INSET_X));
+                hosts::link_button(ui, p, Pos2::new(slot.right() - ROW_INSET_X - beside, cy), hosts_id, label, shared, actions)
+            });
             #[cfg(target_arch = "wasm32")]
-            let hosts_w = 0.0;
+            let hosts_left: Option<f32> = None;
             let mut right = slot.right() - TRAILING_X - 8.0;
             let pinned = reorder.as_ref().is_some_and(reorder::Row::pinned_project);
-            if hot && plus_w + hosts_w > 0.0 {
+            if hot && plus_w > 0.0 {
                 right = slot.right() - ROW_INSET_X;
                 if let Some(dir) = project_root {
                     let plus_at = Pos2::new(right - if compact { 11.0 } else { 14.0 }, cy);
@@ -3501,9 +3486,10 @@ fn draw_row(
                         }
                     }
                 }
-                right -= plus_w + hosts_w;
+                right = hosts_left.unwrap_or(right - plus_w);
             } else {
                 right -= paint_trailing_text(ui, p, slot, cy, count_label);
+                right = hosts_left.unwrap_or(right);
                 let busy_sum: f32 = group_busy
                     .and_then(|m| m.get(collapse_key))
                     .copied()

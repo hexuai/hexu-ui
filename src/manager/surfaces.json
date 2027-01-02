@@ -441,7 +441,7 @@
       "copy_branch": "Copies to the clipboard. Manager reads the value itself.",
       "open_dir": "Starts another program on this computer.",
       "open_host_workspace": "The user chooses which computer the window is at.",
-      "split_hosts": "The user chooses which computers share a project in the sidebar.",
+      "link_hosts": "The user chooses which computers share a project in the sidebar.",
       "hovered": "Changes only what this list or menu shows."
     },
     "ui/sidebar::ToolMenuAction": {

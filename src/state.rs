@@ -1246,8 +1246,9 @@ impl AppState {
             .clone()
             .filter(|relay| !relay.is_empty() && relay != &host.ws_url)
             .map(|relay| (relay, host.password.clone()));
-        let password = self.directories.signed_in.get(&host.ws_url).or(host.password.as_ref());
-        self.connect_to_inner(host.ws_url.clone(), password.cloned());
+        let password = self.directories.signed_in.get(&host.ws_url).or(host.password.as_ref()).cloned();
+        self.list_opened_host(host);
+        self.connect_to_inner(host.ws_url.clone(), password);
     }
 
     fn find_saved_host(&self, query: &str) -> Option<crate::config::SavedHost> {
@@ -1486,11 +1487,6 @@ impl AppState {
 
     fn reconnect_with_layout(&mut self, url: String, password: Option<String>) {
         if url != self.daemon_url {
-            if matches!(self.connection, ConnectionState::Connected(_))
-                && let Some(host) = self.config.hosts.iter().find(|h| directories::current(h, &self.daemon_url))
-            {
-                self.directories.visited.insert(host.id.clone());
-            }
             self.directories.prompt = None;
             self.directories.password.clear();
         }
