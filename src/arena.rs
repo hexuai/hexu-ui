@@ -338,7 +338,7 @@ impl Arena {
         }
     }
 
-    pub fn session(&self, workspace_id: Option<&str>) -> &ArenaSession {
+    pub fn session<'a>(&'a self, workspace_id: Option<&'a str>) -> &'a ArenaSession {
         self.sessions.get(&self.scope(workspace_id)).unwrap_or(&self.empty)
     }
 
