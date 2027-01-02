@@ -1,5 +1,6 @@
 {
   "LOCAL_CONTROLS": {
+    "Agent Office controls": "Search, status filters, camera, audio and floor selection are local viewing preferences. Manager opens agent chats directly.",
     "Composer local shell command": "Direct composer submission runs with the user's local permissions. Manager uses manager_terminal_action for its own terminal work.",
     "Local command output disclosure": "Only the desktop transcript contains the output from the user's local shell.",
     "Compaction notice disclosure": "Expands metadata for the displayed checkpoint in the desktop transcript."
@@ -160,6 +161,7 @@
     "state::ActiveView": {
       "manager_layout_action.split_right": "Cua",
       "manager_plugin_actions.open": "AotPlugin",
+      "manager_views_action.stroll": "Office",
       "manager_views_action.open_file": "FilePreview"
     },
     "ui/command_center::Command": {
@@ -200,7 +202,6 @@
       "manager_views_action.refresh": "Refresh",
       "manager_views_action.setup_wizard": "SetupWizard",
       "manager_views_action.step_workspace": "StepWorkspace",
-      "manager_views_action.stroll": "Stroll",
       "manager_views_action.vibe": "ToggleVibeMode",
       "manager_views_action.yolo_set": "ToggleYoloMode",
       "manager_views_action.zen": "ToggleZen",
@@ -230,7 +231,7 @@
       "manager_views_action.dictation_start": "ToggleDictation",
       "manager_views_action.open_file": "CommandCenterFiles",
       "manager_views_action.open_view": "OpenTasks OpenSettings",
-      "manager_views_action.stroll": "Stroll",
+      "manager_views_action.stroll": "Office",
       "manager_views_action.vibe": "VibeMode",
       "manager_views_action.zen": "ZenMode",
       "manager_workspace_action.create": "NewWorkspace",
@@ -363,7 +364,13 @@
       "CuaDesktopWire": "Passes on the mouse and keyboard of the user.",
       "DownloadArtifact": "Saves a file on this computer.",
       "McpPreview": "Reads configuration files that can hold tokens.",
-      "McpProbe": "Runs the command of an MCP server on the host."
+      "McpProbe": "Runs the command of an MCP server on the host.",
+      "FetchEventsCatalog": "Drives the local Live Events inspector; Manager calls headless daemon RPC events.catalog directly.",
+      "FetchEventsList": "Drives the local Live Events inspector; Manager calls headless daemon RPC events.list directly.",
+      "SubscribeEventsBus": "Drives the local Live Events inspector stream; Manager subscribes via headless daemon RPCs directly.",
+      "UnsubscribeEventsBus": "Releases the local Live Events inspector stream.",
+      "ListInterruptedAgents": "Fetches interrupted sessions for the desktop Restore Bar; headless callers use the agents.listInterrupted daemon RPC directly.",
+      "ResolveInterruptedAgents": "Restoring or dismissing interrupted agent sessions requires explicit user selection in the Restore Bar or a direct authorized daemon RPC."
     },
     "ui/settings::PluginAction": {
       "InstallManager": "Installs Manager, which cannot run before that."
@@ -456,6 +463,7 @@
   },
   "PAGE_CONTROLS": {
     "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed, profiler zoom, timeline jump and export stay in the local window.",
+    "ui/activity_inspector::EventsAction": "Live daemon event stream controls stay in the local window. Headless clients and Manager query events.catalog, events.list, and events.subscribe directly over the daemon RPC bus.",
     "ui/activity_inspector::JobAction": "manager_builtin_action lists and stops background jobs.",
     "ui/arena/blind::ViewAction": "manager_views_action arena_launch uses the Arena mode and selected models, arena_inspect masks blind responses, and arena_stop and arena_reset control rounds. The user chooses the mode, edits the model list, reveals identities, votes, requests synthesis and manages local ratings.",
     "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",
@@ -511,6 +519,7 @@
     "ui/timeline::TimelineAction": "manager_views_action timeline_jump and timeline_fork. The rest are requests, which are checked.",
     "ui/timeline_tasks::CardMenuAction": "manager_set_setting and manager_views_action open_view.",
     "ui/timeline_tasks::KanbanAction": "manager_agent_manage and manager_inbox_action.",
+    "ui/vibe::VibeView": "The context menu lets the user choose whether the Vibe view changes the window fullscreen state.",
     "ui/vibe::VoiceCommand": "Spoken commands of the user. manager_views_action vibe_options.",
     "ui/visual_ask/model::WidgetAction": "The user answers a Visual Ask.",
     "ui/work_cards::Action": "manager_views_action open_view opens Tasks. The Kanban plugin provides workspace and card reads. Board selection, interactive forms, drag and drop, and acting as the workspace user stay with the user.",

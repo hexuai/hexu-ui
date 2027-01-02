@@ -1,21 +1,40 @@
 //! Embedding API of the iOS app, which is a separate repository. The app implements [`Host`].
 
 use crate::native_app::{HexuApp, StartupPreload};
-use crate::{config::AppConfig, connection::Connection, state::AppState};
+use crate::{
+    config::AppConfig,
+    connection::Connection,
+    state::{AppState, ConnectionState},
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ffi::c_void,
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
+
+/// Connection status codes matching `hexu-endpoint-api` and `Bridge.h`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ConnectionStatus {
+    Idle = 0,
+    Connecting = 1,
+    Connected = 2,
+    Failed = 3,
+    Disconnected = 4,
+    Reconnecting = 5,
+    Cancelled = 6,
+}
 
 /// What the UI asks of the app.
 pub trait Host: Send + Sync {
     /// `view` is the `UIView` that the UI draws in. It lives as long as the window.
     fn attach_view(&self, view: *mut c_void);
     fn show_connection(&self);
+    /// Reports connection attempt transitions to the native SwiftUI shell.
+    fn connection_changed(&self, _attempt: u64, _status: ConnectionStatus) {}
     /// Top, left, bottom and right, in points. `None` before the view has a window.
     fn safe_area(&self) -> Option<[f32; 4]>;
     /// UTF-8 text, or an encoded image if `image`.
@@ -32,10 +51,34 @@ pub enum ConnectionKind {
     Direct,
 }
 
+enum PendingAction {
+    Connect {
+        attempt: u64,
+        url: String,
+        password: Option<String>,
+    },
+    Cancel {
+        attempt: u64,
+    },
+}
+
+#[derive(Default)]
+struct ConnectionTracker {
+    pending: Option<PendingAction>,
+    active_attempt: u64,
+    last_status: Option<ConnectionStatus>,
+}
+
 static HOST: OnceLock<Box<dyn Host>> = OnceLock::new();
 static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
-static CONNECTION: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+static TRACKER: Mutex<ConnectionTracker> = Mutex::new(ConnectionTracker {
+    pending: None,
+    active_attempt: 0,
+    last_status: None,
+});
 static KEYBOARD_HEIGHT: AtomicU32 = AtomicU32::new(0);
+static FOREGROUND: AtomicBool = AtomicBool::new(true);
 
 /// Runs the UI on the main thread. Call it once: a later `host` is ignored.
 pub fn run(host: Box<dyn Host>) -> Result<(), String> {
@@ -71,6 +114,7 @@ pub fn run(host: Box<dyn Host>) -> Result<(), String> {
             let _ = CONTEXT.set(cc.egui_ctx.clone());
             let mut app =
                 HexuApp::new(cc, String::new(), None, theme, config, None, preload, false, None);
+            app.state.phone_mode = true;
             app.state.show_left_sidebar = true;
             app.state.show_right_explorer = false;
             if let Ok(handle) = cc.window_handle()
@@ -91,21 +135,67 @@ pub fn connection_kind(url: &str) -> Option<ConnectionKind> {
     Some(if connection.rememberable() { ConnectionKind::Direct } else { ConnectionKind::Pairing })
 }
 
-/// Connects in the next frame. Can be called from any thread.
-pub fn connect(url: String, password: Option<String>) {
-    *CONNECTION.lock().unwrap() = Some((url, password));
+/// Connects in the next frame and returns the monotonic attempt ID. Can be called from any thread.
+pub fn connect(url: String, password: Option<String>) -> u64 {
+    let attempt = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+        tracker.pending = Some(PendingAction::Connect { attempt, url, password });
+    }
+    repaint();
+    attempt
+}
+
+/// Cancels an in-flight connection attempt. Can be called from any thread.
+pub fn cancel_connection(attempt: u64) {
+    if attempt == 0 {
+        return;
+    }
+    let notify_now = {
+        let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(tracker.pending, Some(PendingAction::Connect { attempt: pending, .. }) if pending == attempt) {
+            tracker.pending = None;
+            true
+        } else {
+            tracker.pending = Some(PendingAction::Cancel { attempt });
+            false
+        }
+    };
+    if notify_now {
+        notify_connection(attempt, ConnectionStatus::Cancelled);
+    }
     repaint();
 }
 
 /// `height` is the part of the view that the keyboard covers, in points.
 pub fn set_keyboard_height(height: f32) {
-    KEYBOARD_HEIGHT.store(height.to_bits(), Ordering::Relaxed);
+    let clamped = if height.is_finite() { height.max(0.0) } else { 0.0 };
+    KEYBOARD_HEIGHT.store(clamped.to_bits(), Ordering::Relaxed);
     repaint();
 }
 
+/// Updates whether the iOS scene is active in the foreground so backgrounding avoids idle redraws.
+pub fn set_foreground(active: bool) {
+    FOREGROUND.store(active, Ordering::Relaxed);
+    if !active {
+        KEYBOARD_HEIGHT.store(0.0_f32.to_bits(), Ordering::Relaxed);
+    } else {
+        repaint();
+    }
+}
+
 fn repaint() {
+    if !FOREGROUND.load(Ordering::Relaxed) {
+        return;
+    }
     if let Some(ctx) = CONTEXT.get() {
         ctx.request_repaint();
+    }
+}
+
+fn notify_connection(attempt: u64, status: ConnectionStatus) {
+    if let Some(host) = HOST.get() {
+        host.connection_changed(attempt, status);
     }
 }
 
@@ -116,10 +206,72 @@ pub(crate) fn show_connection() {
 }
 
 pub(crate) fn poll(state: &mut AppState) {
-    let connection = CONNECTION.lock().unwrap().take();
-    if let Some((url, password)) = connection {
-        state.connect_to(url, password);
-        state.show_left_sidebar = true;
+    let (action, active_attempt, last_status) = {
+        let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+        let action = tracker.pending.take();
+        (action, tracker.active_attempt, tracker.last_status)
+    };
+
+    if let Some(action) = action {
+        match action {
+            PendingAction::Connect { attempt, url, password } => {
+                {
+                    let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+                    tracker.active_attempt = attempt;
+                    tracker.last_status = Some(ConnectionStatus::Connecting);
+                }
+                state.connect_to(url, password);
+                state.show_left_sidebar = true;
+                state.show_right_explorer = false;
+                notify_connection(attempt, ConnectionStatus::Connecting);
+                return;
+            }
+            PendingAction::Cancel { attempt } => {
+                if attempt == active_attempt && active_attempt != 0 {
+                    {
+                        let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+                        tracker.active_attempt = 0;
+                        tracker.last_status = Some(ConnectionStatus::Cancelled);
+                    }
+                    state.connect_to(String::new(), None);
+                    state.show_left_sidebar = true;
+                    state.show_right_explorer = false;
+                    notify_connection(attempt, ConnectionStatus::Cancelled);
+                    return;
+                }
+            }
+        }
+    }
+
+    if active_attempt == 0 {
+        return;
+    }
+
+    let next_status = match &state.connection {
+        ConnectionState::Connected(_) => Some(ConnectionStatus::Connected),
+        ConnectionState::Connecting(_) => Some(if last_status == Some(ConnectionStatus::Connected) {
+            ConnectionStatus::Reconnecting
+        } else {
+            ConnectionStatus::Connecting
+        }),
+        ConnectionState::Disconnected(_) => Some(if last_status == Some(ConnectionStatus::Connected) {
+            ConnectionStatus::Disconnected
+        } else {
+            ConnectionStatus::Failed
+        }),
+    };
+
+    if let Some(status) = next_status
+        && Some(status) != last_status
+    {
+        {
+            let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+            tracker.last_status = Some(status);
+            if matches!(status, ConnectionStatus::Failed) {
+                tracker.active_attempt = 0;
+            }
+        }
+        notify_connection(active_attempt, status);
     }
 }
 

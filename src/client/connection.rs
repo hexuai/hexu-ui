@@ -416,6 +416,13 @@ pub(super) async fn run_connection(link: &mut Link) -> Exit {
                                 emit(&event_tx, &egui_ctx, DaemonEvent::ErrorBanner(message.into()));
                                 continue;
                             }
+                            if matches!(
+                                cmd,
+                                UiCommand::ListInterruptedAgents | UiCommand::ResolveInterruptedAgents { .. }
+                            ) && !requests.interrupted_sessions
+                            {
+                                continue;
+                            }
                             let images = match &mut cmd {
                                 UiCommand::SendMessage { images, .. } => Some(images),
                                 UiCommand::SwitchProvider(params) => Some(&mut params.images),

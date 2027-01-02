@@ -38,6 +38,7 @@ mod diff_cache;
 mod diff_highlight;
 mod diff_stream;
 mod display;
+mod e2e;
 mod file_dialog;
 #[cfg(target_os = "linux")]
 mod flatpak_portal;
@@ -320,6 +321,8 @@ pub(crate) struct HexuApp {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tabbar: Option<tabbar::Server>,
     deep_link_server: Option<deep_link::Server>,
+    #[cfg(not(target_os = "ios"))]
+    e2e_bridge: Option<e2e::Bridge>,
     pub(crate) state: AppState,
     ctx: egui::Context,
     /// `None` if no session storage path exists.
@@ -512,6 +515,8 @@ impl HexuApp {
                     .map_err(|err| log::debug!("could not start deep-link listener: {err}"))
                     .ok()
             },
+            #[cfg(not(target_os = "ios"))]
+            e2e_bridge: e2e::Bridge::start_from_env(cc.egui_ctx.clone()),
             state,
             ctx: cc.egui_ctx.clone(),
             session,
@@ -535,6 +540,9 @@ impl HexuApp {
     }
 
     fn is_scripted(&self) -> bool {
+        if e2e::is_active() {
+            return true;
+        }
         #[cfg(feature = "bench")]
         {
             self.script.is_some()
@@ -780,6 +788,10 @@ impl eframe::App for HexuApp {
                 self.state.handle_deep_link(link, ctx);
             }
         }
+        #[cfg(not(target_os = "ios"))]
+        if let Some(bridge) = &self.e2e_bridge {
+            bridge.poll(ctx, &mut self.state);
+        }
         for link in deep_link::drain_platform_incoming(ctx) {
             self.state.handle_deep_link(link, ctx);
         }
@@ -836,7 +848,13 @@ impl eframe::App for HexuApp {
             ui::render_app(&mut content, &mut self.state);
         }
         #[cfg(not(target_os = "ios"))]
-        ui::render_app(ui, &mut self.state);
+        {
+            e2e::begin_frame();
+            ui::render_app(ui, &mut self.state);
+            if let Some(bridge) = &self.e2e_bridge {
+                bridge.poll(&self.ctx, &mut self.state);
+            }
+        }
         // Sync after UI runs so VSync, Max FPS, and CUA low-latency swapchain depth apply on this frame.
         self.state.sync_max_fps(&self.ctx);
         let cua_low_latency = self
@@ -903,6 +921,7 @@ impl eframe::App for HexuApp {
         dictation::flush_output_mute();
         self.state.shutdown_browser();
         self.wayland_dnd_guard = None;
+        pane::shutdown();
         if self.bench_startup {
             startup_perf::mark("first_frame_swapped_exit");
             startup_perf::report_once();
@@ -1564,7 +1583,8 @@ fn run_headless_bench(bench_theme: ThemeKind) {
 
 /// Whether this process is steered by `HEXU_UI_SCRIPT` (benchmarks and PGO sessions).
 fn is_scripted_env() -> bool {
-    cfg!(feature = "bench") && std::env::var_os("HEXU_UI_SCRIPT").is_some()
+    std::env::var_os("HEXU_UI_E2E_PORT").is_some()
+        || (cfg!(feature = "bench") && std::env::var_os("HEXU_UI_SCRIPT").is_some())
 }
 
 /// Self-updates and rollback guards stay off during startup benchmarks and scripted sessions so

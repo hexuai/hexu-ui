@@ -174,6 +174,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         h.finish()
     };
     let mut body = |ui: &mut Ui| {
+        crate::e2e::record_rect("sidebar", ui.max_rect());
         let home_dx = normal_left - ui.max_rect().left();
         if !full_width {
             state.left_sidebar_width = ui.max_rect().width() + 1.0;
@@ -1643,6 +1644,7 @@ const fn page_plugin_id(page: Page) -> &'static str {
         Page::Tasks => "tasks",
         Page::Schedules => "hexu-ui-schedules",
         Page::AgentGraph => "hexu-ui-agent-graph",
+        Page::Office => "office",
         Page::Arena => "hexu-ui-agent-arena",
         Page::Spydr => "hive",
         Page::Processes => "hexu-ui-resources",
@@ -1891,7 +1893,7 @@ fn show_nav_menu(
                             action = Some(ToolMenuAction::GraphSetFlat(!ms.graph_flat));
                         }
                     }
-                    Page::Map | Page::VisualAsk => {}
+                    Page::Map | Page::VisualAsk | Page::Office => {}
                     Page::Processes => {
                         let refresh_row = MenuRow {
                             icon: Some(Icon::RefreshCw),
@@ -2273,6 +2275,7 @@ fn page_detail(state: &AppState, page: Page, trailing: usize) -> (NavFigure, &'s
             }
         }
         Page::VisualAsk => (count(state.visual_ask.pending_queue.len()), "Interactive visual prompts · Pending visual asks"),
+        Page::Office => (count(0), "See agents at work and open their chats"),
         Page::AgentGraph => (count(0), "Explore agents, projects and messages in 2D or 3D"),
         Page::Processes => {
             let usage = if state.sees_processes() {
@@ -6776,7 +6779,7 @@ mod tests {
         choose(&mut state, "Clipboard sync", &["Clipboard sync settings"], "Pause clipboard sync");
         assert!(state.clipboard_sync.paused);
 
-        choose(&mut state, "Vibe Mode", &[], "Start Vibe Mode");
+        choose(&mut state, "Vibe Mode", &[], "Start Vibe Mode (Windowed)");
         assert!(state.vibe.active);
         state.exit_vibe_mode(&ctx);
 

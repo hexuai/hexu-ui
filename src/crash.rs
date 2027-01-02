@@ -35,7 +35,7 @@ const MOST_LOG_LINE: usize = 1000;
 const SAME_CRASH: u64 = 3;
 
 /// The pages by the number of their [`crate::state::ActiveView`].
-const PAGES: [&str; 26] = [
+const PAGES: [&str; 27] = [
     "Conversation",
     "NewWorkspace",
     "Tasks",
@@ -49,6 +49,7 @@ const PAGES: [&str; 26] = [
     "AotPlugin",
     "Settings",
     "AgentGraph",
+    "Office",
     "Arena",
     "Spydr",
     "Terminal",

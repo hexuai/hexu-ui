@@ -64,9 +64,7 @@ on exit.
   script support. It checks the loaded conversation, Overview, terminal, and
   plugin-dependent views under Xvfb, takes a screenshot of each checkpoint,
   and verifies exit.
-- Stock Paseo 0.23.2 does not ship Workspace Board. The suite verifies unavailable
-  Board operations and the desktop's Board fallback. Successful posts and pins
-  require a daemon with the Workspace Board plugin.
+- Stock Paseo 0.23.2 does not ship Workspace Board or `features.warmHandover`. The suite verifies unavailable Board operations and the desktop's Board fallback, while client connection tests verify silent fallback from warm handover to standard exponential backoff when `features.warmHandover` is absent. Connectors compile to standard `mcpServers` entries and the Agent Profiler computes strictly from in-memory timeline rows, so both work against unmodified stock Paseo daemons. Successful Board posts and pins require a daemon with the Workspace Board plugin.
 
 The runner reports the exact upstream commit at startup. It prints diagnostics
 on failure and exits nonzero. Run the normal locked tests separately with

@@ -340,6 +340,7 @@ fn page_key(state: &AppState) -> u64 {
     state.yolo_mode.hash(&mut h);
     state.update_ready.hash(&mut h);
     state.update_toast.revision.hash(&mut h);
+    state.interrupted_restore.revision.hash(&mut h);
     state.config.ui_font_size.to_bits().hash(&mut h);
     state.config.code_font_size.to_bits().hash(&mut h);
     state.config.content_font_size.to_bits().hash(&mut h);
@@ -381,7 +382,9 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
         state.pairing.hide();
     }
     arena::release_inactive(ui.ctx(), state);
+    super::restore_bar::show(ui, state, p);
     match state.active_view {
+        ActiveView::Office => super::office::show(ui, state, p),
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Arena => arena::show(ui, state),
@@ -600,6 +603,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                     ActiveView::Settings => show_settings(ui, state, p),
                     ActiveView::AgentGraph
                     | ActiveView::AotPlugin
+                    | ActiveView::Office
                     | ActiveView::Arena
                     | ActiveView::Spydr
                     | ActiveView::NewWorkspace

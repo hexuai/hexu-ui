@@ -28,9 +28,9 @@ pub(in crate::ui) fn show(resp: &egui::Response, state: &mut AppState) {
         let (icon, label) = if state.vibe.active {
             (Icon::Minimize2, "Minimize to orb")
         } else if state.vibe.minimized {
-            (Icon::Maximize2, "Restore Vibe Mode")
+            (Icon::Maximize2, "Restore Vibe Mode (Fullscreen)")
         } else {
-            (Icon::Disc3, "Start Vibe Mode")
+            (Icon::Disc3, "Start Vibe Mode (Fullscreen)")
         };
         let first = menu_row(ui, p, MenuRow { icon: Some(icon), label, ..Default::default() });
         if keyboard {
@@ -40,9 +40,20 @@ pub(in crate::ui) fn show(resp: &egui::Response, state: &mut AppState) {
             if state.vibe.active {
                 state.minimize_vibe_mode(ctx);
             } else {
-                state.enter_vibe_mode(ctx);
+                state.show_vibe_mode(ctx, VibeView::Fullscreen);
             }
             return;
+        }
+        if !state.vibe.active {
+            let label = if state.vibe.minimized {
+                "Restore Vibe Mode (Windowed)"
+            } else {
+                "Start Vibe Mode (Windowed)"
+            };
+            if choice(ui, p, Icon::Disc3, label, false) {
+                state.show_vibe_mode(ctx, VibeView::Windowed);
+                return;
+            }
         }
         options(ui, state, id);
     });
@@ -79,7 +90,7 @@ fn options(ui: &mut Ui, state: &mut AppState, id: Id) {
     menu_separator(ui, p);
     submenu_row(ui, p, Icon::MicVocal, "Voice", |ui| {
         ui.set_width(280.0);
-        crate::ui::widgets::menu_caption(ui, p, "Fullscreen dictation");
+        crate::ui::widgets::menu_caption(ui, p, "Vibe Mode dictation");
         for (hands_free, label) in [(false, "Tap to talk"), (true, "Hands-free (send on pause)")] {
             if choice(ui, p, Icon::MicVocal, label, hands_free == taste.hands_free) {
                 taste.hands_free = hands_free;

@@ -18,6 +18,7 @@ use crate::protocol::{
     build_plugin_disable, build_plugin_enable, build_plugin_list, build_plugin_logs_get,
     build_plugin_reload, build_plugin_remove, build_project_add, build_project_create_directory,
     build_project_github_clone, build_provider_controls_list, build_resources_snapshot_request,
+    build_events_catalog, build_events_list, build_events_subscribe, build_events_unsubscribe,
     build_send_message, build_set_agent_feature_for_provider, build_set_daemon_config,
     build_set_mode_for_provider, build_set_model_for_provider, build_set_thinking_for_provider,
     build_set_workspace_pin, build_speech_local_models_delete, build_speech_local_models_download,
@@ -126,6 +127,19 @@ pub enum UiCommand {
     },
     FetchHostResources {
         include_fs: bool,
+    },
+    FetchEventsCatalog,
+    FetchEventsList {
+        pattern: Option<String>,
+        since_seq: Option<u64>,
+        limit: Option<u32>,
+    },
+    SubscribeEventsBus {
+        pattern: String,
+        since_seq: Option<u64>,
+    },
+    UnsubscribeEventsBus {
+        subscription_id: String,
     },
     SubscribeTimelines {
         agent_ids: Vec<String>,
@@ -282,6 +296,14 @@ pub enum UiCommand {
         request_id: String,
         plugin_id: String,
         operation: crate::protocol::plugin_storage::Operation,
+    },
+    ListInterruptedAgents,
+    ResolveInterruptedAgents {
+        batch_id: Option<String>,
+        restore_ids: Vec<String>,
+        dismiss_ids: Vec<String>,
+        dismiss_all: bool,
+        prompt: Option<String>,
     },
     McpPreview { request_id: String, source: super::mcp::Source },
     McpProbe { request_id: String, preview_id: String, index: usize },
@@ -497,6 +519,9 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
                 request_id, plugin_id, result: None, error: Some(error()),
             })
         }
+        UiCommand::ResolveInterruptedAgents { .. } => {
+            DaemonEvent::InterruptedSessionsResolveFailed(error())
+        }
         UiCommand::ManagerUiState { plugin_id, .. } => DaemonEvent::PluginRpcFailed {
             refresh_usage: false,
             plugin_id,
@@ -614,6 +639,10 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::ReadHistory { .. }
         | UiCommand::ListArchivedAgents { .. }
         | UiCommand::FetchHostResources { .. }
+        | UiCommand::FetchEventsCatalog
+        | UiCommand::FetchEventsList { .. }
+        | UiCommand::SubscribeEventsBus { .. }
+        | UiCommand::UnsubscribeEventsBus { .. }
         | UiCommand::ListProviderSubagents { .. }
         | UiCommand::FetchProviderSubagentTimeline { .. }
         | UiCommand::FetchAgent { .. }
@@ -653,7 +682,8 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::PickFiles
         | UiCommand::PickBoardAvatar
         | UiCommand::Presence(_)
-        | UiCommand::SetActiveWorkspace(_) => return None,
+        | UiCommand::SetActiveWorkspace(_)
+        | UiCommand::ListInterruptedAgents => return None,
     })
 }
 
@@ -689,6 +719,10 @@ pub(crate) fn encode_plugin_storage(
         "pluginId": plugin_id,
         "operation": operation,
     }))
+}
+
+pub(crate) fn encode_interrupted_events_subscription(request_id: &str) -> String {
+    crate::protocol::build_set_event_subscriptions_with_options(request_id, true, false, true)
 }
 
 pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
@@ -881,6 +915,23 @@ pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::PluginStorage { request_id, plugin_id, operation } => {
             Some(encode_plugin_storage(&request_id, &plugin_id, &operation))
         }
+        UiCommand::ListInterruptedAgents => {
+            Some(crate::protocol::build_list_interrupted_agents(&next_req_id("intrlist")))
+        }
+        UiCommand::ResolveInterruptedAgents {
+            batch_id,
+            restore_ids,
+            dismiss_ids,
+            dismiss_all,
+            prompt,
+        } => Some(crate::protocol::build_resolve_interrupted_agents(
+            &next_req_id("intrres"),
+            batch_id.as_deref(),
+            &restore_ids,
+            &dismiss_ids,
+            dismiss_all,
+            prompt.as_deref(),
+        )),
         UiCommand::PluginEnable { plugin_id } => {
             Some(build_plugin_enable(send_id, &plugin_id))
         }
@@ -958,6 +1009,26 @@ pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::FetchHostResources { include_fs } => {
             Some(build_resources_snapshot_request(&next_req_id("res"), include_fs))
         }
+        UiCommand::FetchEventsCatalog => Some(build_events_catalog(&next_req_id("evcat"))),
+        UiCommand::FetchEventsList {
+            pattern,
+            since_seq,
+            limit,
+        } => Some(build_events_list(
+            &next_req_id("evlist"),
+            pattern.as_deref(),
+            since_seq,
+            limit,
+        )),
+        UiCommand::SubscribeEventsBus { pattern, since_seq } => Some(build_events_subscribe(
+            &next_req_id("evsub"),
+            &pattern,
+            since_seq,
+        )),
+        UiCommand::UnsubscribeEventsBus { subscription_id } => Some(build_events_unsubscribe(
+            &next_req_id("evunsub"),
+            &subscription_id,
+        )),
         UiCommand::Reconnect { .. }
         | UiCommand::SetActiveWorkspace(_)
         | UiCommand::ObserveTerminal { .. }

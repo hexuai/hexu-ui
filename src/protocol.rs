@@ -29,6 +29,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub plugin_storage: bool,
     #[serde(default)]
+    pub interrupted_sessions: bool,
+    #[serde(default)]
     pub workspace_board: bool,
     #[serde(default)]
     pub workspace_board_pins: bool,
@@ -114,6 +116,9 @@ pub struct ServerFeatures {
     /// Daemon supports `agent.config.apply.request`.
     #[serde(default)]
     pub agent_config_apply: bool,
+    /// Daemon supports first-class pub/sub event bus (`events.bus` v1 / `events.subscriptions` v1).
+    #[serde(default)]
+    pub events_bus: bool,
     #[serde(default)]
     pub agent_profiles: bool,
     /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
@@ -203,6 +208,137 @@ impl AgentProfile {
 pub const LAUNCH_PROFILE_KEY: &str = "hexu-ui.launchProfile";
 pub const CUA_PROFILE_KEY: &str = "cua-driver.enabled";
 
+/// How the daemon handles agents that were running when it stopped.
+/// Accepts legacy booleans (`false` -> `Off`, `true` -> `Auto`) as well as string modes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResumeOnStartupMode {
+    Off,
+    Prompt,
+    Auto,
+}
+
+impl ResumeOnStartupMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Prompt, Self::Auto];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Prompt => "prompt",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Prompt => "Prompt",
+            Self::Auto => "Auto",
+        }
+    }
+
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub const fn shows_resume_prompt(self) -> bool {
+        matches!(self, Self::Prompt | Self::Auto)
+    }
+
+    pub fn to_patch_value(self, supports_modes: bool) -> Value {
+        if supports_modes {
+            json!(self.as_str())
+        } else {
+            json!(self.is_auto())
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ResumeOnStartupMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ResumeOnStartupMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean or \"off\", \"prompt\", or \"auto\"")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v { ResumeOnStartupMode::Auto } else { ResumeOnStartupMode::Off })
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                match v {
+                    "off" => Ok(ResumeOnStartupMode::Off),
+                    "prompt" => Ok(ResumeOnStartupMode::Prompt),
+                    "auto" => Ok(ResumeOnStartupMode::Auto),
+                    other => Err(E::unknown_variant(other, &["off", "prompt", "auto"])),
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InterruptedSessionStatus {
+    #[default]
+    Interrupted,
+    Restoring,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InterruptedSessionSummary {
+    pub id: String,
+    pub agent_id: String,
+    pub title: Option<String>,
+    pub workspace_id: Option<String>,
+    pub provider: String,
+    pub interrupted_at: String,
+    pub last_turn_summary: Option<String>,
+    pub had_active_goal: bool,
+    pub status: InterruptedSessionStatus,
+}
+
+impl InterruptedSessionSummary {
+    pub fn canonical_id(&self) -> &str {
+        if !self.agent_id.is_empty() {
+            &self.agent_id
+        } else {
+            &self.id
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InterruptedSessionsBatch {
+    pub batch_id: Option<String>,
+    pub interrupted_at: Option<String>,
+    pub sessions: Vec<InterruptedSessionSummary>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResolveInterruptedFailure {
+    pub agent_id: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResolveInterruptedResult {
+    pub batch_id: Option<String>,
+    pub interrupted_at: Option<String>,
+    pub restored_ids: Vec<String>,
+    pub dismissed_ids: Vec<String>,
+    pub failed: Vec<ResolveInterruptedFailure>,
+    pub sessions: Vec<InterruptedSessionSummary>,
+}
+
 /// Daemon settings shown here. Absent fields are omitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -218,7 +354,7 @@ pub struct DaemonConfig {
     pub browser_tools: Option<BrowserToolsSettings>,
     pub auto_archive_after_merge: Option<bool>,
     pub idle_runtime_cleanup: Option<bool>,
-    pub resume_on_startup: Option<bool>,
+    pub resume_on_startup: Option<ResumeOnStartupMode>,
     pub resume_prompt: Option<String>,
     pub default_system_prompt: Option<bool>,
     pub append_system_prompt: Option<String>,
@@ -3353,6 +3489,7 @@ pub fn build_hello_with_device(
         "timeline_rewind_operations": true,
         "timeline_provider_switches": true,
         "custom_mode_icons": true,
+        "resume_on_startup_modes": true,
         "terminal_chunked_replay": true,
         // Advertise v1 in `turbopaseo` so older TP1 daemons negotiate v1 instead of downgrading,
         // while TP3 daemons read `turbopaseo_version` and upgrade to v3.
@@ -3453,7 +3590,7 @@ pub fn wrap_session(message: Value) -> String {
 /// `alerts` says whether this window can tell the user what an agent wants. The daemon tells their
 /// phone otherwise.
 pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
-    build_set_event_subscriptions_with_clipboard(request_id, alerts, false)
+    build_set_event_subscriptions_with_options(request_id, alerts, false, false)
 }
 
 /// Builds a `session.events.set_subscription.request`, opting into `"clipboard.sync.update"` only
@@ -3462,6 +3599,17 @@ pub fn build_set_event_subscriptions_with_clipboard(
     request_id: &str,
     alerts: bool,
     clipboard_sync: bool,
+) -> String {
+    build_set_event_subscriptions_with_options(request_id, alerts, clipboard_sync, false)
+}
+
+/// Builds a `session.events.set_subscription.request`, gating optional Hexu event channels on
+/// server feature flags so stock Paseo daemons never receive unknown subscription names.
+pub fn build_set_event_subscriptions_with_options(
+    request_id: &str,
+    alerts: bool,
+    clipboard_sync: bool,
+    interrupted_sessions: bool,
 ) -> String {
     let mut events = vec![
         "project.update",
@@ -3481,12 +3629,51 @@ pub fn build_set_event_subscriptions_with_clipboard(
     if clipboard_sync {
         events.push("clipboard.sync.update");
     }
+    if interrupted_sessions {
+        events.push("agents.interrupted.changed");
+    }
     wrap_session(json!({
         "type": "session.events.set_subscription.request",
         "requestId": request_id,
         "notifications": alerts,
         "events": events,
     }))
+}
+
+pub fn build_list_interrupted_agents(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "agents.listInterrupted",
+        "requestId": request_id,
+    }))
+}
+
+pub fn build_resolve_interrupted_agents(
+    request_id: &str,
+    batch_id: Option<&str>,
+    restore_ids: &[String],
+    dismiss_ids: &[String],
+    dismiss_all: bool,
+    prompt: Option<&str>,
+) -> String {
+    let mut body = serde_json::Map::new();
+    body.insert("type".into(), json!("agents.resolveInterrupted"));
+    body.insert("requestId".into(), json!(request_id));
+    if let Some(id) = batch_id {
+        body.insert("batchId".into(), json!(id));
+    }
+    if !restore_ids.is_empty() {
+        body.insert("restoreIds".into(), json!(restore_ids));
+    }
+    if !dismiss_ids.is_empty() {
+        body.insert("dismissIds".into(), json!(dismiss_ids));
+    }
+    if dismiss_all {
+        body.insert("dismissAll".into(), json!(true));
+    }
+    if let Some(text) = prompt.filter(|s| !s.trim().is_empty()) {
+        body.insert("prompt".into(), json!(text));
+    }
+    wrap_session(Value::Object(body))
 }
 
 /// A file uploaded to the daemon's staging directory via `file.upload.request`.
@@ -4075,6 +4262,174 @@ pub fn build_get_daemon_config(request_id: &str) -> String {
     wrap_session(json!({
         "type": "get_daemon_config_request",
         "requestId": request_id
+    }))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSource {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+}
+
+impl EventSource {
+    pub fn label(&self) -> String {
+        if self.kind == "plugin" {
+            if let Some(id) = self.plugin_id.as_deref().filter(|s| !s.is_empty()) {
+                return format!("plugin:{id}");
+            }
+        }
+        if self.kind.is_empty() {
+            "daemon".into()
+        } else {
+            self.kind.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventEnvelope {
+    #[serde(default)]
+    pub bus_epoch: Option<String>,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub source: EventSource,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub occurred_at_ms: u64,
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub redaction: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventLaggedFrame {
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub bus_epoch: String,
+    #[serde(default)]
+    pub dropped: u64,
+    #[serde(default)]
+    pub next_seq: u64,
+    #[serde(default)]
+    pub resync_required: bool,
+    #[serde(default)]
+    pub lag_counter: Option<u64>,
+    #[serde(default)]
+    pub resync_token: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRingStats {
+    #[serde(default)]
+    pub bus_epoch: String,
+    #[serde(default)]
+    pub oldest_seq: u64,
+    #[serde(default)]
+    pub latest_seq: u64,
+    #[serde(default)]
+    pub capacity: u64,
+    #[serde(default)]
+    pub buffered: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventCatalogTopic {
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub publishers: Vec<String>,
+    #[serde(default)]
+    pub active_subscribers: u64,
+    #[serde(default)]
+    pub published_count: u64,
+    #[serde(default)]
+    pub last_occurred_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventCatalogSnapshot {
+    #[serde(default)]
+    pub bus_epoch: String,
+    #[serde(default)]
+    pub topics: Vec<EventCatalogTopic>,
+    #[serde(default)]
+    pub ring: EventRingStats,
+    #[serde(default)]
+    pub active_subscriptions: u64,
+}
+
+pub fn build_events_catalog(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "events.catalog.request",
+        "requestId": request_id,
+    }))
+}
+
+pub fn build_events_list(
+    request_id: &str,
+    pattern: Option<&str>,
+    since_seq: Option<u64>,
+    limit: Option<u32>,
+) -> String {
+    let mut msg = json!({
+        "type": "events.list.request",
+        "requestId": request_id,
+    });
+    if let Some(p) = pattern.filter(|s| !s.trim().is_empty()) {
+        msg["pattern"] = json!(p.trim());
+    }
+    if let Some(seq) = since_seq {
+        msg["sinceSeq"] = json!(seq);
+    }
+    if let Some(lim) = limit {
+        msg["limit"] = json!(lim);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_events_subscribe(
+    request_id: &str,
+    pattern: &str,
+    since_seq: Option<u64>,
+) -> String {
+    let mut msg = json!({
+        "type": "events.subscribe.request",
+        "requestId": request_id,
+        "pattern": if pattern.trim().is_empty() { ">" } else { pattern.trim() },
+    });
+    if let Some(seq) = since_seq {
+        msg["sinceSeq"] = json!(seq);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_events_unsubscribe(request_id: &str, subscription_id: &str) -> String {
+    wrap_session(json!({
+        "type": "events.unsubscribe.request",
+        "requestId": request_id,
+        "subscriptionId": subscription_id,
     }))
 }
 

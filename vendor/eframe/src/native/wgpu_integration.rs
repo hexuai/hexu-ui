@@ -85,8 +85,9 @@ impl Drop for WgpuWinitRunning<'_> {
 /// Wrapped in an `Rc<RefCell<…>>` so it can be re-entrantly shared via a weak-pointer.
 pub struct SharedState {
     egui_ctx: egui::Context,
-    viewports: Viewports,
+    /// Declared before `viewports` so wgpu surfaces drop before their native windows (`HWND`).
     painter: egui_wgpu::winit::Painter,
+    viewports: Viewports,
     viewport_from_window: HashMap<WindowId, ViewportId>,
     focused_viewport: Option<ViewportId>,
     resized_viewport: Option<ViewportId>,

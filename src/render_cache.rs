@@ -1041,6 +1041,7 @@ pub fn compute_frame_key(
         ActiveView::AotPlugin => 9,
         ActiveView::Settings => 10,
         ActiveView::AgentGraph => 11,
+        ActiveView::Office => 26,
         ActiveView::Yolo => 12,
         ActiveView::Skills => 13,
         ActiveView::Terminal => 14,
@@ -1548,6 +1549,7 @@ pub fn check_cache_eligibility(
         || state.active_view == ActiveView::Cua
         || (state.active_view == ActiveView::Conversation && state.is_split_showing_non_agent())
         || !processes_view_cache_eligible(state)
+        || state.active_view == ActiveView::Office
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Spydr
@@ -1567,8 +1569,7 @@ pub fn check_cache_eligibility(
 
     // Reject if any overlay is open (AccessKit is checked at bake/full-frame time to avoid a
     // per-frame write lock on `egui::Context`).
-    if crate::ui::stroll::is_open(ctx)
-        || crate::ui::completions::is_open(ctx)
+    if crate::ui::completions::is_open(ctx)
         || crate::media::is_lightbox_open(ctx)
         || crate::mermaid::is_fullscreen_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
@@ -2181,6 +2182,7 @@ fn try_retained_frame_in_place(
         || state.active_view == ActiveView::Skills
         || state.active_view == ActiveView::FilePreview
         || !processes_view_cache_eligible(state)
+        || state.active_view == ActiveView::Office
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Spydr

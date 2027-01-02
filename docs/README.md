@@ -2,12 +2,14 @@
 
 | Document | Purpose |
 | --- | --- |
-| [Architecture](architecture.md) | Client adapters, Tokio gateway and backend boundary, rendering, and target ownership |
-| [Development](development.md) | Building with `gust`, PGO, Ghostty, WebAssembly, cross-compilation, and releases |
+| [Architecture](architecture.md) | Client adapters, gateway boundary, views, shortcuts, `hexu.ui.elements@1`, Connectors, Agent Profiler, Workspace Hive/Arena, Tasks Kanban, rendering, and target ownership |
+| [Development](development.md) | Building with `gust`, PGO, Ghostty, WebAssembly, cross-compilation, docs verification, and releases |
+| [Agent Office](user/agent-office.md) | Locate running agents, open approval requests, and control office sound |
 | [Remote hosts](remote-hosts.md) | Pairing on a network, pairing links, relay access, and repairing a host without its key |
-| [Testing](testing.md) | Repeatable desktop and client compatibility checks against stock upstream Paseo |
-| [Native plugin UI slots](plugin-slots.md) | Versioned contribution IDs, placements, and schema export |
-| [Web](../web/README.md) | WebAssembly build, demo, and gateway connection |
+| [Testing](testing.md) | Manager coverage parity and repeatable desktop/client compatibility checks against stock upstream Paseo |
+| [Desktop VM E2E](e2e-testing.md) | Real-VM end-to-end UI suite for Linux (X11 and Wayland) and Windows 11 |
+| [Native plugin UI slots](plugin-slots.md) | Versioned contribution IDs, placements, schema export, and `hexu.ui.elements@1` AOT nodes |
+| [Web](../web/README.md) | WebAssembly build, demo, WASM plugins, and gateway connection |
 | [Linux packaging](../linux/README.md) | AppImage and Flatpak notes |
 | [macOS packaging](../macos/README.md) | Local and SDK-free cross-compiled `.app` and `.dmg` builds |
 | [Agent guidelines](../AGENTS.md) | Frame budgets, interface contracts, and testing rules |

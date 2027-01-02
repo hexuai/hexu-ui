@@ -144,8 +144,18 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
         });
 }
 
+/// Renders the Explorer full-width inside the compact phone shell (Files, Changes/Diff, Tasks,
+/// Board, Subagents, Memory).
+pub(super) fn show_explorer_full_width(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let rect = ui.available_rect_before_wrap();
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    inner.set_clip_rect(rect.intersect(ui.clip_rect()));
+    show_explorer(&mut inner, state, p);
+}
+
 fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let rect = ui.max_rect();
+    crate::e2e::record_rect("explorer", rect);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let sheet = rect.with_min_y(rect.top() + BAR_HEIGHT).shrink2(Vec2::new(2.0, 0.0));
     super::paint_sheet(ui.painter(), p, sheet, p.surface_sidebar);

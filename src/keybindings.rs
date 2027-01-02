@@ -40,7 +40,8 @@ pub enum ShortcutAction {
     FocusComposer,
     ToggleDictation,
     CycleTheme,
-    Stroll,
+    #[serde(alias = "stroll")]
+    Office,
     OpenTasks,
     OpenSettings,
 }
@@ -73,7 +74,7 @@ impl ShortcutAction {
         Self::ToggleExplorer,
         Self::ToggleDictation,
         Self::CycleTheme,
-        Self::Stroll,
+        Self::Office,
         Self::OpenTasks,
         Self::OpenSettings,
     ];
@@ -106,7 +107,7 @@ impl ShortcutAction {
             Self::FocusComposer => "focusComposer",
             Self::ToggleDictation => "toggleDictation",
             Self::CycleTheme => "cycleTheme",
-            Self::Stroll => "stroll",
+            Self::Office => "office",
             Self::OpenTasks => "openTasks",
             Self::OpenSettings => "openSettings",
         }
@@ -140,7 +141,7 @@ impl ShortcutAction {
             Self::FocusComposer => "Focus message box",
             Self::ToggleDictation => "Start or stop dictation",
             Self::CycleTheme => "Cycle theme",
-            Self::Stroll => "Go for a stroll",
+            Self::Office => "Agent Office",
             Self::OpenTasks => "Tasks board",
             Self::OpenSettings => "Settings",
         }
@@ -174,7 +175,7 @@ impl ShortcutAction {
             | Self::ToggleExplorer
             | Self::ToggleDictation
             | Self::CycleTheme
-            | Self::Stroll
+            | Self::Office
             | Self::OpenTasks
             | Self::OpenSettings => "Panels, modes and tools",
         }
@@ -212,7 +213,7 @@ impl ShortcutAction {
             Self::FocusComposer => single(cmd, Key::L),
             Self::ToggleDictation => single(cmd, Key::D),
             Self::CycleTheme => single(cmd_alt, Key::T),
-            Self::Stroll => single(cmd_shift, Key::P),
+            Self::Office => single(cmd_shift, Key::P),
             Self::OpenTasks => single(cmd_shift, Key::Y),
             Self::OpenSettings => single(cmd, Key::Comma),
         }
@@ -543,7 +544,16 @@ fn split_chord_parts(raw: &str) -> Vec<&str> {
 pub struct KeybindingsConfig {
     /// Map from `ShortcutAction::id()` to serialized chord string (empty string = unbound).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(deserialize_with = "read_overrides")]
     pub overrides: BTreeMap<String, String>,
+}
+
+fn read_overrides<'de, D: serde::Deserializer<'de>>(input: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let mut bindings = BTreeMap::<String, String>::deserialize(input)?;
+    if let Some(old) = bindings.remove("stroll") {
+        bindings.entry(ShortcutAction::Office.id().to_owned()).or_insert(old);
+    }
+    Ok(bindings)
 }
 
 impl KeybindingsConfig {
@@ -1120,6 +1130,22 @@ mod tests {
             KeyChord::single(ctrl_shift_o),
         );
         assert!(cfg.claims_terminal_stroke(&state, ctrl_shift_o, 1.0, |_| true));
+    }
+
+    #[test]
+    fn legacy_office_bindings_migrate_without_overwriting_an_explicit_choice() {
+        let cfg: crate::config::AppConfig = serde_json::from_str(
+            r#"{"keybindings":{"overrides":{"stroll":"Ctrl+Shift+M"}}}"#,
+        ).unwrap();
+        assert_eq!(cfg.keybindings.binding(ShortcutAction::Office), KeyChord::parse("Ctrl+Shift+M").unwrap());
+        let both: KeybindingsConfig = serde_json::from_str(
+            r#"{"overrides":{"stroll":"Ctrl+Shift+M","office":""}}"#,
+        ).unwrap();
+        assert!(both.binding(ShortcutAction::Office).is_empty());
+        assert!(!both.overrides.contains_key("stroll"));
+        let old: ShortcutAction = serde_json::from_str(r#""stroll""#).unwrap();
+        assert_eq!(old, ShortcutAction::Office);
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#""office""#);
     }
 
     #[test]

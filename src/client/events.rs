@@ -405,6 +405,14 @@ pub enum DaemonEvent {
     McpClientReply { request_id: String, reply: super::mcp::Reply },
     PluginsListed(Vec<PluginListItem>),
     PluginStorage(crate::protocol::plugin_storage::Reply),
+    InterruptedSessionsUpdated(crate::protocol::InterruptedSessionsBatch),
+    InterruptedSessionsResolved {
+        batch: crate::protocol::InterruptedSessionsBatch,
+        restored_ids: Vec<String>,
+        dismissed_ids: Vec<String>,
+        failed: Vec<crate::protocol::ResolveInterruptedFailure>,
+    },
+    InterruptedSessionsResolveFailed(String),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
     PluginLogsLoaded {
         plugin_id: String,
@@ -599,6 +607,29 @@ pub enum DaemonEvent {
     },
     BrowserHostRegistered {
         label: String,
+    },
+    EventsCatalog(crate::protocol::EventCatalogSnapshot),
+    EventsList {
+        events: Vec<crate::protocol::EventEnvelope>,
+        ring: crate::protocol::EventRingStats,
+        lagged: Option<crate::protocol::EventLaggedFrame>,
+    },
+    EventsSubscribed {
+        subscription_id: String,
+        bus_epoch: String,
+        scope_filter_fingerprint: String,
+        ring: crate::protocol::EventRingStats,
+    },
+    EventsBusEvent {
+        subscription_id: String,
+        event: crate::protocol::EventEnvelope,
+    },
+    EventsBusLagged {
+        subscription_id: String,
+        lagged: crate::protocol::EventLaggedFrame,
+    },
+    EventsUnsubscribed {
+        subscription_id: String,
     },
     ErrorBanner(String),
     DaemonGitFailure {

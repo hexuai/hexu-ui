@@ -253,6 +253,8 @@ impl Frame {
     }
 }
 
+type CachedMeshSlot = (u64, u64, u32, [u32; 4], (u32, [usize; 2]), Arc<[gpu::Group]>, ClippedShape);
+
 thread_local! {
     static FRAME: Cell<Frame> = const { Cell::new(Frame {
         meshes: false, pass: 0, now: 0.0, scale: 1.0, atlas: (0, [0, 0]), all: true, stale: 0, repeats: 0, plain: true, press: false, used_sidebar: false, passing: false, typed: false,
@@ -261,6 +263,7 @@ thread_local! {
     static KEPT: RefCell<IdMap<Rc<Kept>>> = RefCell::default();
     /// Stays when a frame drops the kept parts.
     static MADE: RefCell<IdMap<Made>> = RefCell::default();
+    static CACHED_MESHES: RefCell<Vec<CachedMeshSlot>> = const { RefCell::new(Vec::new()) };
     static NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
     /// The part that is painted now, and its pane.
     static OWNER: Cell<Option<(Id, Pane)>> = const { Cell::new(None) };
@@ -1883,6 +1886,18 @@ fn show_inner(
     answer
 }
 
+/// Releases all thread-local retained GPU buffers and `RenderState` before process exit.
+///
+/// On Windows DX12, dropping `ID3D12Device` or `ID3D12Resource` inside a TLS destructor during
+/// `LdrShutdownProcess` can fault in `KERNELBASE.dll` (`0x0000087a`).
+pub fn shutdown() {
+    KEPT.with_borrow_mut(IdMap::clear);
+    MADE.with_borrow_mut(IdMap::clear);
+    CACHED_MESHES.with_borrow_mut(Vec::clear);
+    NOTES.with_borrow_mut(|n| *n = None);
+    gpu::shutdown();
+}
+
 /// Paints a cached static untextured mesh via a GPU-retained buffer when wgpu retention is active,
 /// avoiding per-frame dynamic vertex upload and tessellator mesh cloning. Falls back to
 /// `Shape::Mesh` on CPU/OpenGL or direct frames.
@@ -1890,10 +1905,6 @@ pub fn paint_cached_mesh(painter: &Painter, key: u64, clip: Rect, mesh: Arc<egui
     if !gpu::is_used() || paints_whole() {
         painter.add(Shape::Mesh(mesh));
         return;
-    }
-    type Slot = (u64, u64, u32, [u32; 4], (u32, [usize; 2]), Arc<[gpu::Group]>, ClippedShape);
-    thread_local! {
-        static CACHE: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) };
     }
     let ctx = painter.ctx();
     let window = WINDOW.get();
@@ -1907,7 +1918,7 @@ pub fn paint_cached_mesh(painter: &Painter, key: u64, clip: Rect, mesh: Arc<egui
         clip.max.x.to_bits(),
         clip.max.y.to_bits(),
     ];
-    let cb = CACHE.with_borrow_mut(|slots| {
+    let cb = CACHED_MESHES.with_borrow_mut(|slots| {
         if slots.first().is_some_and(|s| s.0 != window) {
             slots.clear();
         }

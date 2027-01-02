@@ -173,14 +173,15 @@ impl SurfaceState {
 /// Not on wasm: there is no thread there, and the browser runs the callbacks by itself.
 #[cfg(not(target_arch = "wasm32"))]
 struct ReadbackWaiter {
-    submissions: std::sync::mpsc::Sender<wgpu::SubmissionIndex>,
+    submissions: Option<std::sync::mpsc::Sender<wgpu::SubmissionIndex>>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ReadbackWaiter {
     fn new(device: wgpu::Device) -> std::io::Result<Self> {
         let (submissions, rx) = std::sync::mpsc::channel::<wgpu::SubmissionIndex>();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("egui_wgpu_readback".to_owned())
             .spawn(move || {
                 // The thread ends when the painter, and with it the sender, is dropped.
@@ -188,7 +189,26 @@ impl ReadbackWaiter {
                     wait_for_readback(&device, submission);
                 }
             })?;
-        Ok(Self { submissions })
+        Ok(Self {
+            submissions: Some(submissions),
+            handle: Some(handle),
+        })
+    }
+
+    fn send(&self, submission: wgpu::SubmissionIndex) -> bool {
+        self.submissions
+            .as_ref()
+            .is_some_and(|tx| tx.send(submission).is_ok())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for ReadbackWaiter {
+    fn drop(&mut self) {
+        self.submissions = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -214,22 +234,23 @@ pub struct Painter {
     config: WgpuConfiguration,
     options: RendererOptions,
     support_transparent_backbuffer: bool,
+
+    // Per viewport/window resources are declared before `render_state` and `instance`
+    // so swapchain views and surfaces are dropped before the wgpu device and DXGI/Vulkan instance.
+    depth_texture_view: ViewportIdMap<wgpu::TextureView>,
+    msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
+    surfaces: ViewportIdMap<SurfaceState>,
     screen_capture_state: Option<CaptureState>,
 
     /// Started on the first screenshot.
     #[cfg(not(target_arch = "wasm32"))]
     readback_waiter: Option<ReadbackWaiter>,
 
-    instance: wgpu::Instance,
+    render_state: Option<RenderState>,
     /// What was started before the first window, for that window.
     #[cfg(target_os = "linux")]
     early: Option<crate::early::EarlySetup>,
-    render_state: Option<RenderState>,
-
-    // Per viewport/window:
-    depth_texture_view: ViewportIdMap<wgpu::TextureView>,
-    msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
-    surfaces: ViewportIdMap<SurfaceState>,
+    instance: wgpu::Instance,
 
     /// Whether the last call painted and presented a frame, and if not, whether it is worth
     /// painting it once more.
@@ -1339,7 +1360,7 @@ impl Painter {
                     let sent = self
                         .readback_waiter
                         .as_ref()
-                        .is_some_and(|waiter| waiter.submissions.send(submission.clone()).is_ok());
+                        .is_some_and(|waiter| waiter.send(submission.clone()));
                     if !sent {
                         // Without the thread, wait here. That blocks painting, but the screenshot still arrives.
                         wait_for_readback(&render_state.device, submission);
@@ -1363,9 +1384,19 @@ impl Painter {
             .retain(|id, _| active_viewports.contains(id));
     }
 
-    #[expect(clippy::needless_pass_by_ref_mut, clippy::unused_self)]
     pub fn destroy(&mut self) {
-        // TODO(emilk): something here?
+        if let Some(state) = &self.render_state {
+            let _ = state.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        self.depth_texture_view.clear();
+        self.msaa_texture_view.clear();
+        self.surfaces.clear();
+        self.screen_capture_state = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.readback_waiter = None;
+        }
+        self.render_state = None;
     }
 }
 

@@ -17,6 +17,7 @@ mod index;
 mod permissions;
 mod plugins;
 pub(crate) mod plugin_storage;
+pub mod interrupted_restore;
 pub(crate) use plugins::sortie_manager_link;
 mod profiles;
 mod resources;
@@ -175,6 +176,8 @@ pub enum ActiveView {
     AotPlugin,
     Settings,
     AgentGraph,
+    #[serde(alias = "stroll", alias = "Stroll", alias = "office")]
+    Office,
     Arena,
     #[serde(rename = "Hive")]
     Spydr,
@@ -192,7 +195,7 @@ pub enum ActiveView {
 
 impl ActiveView {
     #[cfg(test)]
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Conversation,
         Self::NewWorkspace,
         Self::Tasks,
@@ -206,6 +209,7 @@ impl ActiveView {
         Self::AotPlugin,
         Self::Settings,
         Self::AgentGraph,
+        Self::Office,
         Self::Arena,
         Self::Spydr,
         Self::Terminal,
@@ -291,6 +295,7 @@ impl Default for LanPairingState {
 
 pub struct AppState {
     pub arena: crate::arena::Arena,
+    pub(crate) office: Option<Box<crate::ui::office::Office>>,
     pub(crate) active_host_id: String,
     pub(crate) closed_workspace_tools: Vec<crate::tabs_layout::PaneContent>,
     pub(crate) hive_dir: Option<std::path::PathBuf>,
@@ -481,6 +486,8 @@ pub struct AppState {
     pub left_sidebar_width: f32,
     pub sidebar_navigation_height: Option<f32>,
     pub show_right_explorer: bool,
+    /// Uses the compact single-pane phone shell (always enabled on iOS; selectable for phone testing).
+    pub phone_mode: bool,
     /// Whether the overview card has no room beside the conversation on screen, and whether it was
     /// opened over it.
     pub overview_floats: bool,
@@ -606,6 +613,7 @@ pub struct AppState {
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
     pub(crate) plugin_storage: plugin_storage::Panel,
+    pub interrupted_restore: interrupted_restore::InterruptedRestoreState,
     pub subscriptions: SubscriptionsStateView,
     pub subscriptions_refreshing: bool,
     pub subscriptions_revision: u64,
@@ -930,6 +938,7 @@ impl AppState {
             left_sidebar_width: 280.0,
             sidebar_navigation_height: None,
             show_right_explorer: false,
+            phone_mode: cfg!(target_os = "ios"),
             overview_floats: false,
             overview_over: false,
             right_explorer_width: 340.0,
@@ -961,6 +970,7 @@ impl AppState {
             creating: false,
             daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
             local_recovery: crate::local_recovery::LocalDaemonRecovery::default(),
+            office: None,
             arena: crate::arena::Arena::for_host(&active_host_id),
             active_host_id,
             closed_workspace_tools: Vec::new(),
@@ -1024,6 +1034,7 @@ impl AppState {
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
             plugin_storage: Default::default(),
+            interrupted_restore: Default::default(),
             subscriptions: SubscriptionsStateView::default(),
             subscriptions_refreshing: false,
             subscriptions_revision: 0,
@@ -1605,6 +1616,11 @@ impl AppState {
 
     /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
+        if view != ActiveView::Office {
+            self.office = None;
+        } else if cfg!(target_os = "ios") {
+            self.show_left_sidebar = false;
+        }
         if view == ActiveView::ImportSessions && self.active_view != view && !self.live_cli.busy {
             self.live_cli.reset();
         }
@@ -1915,6 +1931,7 @@ impl AppState {
         self.cua = Default::default();
         self.plugin_logs.clear();
         self.plugin_storage = Default::default();
+        self.interrupted_restore.reset();
         self.daemon_config = None;
         self.profile_revision += 1;
         self.new_workspace.clear_profile();
@@ -2010,6 +2027,7 @@ impl AppState {
             | ActiveView::Cleanup
             | ActiveView::Yolo
             | ActiveView::AotPlugin
+            | ActiveView::Office
             | ActiveView::AgentGraph
             | ActiveView::Arena
             | ActiveView::Browser

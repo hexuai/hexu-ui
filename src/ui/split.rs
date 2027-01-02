@@ -322,6 +322,7 @@ fn split_geometry(rect: Rect, axis: SplitAxis, ratio: f32, gap: u8) -> SplitGeom
             [Pos2::new(rect.left(), center), Pos2::new(rect.right(), center)],
         ),
     };
+    crate::e2e::record_rect("split_divider", divider_hit);
     SplitGeometry { first_rect, second_rect, divider_hit, line }
 }
 

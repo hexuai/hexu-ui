@@ -1,12 +1,11 @@
 use crate::keybindings::{ChordMatch, KeyStroke, ShortcutAction, is_function_key, is_modifier_key};
-use crate::motion;
 use crate::pane;
 use crate::state::{ActiveView, AppState, CommandScope};
 use crate::toast::Toast;
 use crate::ui::widgets::ScrollKey;
 use crate::ui::{
     timeline_tasks, browser, bug_reports, completions, explorer, find, input, quick_terminal, settings,
-    sidebar, stroll, tabs, widgets,
+    sidebar, tabs, widgets,
 };
 use crate::{media, mermaid};
 use egui::{Key, Modifiers};
@@ -301,12 +300,8 @@ fn execute_shortcut_action(
             let next = state.theme.next();
             state.set_theme(ctx, next);
         }
-        ShortcutAction::Stroll => {
-            if motion::is_calm() {
-                state.show_toast(Toast::note("Zen Mode has no paseo"));
-            } else {
-                stroll::open(ctx);
-            }
+        ShortcutAction::Office => {
+            state.open_view(if state.active_view == ActiveView::Office { ActiveView::Conversation } else { ActiveView::Office });
         }
         ShortcutAction::OpenTasks => {
             if state.config.timeline_tasks.use_kanban_board() {
@@ -349,7 +344,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || media::is_lightbox_open(ctx)
             || mermaid::is_fullscreen_open(ctx)
             || crate::plugin_aot::is_dialog_open(ctx)
-            || stroll::is_open(ctx)
+            || state.active_view == ActiveView::Office
             || egui::Popup::is_any_open(ctx);
         if !modal_open {
             enum TerminalFindKey {
@@ -520,9 +515,9 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut cancel_dictation = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
-    let on_stroll = stroll::is_open(ctx);
+    let in_office = state.active_view == ActiveView::Office;
     // A page can ask a question of its own.
-    let has_dialog = !state.command_center.open && !on_stroll && ctx.memory(|m| m.top_modal_layer().is_some());
+    let has_dialog = !state.command_center.open && !in_office && ctx.memory(|m| m.top_modal_layer().is_some());
     // An open menu closes itself on Escape.
     let covered = has_dialog
         || state.add_project.open
@@ -544,7 +539,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || crate::plugin_aot::is_dialog_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
     let overlay_open = covered
-        || on_stroll
+        || in_office
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
     if !overlay_open && !state.command_center.open && (state.file_tabs.can_reopen() || !state.closed_workspace_tools.is_empty())
@@ -581,10 +576,11 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         if covered {
             return action == ShortcutAction::CycleTheme;
         }
-        if on_stroll {
+        if in_office {
             return matches!(
                 action,
                 ShortcutAction::CycleTheme
+                    | ShortcutAction::Office
                     | ShortcutAction::NextAttention
                     | ShortcutAction::CommandCenter
                     | ShortcutAction::CommandCenterCommands
@@ -652,7 +648,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         if slash_searches && take_slash(i) {
             palette_toggle = Some(CommandScope::All);
         }
-        if on_stroll {
+        if in_office {
             return;
         }
         let events = i.events.len();

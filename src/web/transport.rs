@@ -263,6 +263,7 @@ pub struct LiveWsBackend {
     next_id: u64,
     connected: bool,
     plugin_storage: bool,
+    interrupted_sessions: bool,
 }
 
 impl LiveWsBackend {
@@ -276,6 +277,7 @@ impl LiveWsBackend {
             next_id: 1,
             connected: false,
             plugin_storage: false,
+            interrupted_sessions: false,
         }
     }
 
@@ -580,6 +582,20 @@ impl LiveWsBackend {
                 let request = self.next_req_id("set-config");
                 self.send_raw(&build_set_daemon_config(&request, &patch));
             }
+            UiCommand::ListInterruptedAgents if self.connected && self.interrupted_sessions => {
+                let request = self.next_req_id("intrlist");
+                if let Some(payload) = crate::client::encode_command(UiCommand::ListInterruptedAgents, &request) {
+                    self.send_raw(&payload);
+                }
+            }
+            command @ UiCommand::ResolveInterruptedAgents { .. }
+                if self.connected && self.interrupted_sessions =>
+            {
+                let request = self.next_req_id("intrres");
+                if let Some(payload) = crate::client::encode_command(command, &request) {
+                    self.send_raw(&payload);
+                }
+            }
             _ => {}
         }
     }
@@ -611,7 +627,7 @@ impl LiveWsBackend {
             "clientType": "browser",
             "clientInfo": { "name": "hexu-ui", "platform": "web" },
             "protocolVersion": 1,
-            "capabilities": { "hello_rejection": true },
+            "capabilities": { "hello_rejection": true, "resume_on_startup_modes": true },
             "appVersion": env!("CARGO_PKG_VERSION"),
         });
         let target = crate::connection::Connection::parse(&self.url).ok();
@@ -720,10 +736,21 @@ impl LiveWsBackend {
                 {
                     self.connected = true;
                     self.plugin_storage = info.features.plugin_storage;
+                    self.interrupted_sessions = info.features.interrupted_sessions;
                     let _ = tx.send(DaemonEvent::Connected(info));
                     self.request_snapshots();
                     let request = self.next_req_id("get-config");
                     self.send_raw(&build_get_daemon_config(&request));
+                    if self.interrupted_sessions {
+                        let sub_req = self.next_req_id("subev");
+                        self.send_raw(&crate::client::encode_interrupted_events_subscription(&sub_req));
+                        let intr_req = self.next_req_id("intrlist");
+                        if let Some(payload) =
+                            crate::client::encode_command(UiCommand::ListInterruptedAgents, &intr_req)
+                        {
+                            self.send_raw(&payload);
+                        }
+                    }
                 }
             }
             "hello.rejected" => {
@@ -754,6 +781,25 @@ impl LiveWsBackend {
                 if let Ok(reply) = serde_json::from_value::<crate::protocol::plugin_storage::Reply>(msg.clone()) {
                     self.pending.remove(&reply.request_id);
                     let _ = tx.send(DaemonEvent::PluginStorage(reply));
+                }
+            }
+            "agents.listInterrupted.response" | "agents.interrupted.changed" => {
+                if let Ok(batch) = serde_json::from_value::<crate::protocol::InterruptedSessionsBatch>(msg.clone()) {
+                    let _ = tx.send(DaemonEvent::InterruptedSessionsUpdated(batch));
+                }
+            }
+            "agents.resolveInterrupted.response" => {
+                if let Ok(res) = serde_json::from_value::<crate::protocol::ResolveInterruptedResult>(msg.clone()) {
+                    let _ = tx.send(DaemonEvent::InterruptedSessionsResolved {
+                        batch: crate::protocol::InterruptedSessionsBatch {
+                            batch_id: res.batch_id,
+                            interrupted_at: res.interrupted_at,
+                            sessions: res.sessions,
+                        },
+                        restored_ids: res.restored_ids,
+                        dismissed_ids: res.dismissed_ids,
+                        failed: res.failed,
+                    });
                 }
             }
             "rpc_error" => {
@@ -841,6 +887,78 @@ impl LiveWsBackend {
                         .get("project")
                         .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
                     let _ = tx.send(DaemonEvent::AgentUpsert(snap, placement));
+                }
+            }
+            "events.catalog.response" => {
+                if let Ok(catalog) = serde_json::from_value::<crate::protocol::EventCatalogSnapshot>(msg.clone()) {
+                    let _ = tx.send(DaemonEvent::EventsCatalog(catalog));
+                }
+            }
+            "events.list.response" => {
+                let events = msg
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| serde_json::from_value::<crate::protocol::EventEnvelope>(v.clone()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ring = msg
+                    .get("ring")
+                    .and_then(|v| serde_json::from_value::<crate::protocol::EventRingStats>(v.clone()).ok())
+                    .unwrap_or_default();
+                let lagged = msg
+                    .get("lagged")
+                    .and_then(|v| serde_json::from_value::<crate::protocol::EventLaggedFrame>(v.clone()).ok());
+                let _ = tx.send(DaemonEvent::EventsList { events, ring, lagged });
+            }
+            "events.subscribe.response" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str) {
+                    let bus_epoch = msg.get("busEpoch").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    let scope_filter_fingerprint = msg
+                        .get("scopeFilterFingerprint")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let ring = msg
+                        .get("ring")
+                        .and_then(|v| serde_json::from_value::<crate::protocol::EventRingStats>(v.clone()).ok())
+                        .unwrap_or_default();
+                    let _ = tx.send(DaemonEvent::EventsSubscribed {
+                        subscription_id: subscription_id.to_owned(),
+                        bus_epoch,
+                        scope_filter_fingerprint,
+                        ring,
+                    });
+                }
+            }
+            "events.unsubscribe.response" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str) {
+                    let _ = tx.send(DaemonEvent::EventsUnsubscribed {
+                        subscription_id: subscription_id.to_owned(),
+                    });
+                }
+            }
+            "events.event" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str)
+                    && let Some(event_val) = msg.get("event")
+                    && let Ok(event) = serde_json::from_value::<crate::protocol::EventEnvelope>(event_val.clone())
+                {
+                    let _ = tx.send(DaemonEvent::EventsBusEvent {
+                        subscription_id: subscription_id.to_owned(),
+                        event,
+                    });
+                }
+            }
+            "events.control" => {
+                if let Some(subscription_id) = msg.get("subscriptionId").and_then(Value::as_str)
+                    && let Ok(lagged) = serde_json::from_value::<crate::protocol::EventLaggedFrame>(msg.clone())
+                {
+                    let _ = tx.send(DaemonEvent::EventsBusLagged {
+                        subscription_id: subscription_id.to_owned(),
+                        lagged,
+                    });
                 }
             }
             "agent_stream" => {

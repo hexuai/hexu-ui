@@ -428,6 +428,7 @@ impl AppState {
                     self.host_presence.clear();
                     self.question_queue.reset();
                     self.plugin_storage = Default::default();
+                    self.interrupted_restore.reset();
                     self.work_cards.reset();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sync_port_forward_connection();
@@ -747,6 +748,34 @@ impl AppState {
                     self.remote_resources.unsupported = Some(reason);
                 }
                 DaemonEvent::HostResourcesSnapshot(payload) => self.apply_remote_resources(&payload),
+                DaemonEvent::EventsCatalog(catalog) => {
+                    self.activity_inspector.apply_events_catalog(catalog);
+                }
+                DaemonEvent::EventsList { events, ring, lagged } => {
+                    self.activity_inspector.apply_events_list(events, ring, lagged);
+                }
+                DaemonEvent::EventsSubscribed {
+                    subscription_id,
+                    bus_epoch,
+                    scope_filter_fingerprint,
+                    ring,
+                } => {
+                    self.activity_inspector.on_events_subscribed(
+                        subscription_id,
+                        bus_epoch,
+                        scope_filter_fingerprint,
+                        ring,
+                    );
+                }
+                DaemonEvent::EventsBusEvent { subscription_id, event } => {
+                    self.activity_inspector.push_live_event(&subscription_id, event);
+                }
+                DaemonEvent::EventsBusLagged { subscription_id, lagged } => {
+                    self.activity_inspector.on_events_lagged(&subscription_id, lagged);
+                }
+                DaemonEvent::EventsUnsubscribed { subscription_id } => {
+                    self.activity_inspector.on_events_unsubscribed(&subscription_id);
+                }
                 DaemonEvent::AgentSkillsReconciled { installed: 0 } => {
                     self.show_toast(Toast::warning("No built-in skills are selected on this daemon"));
                 }
@@ -2361,6 +2390,29 @@ impl AppState {
                     }
                 }
                 DaemonEvent::PluginStorage(reply) => self.receive_plugin_storage(ctx, reply),
+                DaemonEvent::InterruptedSessionsUpdated(batch) => {
+                    self.interrupted_restore.apply_batch(batch);
+                    self.changes.everything();
+                    ctx.request_repaint();
+                }
+                DaemonEvent::InterruptedSessionsResolved {
+                    batch,
+                    restored_ids,
+                    failed,
+                    ..
+                } => {
+                    self.interrupted_restore.apply_resolved(batch, &failed);
+                    if let Some(first_id) = restored_ids.first() {
+                        self.open_interrupted_session(first_id);
+                    }
+                    self.changes.everything();
+                    ctx.request_repaint();
+                }
+                DaemonEvent::InterruptedSessionsResolveFailed(error) => {
+                    self.interrupted_restore.apply_error(error);
+                    self.changes.everything();
+                    ctx.request_repaint();
+                }
                 DaemonEvent::PluginsListed(list) => {
                     self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
                     self.gallery.revision = Default::default();

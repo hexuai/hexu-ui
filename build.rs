@@ -296,6 +296,7 @@ fn pack_pcm() {
 
     let groups = [
         ("arena", "assets/arena/audio"),
+        ("office", "assets/office/audio"),
         ("instrument", "assets/instruments"),
         ("string", "assets/strings"),
     ];
@@ -304,6 +305,9 @@ fn pack_pcm() {
     let mut enc_total = 0u64;
 
     for (fn_name, rel_dir) in groups {
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") && fn_name != "office" {
+            continue;
+        }
         let src_dir = manifest_dir.join(rel_dir);
         let dst_dir = out_dir.join("pcm").join(fn_name);
         std::fs::create_dir_all(&dst_dir).expect("OUT_DIR pcm dir is writable");
@@ -352,6 +356,7 @@ fn pack_pcm() {
 
         let list_name = match fn_name {
             "arena" => "all_arena",
+            "office" => "all_office",
             "instrument" => "all_instruments",
             "string" => "all_strings",
             _ => unreachable!(),
