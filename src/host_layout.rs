@@ -5,7 +5,28 @@ use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::state::{AppState, FileTabs, OnAgents, WorkspacePanel};
 use crate::tabs_layout::{SplitLayout, TabGroupsState};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A feature's owner within the same canonical host identity used by tab layouts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct WorkspaceScope<'a> {
+    pub host_id: Cow<'a, str>,
+    pub workspace_id: Option<Cow<'a, str>>,
+}
+
+impl<'a> WorkspaceScope<'a> {
+    pub fn borrowed(host_id: &'a str, workspace_id: Option<&'a str>) -> Self {
+        Self { host_id: Cow::Borrowed(host_id), workspace_id: workspace_id.map(Cow::Borrowed) }
+    }
+
+    pub fn owned(self) -> WorkspaceScope<'static> {
+        WorkspaceScope {
+            host_id: Cow::Owned(self.host_id.into_owned()),
+            workspace_id: self.workspace_id.map(|id| Cow::Owned(id.into_owned())),
+        }
+    }
+}
 
 /// Rank and pin timestamp by workspace ID. A new pin starts without a rank.
 pub(crate) type PinnedWorkspaceOrder = BTreeMap<String, (usize, Option<String>)>;
@@ -16,6 +37,10 @@ pub struct HostLayout {
     pub tabs: Vec<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty", rename = "hiveTabs")]
     pub spydr_tabs: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub arena_tabs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hive_workspaces: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
     pub tab_order: BTreeMap<String, Vec<String>>,
@@ -34,6 +59,8 @@ impl HostLayout {
     pub fn is_blank(&self) -> bool {
         self.tabs.is_empty()
             && self.spydr_tabs.is_empty()
+            && self.arena_tabs.is_empty()
+            && self.hive_workspaces.is_empty()
             && self.pinned_workspace_order.is_empty()
             && self.closed_tabs.is_empty()
             && self.tab_groups.groups.is_empty()
@@ -72,6 +99,11 @@ impl AppState {
         HostLayout {
             tabs: self.open_tabs.clone(),
             spydr_tabs: self.spydr_tabs.clone(),
+            arena_tabs: self.arena.pinned_workspaces(),
+            hive_workspaces: self.workspace_hives.keys()
+                .filter(|scope| scope.host_id == self.active_host_id)
+                .filter_map(|scope| scope.workspace_id.as_deref().map(str::to_owned))
+                .collect(),
             pinned_workspace_order: self.pinned_workspace_order.clone(),
             tab_order: self.tab_order.clone(),
             closed_tabs,
@@ -95,11 +127,17 @@ impl AppState {
     /// Puts back the layout that was kept for `daemon_url`. The agents that are gone leave it when
     /// the daemon has listed its agents.
     pub fn restore_layout(&mut self) {
-        let Some(layout) = self.host_layouts.remove(&host_key(&self.daemon_url)) else {
+        self.active_host_id = host_key(&self.daemon_url);
+        self.arena.set_host(&self.active_host_id);
+        let Some(layout) = self.host_layouts.remove(&self.active_host_id) else {
             return;
         };
         self.open_tabs = layout.tabs;
+        for id in layout.hive_workspaces.iter().chain(&layout.spydr_tabs).filter(|id| !id.is_empty()) {
+            self.hive_for_workspace_mut(id);
+        }
         self.spydr_tabs = layout.spydr_tabs;
+        self.arena.restore_pinned_workspaces(layout.arena_tabs);
         self.pinned_workspace_order = layout.pinned_workspace_order;
         self.tab_order = layout.tab_order;
         self.closed_tabs = layout.closed_tabs.into_iter().collect();

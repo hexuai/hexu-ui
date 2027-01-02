@@ -265,7 +265,7 @@ impl Fixture {
         });
         let cwd = state.selected_directory().unwrap().to_owned();
         for i in 0..8 {
-            let id = state.spydr.submit(
+            let id = state.hive_mut().submit(
                 &crate::spydr::Draft {
                     title: format!("Review fixture module {i}"),
                     description:
@@ -277,7 +277,7 @@ impl Fixture {
                     cwd: cwd.clone(),
                 },
             );
-            state.spydr.set_paused(id, true);
+            state.hive_mut().set_paused(id, true);
         }
     }
 

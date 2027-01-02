@@ -579,7 +579,7 @@ fn render_leaf(
             actions,
         );
 
-        let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().id_salt(pane_id).max_rect(body_rect));
         body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
         match content {
             Some(PaneContent::Agent { id }) if state.agents.contains_key(id) => {
@@ -616,6 +616,21 @@ fn render_leaf(
                 crate::ui::cua::show_in_pane(&mut body_ui, state, &p, Some(pane_id));
             }
             Some(PaneContent::File { id }) => super::file_tabs::show(&mut body_ui, state, &p, id),
+            Some(PaneContent::Hive { workspace_id }) if state.config.builtin_plugin_uis.use_spydr() => {
+                let previous = std::mem::replace(&mut state.selected_workspace_id, workspace_id.clone());
+                super::spydr::show(&mut body_ui, state);
+                if state.selected_workspace_id == *workspace_id {
+                    state.selected_workspace_id = previous;
+                }
+            }
+            Some(PaneContent::Arena { workspace_id }) if state.config.builtin_plugin_uis.use_agent_arena() => {
+                let previous = std::mem::replace(&mut state.selected_workspace_id, workspace_id.clone());
+                state.arena.session_mut(workspace_id.as_deref());
+                super::arena::show(&mut body_ui, state);
+                if state.selected_workspace_id == *workspace_id {
+                    state.selected_workspace_id = previous;
+                }
+            }
             _ => {
                 render_empty_pane(&mut body_ui, state, &p, pane_id, actions);
             }
@@ -647,6 +662,8 @@ fn pane_header_title(state: &AppState, content: Option<&PaneContent>) -> (String
         Some(PaneContent::Cua { .. }) => (crate::ui::cua::cua_pane_title(state), true),
         Some(PaneContent::File { id }) => state.file_tabs.entries.iter().find(|tab| tab.id == *id)
             .map_or((NO_TAB.into(), false), |tab| (tab.title().into(), true)),
+        Some(PaneContent::Hive { workspace_id }) => (state.workspace_tool_title("Hive", workspace_id.as_deref()), true),
+        Some(PaneContent::Arena { workspace_id }) => (state.workspace_tool_title("Agent Arena", workspace_id.as_deref()), true),
         Some(PaneContent::Unknown) | None => (NO_TAB.to_owned(), false),
     }
 }

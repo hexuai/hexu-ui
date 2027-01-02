@@ -413,28 +413,36 @@ enum Action {
 const TAB_TITLE: &str = "Hive";
 const TAB_ID: &str = "workspace_hive_tab";
 
-fn workspace_tab(state: &AppState) -> super::workspace_tab::Tab<'static> {
+fn workspace_tab<'a>(state: &AppState, tooltip: &'a str) -> super::workspace_tab::Tab<'a> {
+    let content = crate::tabs_layout::PaneContent::Hive { workspace_id: state.selected_workspace_id.clone() };
     super::workspace_tab::Tab {
         id: TAB_ID,
         title: TAB_TITLE,
-        tooltip: TAB_TITLE,
+        tooltip,
         icon: Icon::Hive,
-        selected: state.active_view == ActiveView::Spydr,
+        selected: state.active_workspace_tool() == Some(ActiveView::Spydr),
         loading: false,
         command_status: Default::default(),
         pinned: true,
         close_label: "Close Hive",
         name: None,
-        split_content: None,
-        split_pane_id: None,
+        split_pane_id: state.split_layout.as_ref().and_then(|layout| layout.pane_for_content(&content)),
+        split_content: Some(content),
     }
 }
 
 fn apply_tab_action(state: &mut AppState, action: Option<super::workspace_tab::Action>) {
     use super::workspace_tab::Action;
     match action {
-        Some(Action::Select) => state.open_view(ActiveView::Spydr),
+        Some(Action::Select) => state.open_workspace_tool(ActiveView::Spydr, state.selected_workspace_id.clone()),
         Some(Action::Close) => state.close_spydr_tab(),
+        Some(Action::Split(axis)) => state.split_content_tab(
+            crate::tabs_layout::PaneContent::Hive { workspace_id: state.selected_workspace_id.clone() }, axis),
+        Some(Action::MoveToPane(pane)) => state.set_split_pane_content(
+            pane, crate::tabs_layout::PaneContent::Hive { workspace_id: state.selected_workspace_id.clone() }),
+        Some(Action::ShowOnlyPane) => state.unsplit_to_content(Some(
+            crate::tabs_layout::PaneContent::Hive { workspace_id: state.selected_workspace_id.clone() })),
+        Some(Action::CloseSplitPane(pane)) => state.close_split_pane(pane),
         _ => {}
     }
 }
@@ -453,7 +461,8 @@ pub(super) fn show_rail(
     cy: f32,
 ) {
     if rail.width > 0.0 {
-        let tab = workspace_tab(state);
+        let tooltip = state.workspace_tool_title(TAB_TITLE, state.selected_workspace_id.as_deref());
+        let tab = workspace_tab(state, &tooltip);
         let action = rail.show(ui, state, p, TAB_ID, (left, cy), std::iter::once(tab));
         apply_tab_action(state, action.map(|(_, action)| action));
     }
@@ -461,17 +470,21 @@ pub(super) fn show_rail(
 
 pub(super) fn show_left_tab(ui: &mut Ui, state: &mut AppState, p: &Palette, width: f32) {
     if state.has_spydr_tab() {
-        let action = workspace_tab(state).show(ui, state, p, width, (0, 1));
+        let tooltip = state.workspace_tool_title(TAB_TITLE, state.selected_workspace_id.as_deref());
+        let action = workspace_tab(state, &tooltip).show(ui, state, p, width, (0, 1));
         apply_tab_action(state, action);
     }
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let texture = state.graph.view.texture(ui.ctx());
-    let mut view = std::mem::take(&mut state.spydr.view);
+    let mut view = std::mem::take(&mut state.hive_mut().view);
     let p = state.palette;
-    let action = Page { state, p, look: Look::new(p), texture, view: &mut view }.show(ui);
-    let spydr = &mut state.spydr;
+    let active = !state.is_split_visible() || state.split_layout.as_ref().and_then(|layout| layout.active_content())
+        .is_some_and(|content| matches!(content, crate::tabs_layout::PaneContent::Hive { workspace_id }
+            if *workspace_id == state.selected_workspace_id));
+    let action = Page { state, p, look: Look::new(p), texture, view: &mut view, active }.show(ui);
+    let spydr = state.hive_mut();
     match action {
         None => {}
         Some(Action::Inspect(id, asking)) => {
@@ -492,7 +505,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         Some(Action::Delete(id)) => spydr.delete(id),
         Some(Action::Start(settings)) => {
             spydr.set_settings(*settings);
-            state.spydr.view = view;
+            state.hive_mut().view = view;
             start_run(state);
             return;
         }
@@ -502,7 +515,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             return;
         }
     }
-    state.spydr.view = view;
+    state.hive_mut().view = view;
 }
 
 fn git_workspace(state: &AppState, ws: &WorkspaceDescriptor) -> bool {
@@ -514,7 +527,7 @@ fn git_workspace(state: &AppState, ws: &WorkspaceDescriptor) -> bool {
 }
 
 fn start_run(state: &mut AppState) {
-    let view = &state.spydr.view;
+    let view = &state.hive().view;
     let Some(draft) = &view.draft else { return };
     let Some(ws) = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id)) else { return };
     if !view.in_place && git_workspace(state, ws) {
@@ -531,13 +544,14 @@ fn start_run(state: &mut AppState) {
             branch: branch.clone(),
         });
         if state.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok()) {
-            state.spydr.view.creating = Some(branch);
-            state.spydr.view.worktree_error = None;
+            state.hive_mut().view.creating = Some(branch);
+            state.hive_mut().view.worktree_error = None;
         } else {
-            state.spydr.view.worktree_error = Some("Could not request a worktree. Reconnect and try again.".into());
+            state.hive_mut().view.worktree_error = Some("Could not request a worktree. Reconnect and try again.".into());
         }
     } else {
-        submit_run(&mut state.spydr, Place { workspace: ws.id.clone(), cwd: ws.directory().to_owned() });
+        let place = Place { workspace: ws.id.clone(), cwd: ws.directory().to_owned() };
+        submit_run(state.hive_mut(), place);
     }
 }
 
@@ -556,20 +570,21 @@ pub(crate) fn worktree_created(
     project: Option<&str>,
     result: Result<WorkspaceDescriptor, String>,
 ) {
-    let view = &mut state.spydr.view;
-    if view.creating.as_deref() != Some(branch) {
-        return;
-    }
-    view.creating = None;
-    let source = view.draft.as_ref().and_then(|draft| draft.workspace.as_ref());
+    let scope = state.workspace_hives.iter().find_map(|(scope, hive)| {
+        (scope.host_id == state.active_host_id && hive.view.creating.as_deref() == Some(branch)).then(|| scope.clone())
+    });
+    let Some(scope) = scope else { return };
+    let hive = state.workspace_hives.get_mut(&scope).unwrap();
+    hive.view.creating = None;
+    let source = hive.view.draft.as_ref().and_then(|draft| draft.workspace.clone());
     let result = result.and_then(|ws| {
         // WorkspaceDescriptor::directory falls back to the project root without a checkout path.
         let cwd = ws.workspace_directory.as_deref().unwrap_or_default();
         let actual_branch = ws.branch.as_deref().or_else(|| ws.git_runtime.as_ref()?["currentBranch"].as_str());
-        if !ws.is_worktree() || ws.id.is_empty() || source == Some(&ws.id)
+        if !ws.is_worktree() || ws.id.is_empty() || source.as_ref() == Some(&ws.id)
             || cwd.trim().is_empty() || cwd == root
             || ws.project_root_path.as_deref() == Some(cwd)
-            || source.and_then(|id| state.workspaces.get(id)).is_some_and(|old| cwd == old.directory())
+            || source.as_ref().and_then(|id| state.workspaces.get(id)).is_some_and(|old| cwd == old.directory())
             || actual_branch.is_some_and(|name| name != branch)
             || project.zip(ws.project_id.as_deref()).is_some_and(|(expected, actual)| expected != actual)
         {
@@ -583,17 +598,19 @@ pub(crate) fn worktree_created(
             state.workspaces.insert(ws.id.clone(), ws);
             state.rebuild_sorted_workspaces();
             state.sidebar_tree.mark_dirty();
-            submit_run(&mut state.spydr, place);
+            let hive = state.workspace_hives.get_mut(&scope).unwrap();
+            submit_run(hive, place);
         }
         Err(reason) => {
             let error = format!("Could not create the worktree. No run started. {reason}");
-            view.worktree_error = Some(error.clone());
+            hive.view.worktree_error = Some(error);
             state.show_toast(Toast::failed("Could not create the worktree, so no run started").detail(reason));
         }
     }
 }
 
 struct Page<'a> {
+    active: bool,
     state: &'a AppState,
     p: Palette,
     look: Look,
@@ -602,12 +619,12 @@ struct Page<'a> {
 }
 
 impl Page<'_> {
-    const fn spydr(&self) -> &Spydr {
-        &self.state.spydr
+    fn spydr(&self) -> &Spydr {
+        self.state.hive()
     }
 
     fn show(mut self, ui: &mut Ui) -> Option<Action> {
-        let spydr = &self.state.spydr;
+        let spydr = self.state.hive();
         if let Some(error) = &spydr.open_error {
             let text = format!("Cannot open Hive runs. Retrying in a few seconds. {error}");
             notice(ui, &self.p, Icon::CircleAlert, Tone::Danger, &text);
@@ -619,7 +636,7 @@ impl Page<'_> {
         }
         if spydr.is_elsewhere() {
             let detail = "It shows here once that window is closed.";
-            empty_state(ui, &self.p, Icon::Lock, "Another window runs Hive for this daemon", detail, None);
+            empty_state(ui, &self.p, Icon::Lock, "Another window owns this Hive", detail, None);
             return None;
         }
         let tasks = spydr.tasks();
@@ -655,7 +672,7 @@ impl Page<'_> {
     fn show_run(&mut self, ui: &mut Ui, run: TaskId) -> Option<Action> {
         let view = ui.available_rect_before_wrap();
         ui.set_clip_rect(ui.clip_rect().intersect(view));
-        let spydr = &self.state.spydr;
+        let spydr = self.state.hive();
         let is_narrow = view.width() < SPLIT_WIDTH;
         let activity = recall::<bool>(ACTIVITY_KEY).unwrap_or(view.width() >= ROOMY_WIDTH);
         let bar = Rect::from_min_size(view.min + Vec2::splat(MARGIN), Vec2::new(view.width() - 2.0 * MARGIN, ui_row(32.0)));
@@ -997,7 +1014,7 @@ impl Page<'_> {
 
     fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, icon: Icon, activity: bool) {
         let p = self.p;
-        let spydr = &self.state.spydr;
+        let spydr = self.state.hive();
         let task = &spydr.tasks()[&run];
         let can_replay = task.created.is_some() || task.began.is_some() || task.ended.is_some() || {
             let revision = spydr.timeline_revision();
@@ -1081,7 +1098,7 @@ impl Page<'_> {
     /// Counts of the tasks of the run. A click on one goes to the next task it counts.
     fn show_chips(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, right: f32, replay: Option<&ReplayFrame>, cursor: Option<i64>) {
         let (p, look) = (self.p, self.look);
-        let spydr = &self.state.spydr;
+        let spydr = self.state.hive();
         let mut counts = [0_usize; Group::ALL.len()];
         let mut targets = [None; Group::ALL.len()];
         let selected = self.view.selected.unwrap_or_default();
@@ -1216,7 +1233,7 @@ impl Page<'_> {
 
     /// Keys for the hive: arrows go from task to task, and Enter opens the chat of the one selected.
     fn steer(&mut self, ui: &Ui, run: TaskId, tasks: &BTreeMap<TaskId, Task>, mode: Mode, live: bool) -> Option<Action> {
-        if !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
+        if !self.active || !ui.memory(|m| m.focused().is_none()) || egui::Popup::is_any_open(ui.ctx()) || self.view.asking.is_some() {
             return None;
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -1366,7 +1383,7 @@ impl Page<'_> {
 
     fn show_activity(&mut self, ui: &mut Ui, run: TaskId, replay: Option<&ReplayFrame>) -> Option<Action> {
         let p = self.p;
-        let spydr = &self.state.spydr;
+        let spydr = self.state.hive();
         let events = spydr.activity(run);
         let len = replay.map_or(events.len(), |frame| frame.activity.len());
         let mut picked = None;
@@ -1488,7 +1505,7 @@ impl Page<'_> {
     fn show_task(&mut self, ui: &mut Ui, id: TaskId) -> Option<Action> {
         let p = self.p;
         let state = self.state;
-        let spydr = &state.spydr;
+        let spydr = state.hive();
         let task = &spydr.tasks()[&id];
         let progress = self.progress(id, task);
         let width = ui.available_width();
@@ -1736,12 +1753,18 @@ impl Page<'_> {
             empty_state(ui, &p, Icon::GitBranch, "Creating worktree", branch, None);
             return None;
         }
-        let mut draft = self.view.draft.take().unwrap_or_else(|| Draft {
-            workspace: None,
-            ..recall(DRAFT_KEY).unwrap_or_default()
+        let mut draft = self.view.draft.take().unwrap_or_else(|| {
+            if let Some(workspace) = &state.selected_workspace_id {
+                Draft { workspace: Some(workspace.clone()), ..Draft::default() }
+            } else {
+                Draft { workspace: None, ..recall(DRAFT_KEY).unwrap_or_default() }
+            }
         });
         let before = draft.clone();
-        if let Some(id) = self.view.pending_workspace.take() {
+        if let Some(scope) = &state.selected_workspace_id {
+            draft.workspace = Some(scope.clone());
+            self.view.pending_workspace = None;
+        } else if let Some(id) = self.view.pending_workspace.take() {
             draft.workspace = Some(id);
             self.view.in_place = false;
         }
@@ -1749,7 +1772,7 @@ impl Page<'_> {
             draft.workspace = None;
             self.view.in_place = false;
         }
-        let mut settings = state.spydr.settings().clone();
+        let mut settings = state.hive().settings().clone();
         model_picker::ensure_default_provider(&mut settings.model, &state.providers, 0);
 
         let view = ui.available_rect_before_wrap();
@@ -1801,7 +1824,7 @@ impl Page<'_> {
             remember(DRAFT_KEY, &draft);
         }
         self.view.draft = Some(draft);
-        action.or_else(|| (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())))
+        action.or_else(|| (settings != *state.hive().settings()).then(|| Action::Set(settings.into())))
     }
 
     fn show_fields(&mut self, ui: &mut Ui, draft: &mut Draft, settings: &mut Settings) -> Option<Action> {
@@ -1821,7 +1844,9 @@ impl Page<'_> {
         growing_field(ui, &p, "spydr_description", &mut draft.description, "Goals, constraints and expected output", width);
         ui.add_space(8.0);
         label(ui, "Workspace");
-        if super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None) {
+        if let Some(id) = state.selected_workspace_id.as_deref() {
+            ui.label(state.workspaces.get(id).map_or(id, |ws| ws.display_name()));
+        } else if super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None) {
             self.view.in_place = false;
             self.view.worktree_error = None;
         }
@@ -1894,7 +1919,7 @@ impl Page<'_> {
                 });
             }
             ui.add_space(8.0);
-            ui.label(muted(&p, "Shared limits • Changes apply to all runs on this daemon."));
+            ui.label(muted(&p, "Changes apply to all runs in this Hive."));
             ui.add_space(6.0);
             self.show_numbers(ui, width, settings, &defaults);
         } else {
@@ -1924,7 +1949,7 @@ impl Page<'_> {
                 ui.label(muted(&p, if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl + Enter" }));
             }
         });
-        start |= reason.is_none() && !egui::Popup::is_any_open(ui.ctx())
+        start |= self.active && reason.is_none() && !egui::Popup::is_any_open(ui.ctx())
             && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         ui.add_space(8.0);
         let text = "Agents use your workspace permissions and plan credits. Keep the app open to launch new agents.";
@@ -2040,11 +2065,11 @@ impl Page<'_> {
     fn show_settings(&mut self, ui: &mut Ui) -> Option<Action> {
         let p = self.p;
         let state = self.state;
-        let mut settings = state.spydr.settings().clone();
+        let mut settings = state.hive().settings().clone();
         model_picker::ensure_default_provider(&mut settings.model, &state.providers, 0);
         let mut retry = false;
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
-            page_header(ui, &p, "Hive settings", "Changes save automatically on this daemon and can affect active runs.", |ui| {
+            page_header(ui, &p, "Hive settings", "Changes save automatically for this Hive and can affect its active runs.", |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
                     self.view.step_back();
                 }
@@ -2178,7 +2203,7 @@ impl Page<'_> {
             });
         });
         settings.clamp();
-        (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())).or(retry.then_some(Action::RetrySave))
+        (settings != *state.hive().settings()).then(|| Action::Set(settings.into())).or(retry.then_some(Action::RetrySave))
     }
 }
 
@@ -2620,9 +2645,9 @@ mod tests {
             let mut app = Self::new(size);
             let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
             let draft = Draft { title: "Write the manual".into(), ..Default::default() };
-            let root = app.state.spydr.submit(&draft, place);
-            let below = app.state.spydr.grow(root, &["Install", "Configure", "Upgrade", "Reference"]);
-            app.state.spydr.grow(below[3], &["Commands", "Files"]);
+            let root = app.state.hive_mut().submit(&draft, place);
+            let below = app.state.hive_mut().grow(root, &["Install", "Configure", "Upgrade", "Reference"]);
+            app.state.hive_mut().grow(below[3], &["Commands", "Files"]);
             (app, root)
         }
 
@@ -2641,7 +2666,7 @@ mod tests {
             let mut app = Self::new(size);
             let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
             let draft = Draft { title: "Ship offline mode".into(), ..Draft::default() };
-            let root = app.state.spydr.submit(&draft, place);
+            let root = app.state.hive_mut().submit(&draft, place);
             let mut ids = HashMap::from([("Ship offline mode", root)]);
             let rows: [(&str, &[&'static str]); 4] = [
                 ("Ship offline mode", &["Map the sync protocol", "Local write queue", "Resolve conflicts", "Settings and status UI"]),
@@ -2650,7 +2675,7 @@ mod tests {
                 ("Settings and status UI", &["Offline banner", "Storage limits", "Release notes"]),
             ];
             for (parent, titles) in rows {
-                let children = app.state.spydr.grow(ids[parent], titles);
+                let children = app.state.hive_mut().grow(ids[parent], titles);
                 ids.extend(titles.iter().copied().zip(children));
             }
             let now = jiff::Timestamp::now().as_second();
@@ -2661,7 +2686,7 @@ mod tests {
                 ("Conflict dialog", Role::Reviewer, "dialog"),
                 ("Offline banner", Role::Decomposer, "banner"),
             ] {
-                app.state.spydr.staff(ids[title], role, 0, agent, Some(now - 95));
+                app.state.hive_mut().staff(ids[title], role, 0, agent, Some(now - 95));
                 let entry = app.agent(agent, "running");
                 entry.updated_secs = Some(now);
                 entry.snapshot.last_usage = Some(crate::protocol::AgentUsage {
@@ -2670,15 +2695,15 @@ mod tests {
             }
             let request = crate::protocol::AgentPermissionRequest { id: "ask".into(), ..Default::default() };
             app.state.agents.get_mut("pressure").unwrap().snapshot.pending_permissions = Some(vec![request]);
-            app.state.spydr.staff(ids["Queue metrics"], Role::Worker, 0, "metrics", None);
+            app.state.hive_mut().staff(ids["Queue metrics"], Role::Worker, 0, "metrics", None);
             for title in ["Map the sync protocol", "Journal format"] {
-                app.state.spydr.offer(ids[title], "done");
-                app.state.spydr.approve(ids[title]);
+                app.state.hive_mut().offer(ids[title], "done");
+                app.state.hive_mut().approve(ids[title]);
             }
-            app.state.spydr.offer(ids["Storage limits"], "done");
-            app.state.spydr.fail_test_task(ids["Property tests"]);
-            app.state.spydr.set_paused(ids["Release notes"], true);
-            app.state.spydr.view.open_run_view(Some(root));
+            app.state.hive_mut().offer(ids["Storage limits"], "done");
+            app.state.hive_mut().fail_test_task(ids["Property tests"]);
+            app.state.hive_mut().set_paused(ids["Release notes"], true);
+            app.state.hive_mut().view.open_run_view(Some(root));
             (app, ids)
         }
 
@@ -2810,7 +2835,7 @@ mod tests {
                 app.state.show_left_sidebar = false;
                 (app.state.theme, app.state.config.theme) = (theme, theme);
                 app.state.sync_theme(&app.ctx);
-                let view = &mut app.state.spydr.view;
+                let view = &mut app.state.hive_mut().view;
                 set_view_mode(view, match scene { "tree" => "tree", "text" | "phone" => "text", _ => "hive" });
                 set_activity_open(view, false);
                 let at = Pos2::ZERO;
@@ -2823,13 +2848,13 @@ mod tests {
                     }
                     "large" => {
                         let url = app.state.daemon_url.clone();
-                        app.state.spydr.populate_bench(&url);
-                        set_view_mode(&mut app.state.spydr.view, "hive");
-                        set_activity_open(&mut app.state.spydr.view, false);
+                        app.state.hive_mut().populate_bench(&url);
+                        set_view_mode(&mut app.state.hive_mut().view, "hive");
+                        set_activity_open(&mut app.state.hive_mut().view, false);
                     }
                     "done" => {
                         for title in ["Replay after restart", "Conflict dialog", "Offline banner"] {
-                            app.state.spydr.offer(ids[title], "done");
+                            app.state.hive_mut().offer(ids[title], "done");
                         }
                     }
                     _ => {}
@@ -2837,7 +2862,7 @@ mod tests {
                 for i in 0..70 {
                     if scene == "done" && i == 58 {
                         for title in ["Replay after restart", "Conflict dialog", "Offline banner"] {
-                            app.state.spydr.approve(ids[title]);
+                            app.state.hive_mut().approve(ids[title]);
                         }
                     }
                     let events = if i == 50 && scene == "hover" { vec![Event::PointerMoved(pos2(500.0, 560.0))] } else { Vec::new() };
@@ -2857,7 +2882,7 @@ mod tests {
     fn spydr_replay_toolbar_scrubs_and_exits_in_web_tree_and_timeline() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
         app.state.config.animate_interface = false;
-        app.state.spydr.retime_test_run(root);
+        app.state.hive_mut().retime_test_run(root);
         let replay = app.button_bounds("Replay", true);
         let texts = app.click_at(replay.center());
         assert!(find(&texts, "Step").is_some());
@@ -2886,15 +2911,15 @@ mod tests {
         let texts = app.click("Live");
         assert!(find(&texts, "Install").is_some());
         assert!(find(&texts, "Step").is_none());
-        assert!(app.state.spydr.view.replay.is_none());
+        assert!(app.state.hive().view.replay.is_none());
     }
 
     #[test]
     fn spydr_task_menus_inspect_and_confirm_stop_in_web_and_tree() {
         for mode in ["hive", "tree"] {
             let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-            let task = app.state.spydr.tasks()[&root].children[0];
-            set_view_mode(&mut app.state.spydr.view, mode);
+            let task = app.state.hive().tasks()[&root].children[0];
+            set_view_mode(&mut app.state.hive_mut().view, mode);
             let node = find(&app.settle(), "Install").unwrap().center();
             let menu = app.click_with(node, PointerButton::Secondary);
             for item in ["Inspect task", "Stop task", "Copy task title", "Copy task ID"] {
@@ -2910,7 +2935,7 @@ mod tests {
             ));
             let menu = app.click_with(node, PointerButton::Secondary);
             app.click_at(find(&menu, "Inspect task").unwrap().center());
-            assert_eq!(app.state.spydr.view.selected, Some(task));
+            assert_eq!(app.state.hive().view.selected, Some(task));
 
             let header = app.button_bounds("Inspect Install", true);
             let title = app.settle().into_iter()
@@ -2918,70 +2943,70 @@ mod tests {
                 .expect("task details title").1.center();
             let menu = app.click_with(title, PointerButton::Secondary);
             app.click_at(find(&menu, "Stop task").unwrap().center());
-            assert!(!app.state.spydr.tasks()[&task].paused);
+            assert!(!app.state.hive().tasks()[&task].paused);
             app.click("Keep");
-            assert!(!app.state.spydr.tasks()[&task].paused);
+            assert!(!app.state.hive().tasks()[&task].paused);
 
             let menu = app.click_with(title, PointerButton::Secondary);
             app.click_at(find(&menu, "Stop task").unwrap().center());
             app.click("Stop");
-            assert!(app.state.spydr.tasks()[&task].paused);
+            assert!(app.state.hive().tasks()[&task].paused);
             let menu = app.click_with(title, PointerButton::Secondary);
             app.click_at(find(&menu, "Resume task").unwrap().center());
-            assert!(!app.state.spydr.tasks()[&task].paused);
+            assert!(!app.state.hive().tasks()[&task].paused);
         }
     }
 
     #[test]
     fn spydr_task_menu_routes_approval_and_review_notes() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        let task = app.state.spydr.tasks()[&root].children[0];
-        app.state.spydr.offer(task, "Installation instructions");
+        let task = app.state.hive().tasks()[&root].children[0];
+        app.state.hive_mut().offer(task, "Installation instructions");
         let node = find(&app.settle(), "Install").unwrap().center();
         let menu = app.click_with(node, PointerButton::Secondary);
         assert!(find(&menu, "Approve").is_some());
         assert!(find(&menu, "Stop task").is_none());
         app.click_at(find(&menu, "Request changes").unwrap().center());
-        assert_eq!(app.state.spydr.view.selected, Some(task));
-        app.state.spydr.view.notes = "Include prerequisites.".into();
+        assert_eq!(app.state.hive().view.selected, Some(task));
+        app.state.hive_mut().view.notes = "Include prerequisites.".into();
         app.click("Send back");
-        assert_eq!(app.state.spydr.tasks()[&task].verdict.as_ref().unwrap().notes, "Include prerequisites.");
+        assert_eq!(app.state.hive().tasks()[&task].verdict.as_ref().unwrap().notes, "Include prerequisites.");
 
-        app.state.spydr.offer(task, "Updated instructions");
+        app.state.hive_mut().offer(task, "Updated instructions");
         let title = app.reset_button("Inspect Install", true);
         let menu = app.click_with(title, PointerButton::Secondary);
         app.click_at(find(&menu, "Approve").unwrap().center());
-        assert_eq!(app.state.spydr.tasks()[&task].status, Status::Closed);
+        assert_eq!(app.state.hive().tasks()[&task].status, Status::Closed);
     }
 
     #[test]
     fn spydr_task_menu_retries_a_failed_run() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        let task = app.state.spydr.tasks()[&root].children[0];
-        app.state.spydr.fail_test_task(task);
+        let task = app.state.hive().tasks()[&root].children[0];
+        app.state.hive_mut().fail_test_task(task);
         let node = find(&app.settle(), "Install").unwrap().center();
         let menu = app.click_with(node, PointerButton::Secondary);
         assert!(find(&menu, "Stop task").is_none());
         app.click_at(find(&menu, "Retry run").unwrap().center());
-        assert_ne!(app.state.spydr.tasks()[&task].status, Status::Failed);
+        assert_ne!(app.state.hive().tasks()[&task].status, Status::Failed);
     }
 
     #[test]
     fn spydr_timeline_attempt_menu_opens_its_exact_agent() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        let task = app.state.spydr.tasks()[&root].children[0];
-        let start = app.state.spydr.tasks()[&task].created.unwrap();
+        let task = app.state.hive().tasks()[&root].children[0];
+        let start = app.state.hive().tasks()[&task].created.unwrap();
         for (agent_id, offset, length) in [("first-attempt", 0, 5), ("second-attempt", 10, 6)] {
             let snapshot = crate::protocol::AgentSnapshot {
                 id: agent_id.into(), workspace_id: Some("ws".into()), ..Default::default()
             };
             app.state.agents.insert(agent_id.into(), crate::state::AgentEntry::from_snapshot(snapshot, None));
-            app.state.spydr.add_test_attempt(task, crate::spydr::Attempt {
+            app.state.hive_mut().add_test_attempt(task, crate::spydr::Attempt {
                 role: Role::Worker, seat: 0, began: start + offset, ended: start + offset + length,
                 outcome: crate::spydr::Outcome::Completed, agent_id: Some(agent_id.into()),
             });
         }
-        app.state.spydr.view.open_timeline(root);
+        app.state.hive_mut().view.open_timeline(root);
         app.settle();
         let timing = super::super::execution_timeline::duration(5_000);
         let y = app.reset_button(&format!("Install, Worker 1, Completed, {timing}"), true).y;
@@ -3006,18 +3031,18 @@ mod tests {
     fn spydr_timeline_toolbar_toggles_and_bar_opens_task_details() {
         for size in [vec2(540.0, 720.0), vec2(1280.0, 820.0)] {
             let (mut app, root) = App::with_run(size);
-            let child = app.state.spydr.tasks()[&root].children[0];
-            app.state.spydr.offer(child, "Installation instructions");
-            app.state.spydr.approve(child);
+            let child = app.state.hive().tasks()[&root].children[0];
+            app.state.hive_mut().offer(child, "Installation instructions");
+            app.state.hive_mut().approve(child);
 
             let toggle = app.reset_button("Timeline", true);
             let texts = app.click_at(toggle);
-            assert!(app.state.spydr.view.timeline && find(&texts, "Execution timeline").is_some());
+            assert!(app.state.hive().view.timeline && find(&texts, "Execution timeline").is_some());
             let texts = app.click_at(toggle);
-            assert!(!app.state.spydr.view.timeline && find(&texts, "Execution timeline").is_none());
+            assert!(!app.state.hive().view.timeline && find(&texts, "Execution timeline").is_none());
 
             app.click_at(toggle);
-            let task = &app.state.spydr.tasks()[&child];
+            let task = &app.state.hive().tasks()[&child];
             let elapsed = (task.ended.unwrap() - task.created.unwrap()).max(0);
             let timing = super::super::execution_timeline::duration(elapsed * 1000);
             let role = role_style::task_role(task, None);
@@ -3033,8 +3058,8 @@ mod tests {
                 ((bounds.center().y - bar_y).abs() < 2.0).then_some(bounds.center())
             }).expect("a completed span on the task row");
             app.click_at(bar);
-            assert_eq!(app.state.spydr.view.selected, Some(child));
-            assert!(!app.state.spydr.view.timeline);
+            assert_eq!(app.state.hive().view.selected, Some(child));
+            assert!(!app.state.hive().view.timeline);
         }
     }
 
@@ -3060,12 +3085,13 @@ mod tests {
 
     #[test]
     fn spydr_workspace_tab_switches_with_chat_and_arena() {
-        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let mut app = App::new(vec2(1280.0, 820.0));
         let state = &mut app.state;
         state.agents.get_mut("agent-0").unwrap().snapshot.workspace_id = Some("ws".into());
         state.select_workspace("ws".into());
+        let root = state.hive_mut().submit(&Draft::default(), Place { workspace: "ws".into(), cwd: "/repo".into() });
         state.open_view(ActiveView::Spydr);
-        state.spydr.view.open_run(Some(root));
+        state.hive_mut().view.open_run(Some(root));
         state.open_view(ActiveView::Arena);
         assert!(state.arena.is_pinned_to("ws"));
         state.select_agent("agent-0".into());
@@ -3073,7 +3099,7 @@ mod tests {
         app.state.show_left_sidebar = false;
         app.click(TAB_TITLE);
         assert_eq!(app.state.active_view, ActiveView::Spydr);
-        assert_eq!(app.state.spydr.view.run_id(), Some(root));
+        assert_eq!(app.state.hive().view.run_id(), Some(root));
         app.click("Agent Arena");
         assert_eq!(app.state.active_view, ActiveView::Arena);
         assert!(app.state.has_spydr_tab());
@@ -3082,12 +3108,13 @@ mod tests {
 
     #[test]
     fn spydr_workspace_tab_closes_and_reopens_without_closing_other_tabs() {
-        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let mut app = App::new(vec2(1280.0, 820.0));
         let state = &mut app.state;
         state.select_workspace("ws".into());
+        let root = state.hive_mut().submit(&Draft::default(), Place { workspace: "ws".into(), cwd: "/repo".into() });
         state.open_view(ActiveView::Arena);
         state.open_view(ActiveView::Spydr);
-        state.spydr.view.open_run(Some(root));
+        state.hive_mut().view.open_run(Some(root));
         state.show_left_sidebar = false;
         app.settle();
         let close = app.reset_button("Close Hive", true);
@@ -3099,11 +3126,11 @@ mod tests {
         assert!(state.arena.is_pinned_to("ws"));
         state.open_view(ActiveView::Spydr);
         assert!(state.has_spydr_tab());
-        assert_eq!(state.spydr.view.run_id(), Some(root));
+        assert_eq!(state.hive().view.run_id(), Some(root));
     }
 
     #[test]
-    fn opening_spydr_requires_an_explicit_workspace() {
+    fn opening_host_hive_requires_an_explicit_workspace() {
         let mut app = App::new(vec2(1280.0, 820.0));
         let state = &mut app.state;
         state.workspaces.insert("other".into(), WorkspaceDescriptor {
@@ -3113,25 +3140,24 @@ mod tests {
             ..Default::default()
         });
         state.sorted_workspace_ids.push("other".into());
-        state.spydr.view.draft = Some(Draft {
+        state.hive_mut().view.draft = Some(Draft {
             title: "Keep this".into(),
-            workspace: Some("other".into()),
+            workspace: None,
             ..Default::default()
         });
-        state.selected_workspace_id = Some("other".into());
         state.open_view(ActiveView::Spydr);
         assert!(find(&app.settle(), "Choose a workspace").is_some());
-        assert_eq!(app.state.spydr.view.draft().unwrap().workspace, None);
+        assert_eq!(app.state.hive().view.draft().unwrap().workspace, None);
         app.click("Start");
-        assert!(app.state.spydr.tasks().is_empty());
-        app.state.spydr.view.pending_workspace = Some("ws".into());
+        assert!(app.state.hive().tasks().is_empty());
+        app.state.hive_mut().view.pending_workspace = Some("ws".into());
         app.settle();
-        let draft = app.state.spydr.view.draft().unwrap();
+        let draft = app.state.hive().view.draft().unwrap();
         assert_eq!(draft.workspace.as_deref(), Some("ws"));
         assert_eq!(draft.title, "Keep this");
-        app.state.spydr.view.open_new_screen();
+        app.state.hive_mut().view.open_new_screen();
         app.settle();
-        assert_eq!(app.state.spydr.view.draft().unwrap().workspace, None);
+        assert_eq!(app.state.hive().view.draft().unwrap().workspace, None);
     }
 
     #[test]
@@ -3144,12 +3170,12 @@ mod tests {
         ws.project_kind = Some("git".into());
         ws.project_root_path = Some("/project".into());
         ws.branch = Some("wip/other".into());
-        app.state.spydr.view.pending_workspace = Some("ws".into());
+        app.state.hive_mut().view.pending_workspace = Some("ws".into());
         let title = "Write a guide for administrators and maintainers";
-        app.state.spydr.view.draft.as_mut().unwrap().title = title.into();
+        app.state.hive_mut().view.draft.as_mut().unwrap().title = title.into();
         let mut start = |app: &mut App| {
             assert!(find(&app.click("Start"), "Creating worktree").is_some());
-            assert!(app.state.spydr.tasks().is_empty());
+            assert!(app.state.hive().tasks().is_empty());
             std::iter::from_fn(|| commands.try_recv().ok()).find_map(|cmd| match cmd {
                 UiCommand::Ask(ask @ Ask::SpydrWorktree { .. }) => Some(ask),
                 _ => None,
@@ -3165,65 +3191,65 @@ mod tests {
         assert!(branch.starts_with("hive/write-a-guide-") && branch.len() <= 50 && !branch.contains("--"));
         app.state.take_answer(first.clone(), Err("permission denied".into()));
         assert!(app.settle().iter().any(|(text, _)| text.contains("permission denied")));
-        assert_eq!(app.state.spydr.view.draft().unwrap().title, title);
+        assert_eq!(app.state.hive().view.draft().unwrap().title, title);
         let second = start(&mut app);
-        assert_ne!(app.state.spydr.view.creating.as_deref(), Some(branch));
+        assert_ne!(app.state.hive().view.creating.as_deref(), Some(branch));
         let response = |dir| serde_json::json!({"workspace": {
             "id": "fresh", "workspaceKind": "worktree", "workspaceDirectory": dir,
         }});
         app.state.take_answer(second, Ok(response("/repo")));
-        assert!(app.state.spydr.tasks().is_empty());
+        assert!(app.state.hive().tasks().is_empty());
         let third = start(&mut app);
         app.state.take_answer(first, Ok(response("/stale")));
-        assert!(app.state.spydr.tasks().is_empty());
+        assert!(app.state.hive().tasks().is_empty());
         let mut wrong = response("/different");
         wrong["workspace"]["gitRuntime"] = serde_json::json!({"currentBranch": "wip/unrelated"});
         app.state.take_answer(third, Ok(wrong));
-        assert!(app.state.spydr.tasks().is_empty());
+        assert!(app.state.hive().tasks().is_empty());
         let last = start(&mut app);
         let mut fresh = response("/fresh");
-        fresh["workspace"]["gitRuntime"] = serde_json::json!({"currentBranch": app.state.spydr.view.creating});
+        fresh["workspace"]["gitRuntime"] = serde_json::json!({"currentBranch": app.state.hive().view.creating});
         app.state.take_answer(last, Ok(fresh));
-        assert_eq!(app.state.spydr.tasks().len(), 1);
-        let task = app.state.spydr.tasks().values().next().unwrap();
+        assert_eq!(app.state.hive().tasks().len(), 1);
+        let task = app.state.hive().tasks().values().next().unwrap();
         assert_eq!(task.place().unwrap(), &Place { workspace: "fresh".into(), cwd: "/fresh".into() });
-        assert!(app.state.spydr.view.draft().unwrap().workspace.is_none());
+        assert!(app.state.hive().view.draft().unwrap().workspace.is_none());
     }
 
     #[test]
     fn a_closed_worktree_channel_leaves_the_draft_ready_for_retry() {
         let mut app = App::new(vec2(1280.0, 1100.0));
         app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
-        app.state.spydr.view.pending_workspace = Some("ws".into());
-        app.state.spydr.view.draft.as_mut().unwrap().title = "Keep me".into();
+        app.state.hive_mut().view.pending_workspace = Some("ws".into());
+        app.state.hive_mut().view.draft.as_mut().unwrap().title = "Keep me".into();
         app.click("Start");
-        let view = &app.state.spydr.view;
+        let view = &app.state.hive().view;
         assert!(view.creating.is_none() && view.worktree_error.is_some());
         assert_eq!(view.draft().unwrap().title, "Keep me");
-        assert!(app.state.spydr.tasks().is_empty());
+        assert!(app.state.hive().tasks().is_empty());
     }
 
     #[test]
     fn git_workspaces_allow_explicit_in_place_runs() {
         let mut app = App::new(vec2(1280.0, 1100.0));
         app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
-        app.state.spydr.view.pending_workspace = Some("ws".into());
-        app.state.spydr.view.draft.as_mut().unwrap().title = "Read the manual".into();
+        app.state.hive_mut().view.pending_workspace = Some("ws".into());
+        app.state.hive_mut().view.draft.as_mut().unwrap().title = "Read the manual".into();
         app.click("Create a new worktree for this run");
         app.click("Start");
-        let task = app.state.spydr.tasks().values().next().unwrap();
+        let task = app.state.hive().tasks().values().next().unwrap();
         assert_eq!(task.place().unwrap().cwd, "/repo");
     }
 
     fn changed_limits(app: &mut App) -> Settings {
         let unchanged = Settings {
-            model: app.state.spydr.settings().model.clone(),
+            model: app.state.hive().settings().model.clone(),
             role_models: std::array::from_fn(|_| Some(ModelChoice::default())),
             approve_root: false,
             review_retries: 7,
             ..Settings::default()
         };
-        app.state.spydr.set_settings(Settings {
+        app.state.hive_mut().set_settings(Settings {
             max_subtasks: 9, min_subtasks: 8, max_depth: None, max_tasks: None,
             concurrency: 5, workers: 2, merge: Merge::Reconcile, timeout_minutes: 30,
             agent_retries: 3, keep_chats: true, ..unchanged.clone()
@@ -3234,11 +3260,11 @@ mod tests {
     #[test]
     fn limits_reset_individually_and_together_without_changing_review_or_models() {
         let mut app = App::new(vec2(1280.0, 2400.0));
-        app.state.spydr.view.screen = Screen::Settings;
+        app.state.hive_mut().view.screen = Screen::Settings;
         let expected = changed_limits(&mut app);
         app.settle();
         app.reset("Reset Maximum subtasks to default (4)");
-        let set = app.state.spydr.settings();
+        let set = app.state.hive().settings();
         assert_eq!(set.min_subtasks, set.max_subtasks);
         assert_eq!(set.max_subtasks, Settings::default().max_subtasks);
         for label in [
@@ -3249,14 +3275,14 @@ mod tests {
         ] {
             app.reset(&format!("Reset {label}"));
         }
-        assert_eq!(app.state.spydr.settings(), &expected);
+        assert_eq!(app.state.hive().settings(), &expected);
         assert!(find(&app.settle(), "Reset splitting and work").is_none());
         changed_limits(&mut app);
         app.click("Reset splitting and work");
-        assert_eq!(app.state.spydr.settings(), &expected);
+        assert_eq!(app.state.hive().settings(), &expected);
         app.reset("Reset Review retries to default (2)");
         app.reset("Reset Approve results to default (On)");
-        let settings = app.state.spydr.settings();
+        let settings = app.state.hive().settings();
         assert_eq!((settings.review_retries, settings.approve_root), (2, true));
     }
 
@@ -3267,21 +3293,21 @@ mod tests {
             let expected = changed_limits(&mut app);
             let draft = Draft { title: "Keep this".into(), workspace: Some("ws".into()), ..Draft::default() };
             let changed = Draft { depth: Some(Depth::Levels(1)), force_split: true, ..draft.clone() };
-            app.state.spydr.view.set_draft(changed.clone());
+            app.state.hive_mut().view.set_draft(changed.clone());
             app.click("Run options");
             app.reset("Reset Split depth for this run to default (No limit)");
             app.reset("Reset Request a split even for a small task to default (Off)");
             app.reset("Reset Agents at once to default (4)");
             app.reset("Reset Workers on a task to default (1)");
             app.reset("Reset Tasks at most to default (40)");
-            assert_eq!(app.state.spydr.view.draft(), Some(&draft));
-            assert_eq!(app.state.spydr.settings().max_tasks, expected.max_tasks);
+            assert_eq!(app.state.hive().view.draft(), Some(&draft));
+            assert_eq!(app.state.hive().settings().max_tasks, expected.max_tasks);
             app.click("Run options");
-            app.state.spydr.view.set_draft(changed);
-            let shared = app.state.spydr.settings().clone();
+            app.state.hive_mut().view.set_draft(changed);
+            let shared = app.state.hive().settings().clone();
             app.click("Reset this run");
-            assert_eq!(app.state.spydr.settings(), &shared);
-            assert_eq!(app.state.spydr.view.draft(), Some(&draft));
+            assert_eq!(app.state.hive().settings(), &shared);
+            assert_eq!(app.state.hive().view.draft(), Some(&draft));
             assert!(find(&app.settle(), "Reset this run").is_none());
         }
     }
@@ -3312,11 +3338,11 @@ mod tests {
     fn spydr_expanded_launch_form_fits_without_scrolling() {
         let mut app = App::new(vec2(1920.0, 1080.0));
         app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
-        let mut settings = app.state.spydr.settings().clone();
+        let mut settings = app.state.hive().settings().clone();
         settings.concurrency = 8;
         settings.workers = 4;
-        app.state.spydr.set_settings(settings);
-        app.state.spydr.view.set_draft(Draft {
+        app.state.hive_mut().set_settings(settings);
+        app.state.hive_mut().view.set_draft(Draft {
             title: "Write the manual".into(),
             description: "Explain setup.\nWalk through a migration.\nInclude rollback steps.".into(),
             workspace: Some("ws".into()),
@@ -3359,12 +3385,12 @@ mod tests {
         let warns = |texts: &Texts| texts.iter().any(|(text, rect)| {
             text.starts_with("High workload.") && text.contains("8 agents") && rect.right() <= 420.0
         });
-        let mut settings = app.state.spydr.settings().clone();
+        let mut settings = app.state.hive().settings().clone();
         settings.concurrency = 7;
-        app.state.spydr.set_settings(settings.clone());
+        app.state.hive_mut().set_settings(settings.clone());
         assert!(!app.settle().iter().any(|(text, _)| text.starts_with("High workload.")));
         settings.concurrency = 8;
-        app.state.spydr.set_settings(settings);
+        app.state.hive_mut().set_settings(settings);
         let launch = app.settle();
         let provider = find(&launch, "Provider").unwrap();
         let model = find(&launch, "Model").unwrap();
@@ -3391,56 +3417,56 @@ mod tests {
         };
         assert_eq!(badge(&mut app), Some(1));
         let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
-        let second = app.state.spydr.submit(&Draft::default(), place);
+        let second = app.state.hive_mut().submit(&Draft::default(), place);
         assert_eq!(badge(&mut app), Some(2));
-        app.state.spydr.set_paused(second, true);
+        app.state.hive_mut().set_paused(second, true);
         assert_eq!(badge(&mut app), Some(1));
-        app.state.spydr.offer(root, "Ready");
+        app.state.hive_mut().offer(root, "Ready");
         assert_eq!(badge(&mut app), Some(1));
-        app.state.spydr.approve(root);
+        app.state.hive_mut().approve(root);
         assert_eq!(badge(&mut app), None);
-        app.state.spydr.set_paused(second, false);
+        app.state.hive_mut().set_paused(second, false);
         assert_eq!(badge(&mut app), Some(1));
-        app.state.spydr.delete(second);
+        app.state.hive_mut().delete(second);
         assert_eq!(badge(&mut app), None);
     }
 
     #[test]
     fn settings_return_to_the_draft_without_rounding_short_timeouts() {
         let (mut app, _) = App::with_run(vec2(1280.0, 920.0));
-        app.state.spydr.set_settings(Settings { timeout_minutes: 1, ..Settings::default() });
-        app.state.spydr.view.screen = Screen::New;
-        app.state.spydr.view.draft = Some(Draft { title: "Keep me".into(), ..Draft::default() });
+        app.state.hive_mut().set_settings(Settings { timeout_minutes: 1, ..Settings::default() });
+        app.state.hive_mut().view.screen = Screen::New;
+        app.state.hive_mut().view.draft = Some(Draft { title: "Keep me".into(), ..Draft::default() });
         assert!(find(&app.settle(), "Agents at once").is_none());
         app.click("Settings");
         app.click("Done");
-        assert_eq!(app.state.spydr.settings().timeout_minutes, 1);
-        assert_eq!(app.state.spydr.view.screen, Screen::New);
+        assert_eq!(app.state.hive().settings().timeout_minutes, 1);
+        assert_eq!(app.state.hive().view.screen, Screen::New);
         app.click("Settings");
         app.escape();
-        assert_eq!(app.state.spydr.view.screen, Screen::New);
-        assert_eq!(app.state.spydr.view.draft.as_ref().unwrap().title, "Keep me");
+        assert_eq!(app.state.hive().view.screen, Screen::New);
+        assert_eq!(app.state.hive().view.draft.as_ref().unwrap().title, "Keep me");
     }
 
     #[test]
     fn launch_checks_only_reachable_roles_and_never_truncates_the_draft() {
         let mut app = App::new(vec2(420.0, 1040.0));
-        let mut settings = app.state.spydr.settings().clone();
+        let mut settings = app.state.hive().settings().clone();
         settings.role_models[Role::Reviewer as usize] = Some(ModelChoice::default());
-        app.state.spydr.set_settings(settings);
-        app.state.spydr.view.draft = Some(Draft {
+        app.state.hive_mut().set_settings(settings);
+        app.state.hive_mut().view.draft = Some(Draft {
             title: "é".repeat(MAX_TITLE + 1), workspace: Some("ws".into()), ..Draft::default()
         });
         let texts = app.click("Start");
         assert!(find(&texts, "Shorten the task name to 200 characters.").is_some());
-        assert!(app.state.spydr.tasks().is_empty());
-        app.state.spydr.view.draft.as_mut().unwrap().title.pop();
+        assert!(app.state.hive().tasks().is_empty());
+        app.state.hive_mut().view.draft.as_mut().unwrap().title.pop();
         let texts = app.click("Start");
         assert!(find(&texts, "Change the Reviewer assignment in Settings → Models.").is_some());
-        assert!(app.state.spydr.tasks().is_empty());
-        app.state.spydr.view.draft.as_mut().unwrap().depth = Some(Depth::Levels(0));
+        assert!(app.state.hive().tasks().is_empty());
+        app.state.hive_mut().view.draft.as_mut().unwrap().depth = Some(Depth::Levels(0));
         app.click("Start");
-        assert_eq!(app.state.spydr.tasks().len(), 1);
+        assert_eq!(app.state.hive().tasks().len(), 1);
     }
 
     #[test]
@@ -3465,17 +3491,17 @@ mod tests {
         use crate::theme::ThemeKind;
 
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        let child = app.state.spydr.tasks()[&root].children[0];
-        app.state.spydr.offer(child, "Installation instructions");
-        app.state.spydr.approve(child);
-        let started = app.state.spydr.tasks()[&root].created.unwrap();
+        let child = app.state.hive().tasks()[&root].children[0];
+        app.state.hive_mut().offer(child, "Installation instructions");
+        app.state.hive_mut().approve(child);
+        let started = app.state.hive().tasks()[&root].created.unwrap();
         for (index, role) in Role::ALL.into_iter().enumerate() {
             let began = started + index as i64 * 10;
-            app.state.spydr.add_test_attempt(child, crate::spydr::Attempt {
+            app.state.hive_mut().add_test_attempt(child, crate::spydr::Attempt {
                 role, seat: 0, began, ended: began + 5, outcome: crate::spydr::Outcome::Completed, agent_id: None,
             });
         }
-        app.state.spydr.view.timeline = true;
+        app.state.hive_mut().view.timeline = true;
         for kind in ThemeKind::ALL {
             app.state.theme = kind;
             app.state.sync_theme(&app.ctx);
@@ -3494,14 +3520,15 @@ mod tests {
     #[test]
     fn the_page_is_drawn_in_the_colours_of_every_theme() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        app.state.spydr.on_listed();
+        app.state.hive_mut().on_listed();
         for kind in crate::theme::ThemeKind::ALL {
             app.state.theme = kind;
             app.state.sync_theme(&app.ctx);
             app.state.apply_next_look(&app.ctx);
             let p = app.state.palette;
             for (screen, selected) in [(Screen::Run, None), (Screen::Run, Some(root)), (Screen::New, None)] {
-                (app.state.spydr.view.screen, app.state.spydr.view.selected) = (screen, selected);
+                let view = &mut app.state.hive_mut().view;
+                (view.screen, view.selected) = (screen, selected);
                 app.settle();
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, app.size)),
@@ -3544,14 +3571,14 @@ mod tests {
         let mut app = App::new(vec2(1280.0, 1000.0));
         assert!(find(&app.settle(), "Name the task to start.").is_some());
         app.click("Start");
-        assert!(app.state.spydr.tasks().is_empty());
+        assert!(app.state.hive().tasks().is_empty());
 
         let draft = Draft { title: "Write the manual".into(), workspace: Some("ws".into()), ..Default::default() };
-        app.state.spydr.view.draft = Some(draft);
+        app.state.hive_mut().view.draft = Some(draft);
         let texts = app.click("Start");
-        assert_eq!(app.state.spydr.tasks().len(), 1);
+        assert_eq!(app.state.hive().tasks().len(), 1);
         assert!(find(&texts, "1 waiting").is_some(), "{texts:?}");
-        assert_eq!(app.state.spydr.settings().model.provider, "codex");
+        assert_eq!(app.state.hive().settings().model.provider, "codex");
     }
 
     /// What the button with this label covers, if it is there.
@@ -3568,9 +3595,9 @@ mod tests {
         for mode in ["hive", "tree", "text"] {
             let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
             app.state.config.animate_interface = false;
-            set_view_mode(&mut app.state.spydr.view, mode);
+            set_view_mode(&mut app.state.hive_mut().view, mode);
             app.state.show_left_sidebar = false;
-            set_activity_open(&mut app.state.spydr.view, false);
+            set_activity_open(&mut app.state.hive_mut().view, false);
             let twice = |app: &mut App, title: &str| {
                 // The details of a task come after the picture.
                 let texts = app.settle();
@@ -3582,7 +3609,7 @@ mod tests {
                 app.settle()
             };
             let texts = twice(&mut app, "Resolve conflicts");
-            assert!(app.state.spydr.view.folded.contains(&ids["Resolve conflicts"]), "{mode}");
+            assert!(app.state.hive().view.folded.contains(&ids["Resolve conflicts"]), "{mode}");
             assert!(find(&texts, "Three-way merge").is_none(), "{mode}");
             let texts = twice(&mut app, "Resolve conflicts");
             assert!(find(&texts, "Three-way merge").is_some(), "{mode}");
@@ -3612,8 +3639,8 @@ mod tests {
         for size in [vec2(1280.0, 820.0), vec2(430.0, 1100.0)] {
             let (mut app, ids) = App::with_busy_run(size);
             app.state.config.animate_interface = false;
-            set_view_mode(&mut app.state.spydr.view, "text");
-            set_activity_open(&mut app.state.spydr.view, false);
+            set_view_mode(&mut app.state.hive_mut().view, "text");
+            set_activity_open(&mut app.state.hive_mut().view, false);
             app.state.agents.get_mut("pressure").unwrap().snapshot.pending_permissions.as_mut().unwrap()[0].title = Some("Run the load test".into());
             let texts = app.settle();
             let mut last = 0.0;
@@ -3629,9 +3656,9 @@ mod tests {
             let fold = button(&mut app, "Hide the subtasks of Local write queue").unwrap();
             let texts = app.click_at(fold.center());
             assert!(find(&texts, "Journal format").is_none() && find(&texts, "+4").is_some());
-            assert_eq!(app.state.spydr.view.selected, None);
+            assert_eq!(app.state.hive().view.selected, None);
             app.click("Conflict dialog");
-            assert_eq!(app.state.spydr.view.selected, Some(ids["Conflict dialog"]));
+            assert_eq!(app.state.hive().view.selected, Some(ids["Conflict dialog"]));
         }
     }
 
@@ -3639,11 +3666,11 @@ mod tests {
     fn arrows_go_through_the_text_view_line_by_line() {
         let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
         app.state.config.animate_interface = false;
-        set_view_mode(&mut app.state.spydr.view, "text");
+        set_view_mode(&mut app.state.hive_mut().view, "text");
         app.settle();
         let mut go = |key: Key| {
             app.press(key);
-            app.state.spydr.view.selected
+            app.state.hive().view.selected
         };
         assert_eq!(go(Key::ArrowDown), Some(ids["Ship offline mode"]));
         assert_eq!(go(Key::ArrowDown), Some(ids["Map the sync protocol"]));
@@ -3655,7 +3682,7 @@ mod tests {
         assert_eq!(go(Key::ArrowDown), Some(ids["Resolve conflicts"]));
         assert_eq!(go(Key::ArrowUp), Some(ids["Local write queue"]));
         assert_eq!(go(Key::ArrowLeft), Some(ids["Ship offline mode"]));
-        app.state.spydr.view.select(Some(ids["Three-way merge"]));
+        app.state.hive_mut().view.select(Some(ids["Three-way merge"]));
         app.press(Key::Enter);
         assert_eq!(app.state.selected_agent_id.as_deref(), Some("merge"));
     }
@@ -3666,8 +3693,8 @@ mod tests {
         app.state.config.animate_interface = false;
         app.settle();
         app.press(Key::Enter);
-        assert_eq!(app.state.spydr.view.selected, Some(ids["Ship offline mode"]));
-        app.state.spydr.view.select(Some(ids["Conflict dialog"]));
+        assert_eq!(app.state.hive().view.selected, Some(ids["Ship offline mode"]));
+        app.state.hive_mut().view.select(Some(ids["Conflict dialog"]));
         app.press(Key::Enter);
         assert_eq!(app.state.selected_agent_id.as_deref(), Some("dialog"));
     }
@@ -3681,7 +3708,7 @@ mod tests {
             let at = find(&app.settle(), "Local write queue").unwrap().center();
             let menu = app.click_with(at, PointerButton::Secondary);
             app.click_at(find(&menu, item).unwrap_or_else(|| panic!("{item}")).center());
-            assert_eq!(app.state.spydr.view.folded.contains(&parent), is_folded);
+            assert_eq!(app.state.hive().view.folded.contains(&parent), is_folded);
         }
         let leaf = find(&app.settle(), "Release notes").unwrap().center();
         let menu = app.click_with(leaf, PointerButton::Secondary);
@@ -3693,9 +3720,9 @@ mod tests {
         let (mut app, _) = App::with_busy_run(vec2(1280.0, 820.0));
         app.state.config.animate_interface = false;
         app.state.show_left_sidebar = false;
-        set_activity_open(&mut app.state.spydr.view, false);
+        set_activity_open(&mut app.state.hive_mut().view, false);
         for (zoom, has_title, has_state) in [(1.0, true, true), (0.6, true, false), (0.3, false, false)] {
-            app.state.spydr.view.stage.camera = Some(web::Camera { target: Pos2::ZERO, zoom });
+            app.state.hive_mut().view.stage.camera = Some(web::Camera { target: Pos2::ZERO, zoom });
             let texts = app.settle();
             assert_eq!(find(&texts, "Local write queue").is_some(), has_title, "{zoom}");
             assert_eq!(find(&texts, "An agent asks you").is_some() || find(&texts, "1 of 4 subtasks done").is_some(), has_state, "{zoom}");
@@ -3717,7 +3744,7 @@ mod tests {
         }
         app.frame(vec![press(from + vec2(240.0, 0.0), false)]);
         app.step = 0.1;
-        let target = |app: &App| app.state.spydr.view.stage.camera.unwrap().target;
+        let target = |app: &App| app.state.hive().view.stage.camera.unwrap().target;
         let released = target(&app);
         for _ in 0..4 {
             app.settle();
@@ -3733,11 +3760,11 @@ mod tests {
         let (mut app, ids) = App::with_busy_run(vec2(1280.0, 820.0));
         let level = |app: &mut App, title: &str| {
             let root = ids["Ship offline mode"];
-            let mut view = std::mem::take(&mut app.state.spydr.view);
+            let mut view = std::mem::take(&mut app.state.hive_mut().view);
             let p = app.state.palette;
-            let page = Page { state: &app.state, p, look: Look::new(p), texture: None, view: &mut view };
-            let level = page.cards(root, app.state.spydr.tasks(), None, None)[&ids[title]].level;
-            app.state.spydr.view = view;
+            let page = Page { state: &app.state, p, look: Look::new(p), texture: None, view: &mut view, active: true };
+            let level = page.cards(root, app.state.hive().tasks(), None, None)[&ids[title]].level;
+            app.state.hive_mut().view = view;
             assert!((0.0..=1.0).contains(&level));
             level
         };
@@ -3747,7 +3774,7 @@ mod tests {
         assert!(level(&mut app, "Three-way merge") > before + 0.1);
         assert!(level(&mut app, "Conflict dialog") > before);
         let parent = level(&mut app, "Settings and status UI");
-        app.state.spydr.approve(ids["Storage limits"]);
+        app.state.hive_mut().approve(ids["Storage limits"]);
         assert!(parent == 0.0 && level(&mut app, "Settings and status UI") > 0.25);
     }
 
@@ -3757,38 +3784,38 @@ mod tests {
         for _ in 0..4 {
             app.settle();
         }
-        let mut before = app.state.spydr.view.stage.comb_draws();
+        let mut before = app.state.hive().view.stage.comb_draws();
         app.settle();
-        assert_eq!(app.state.spydr.view.stage.comb_draws(), before, "bees and honey in motion leave the other cells alone");
+        assert_eq!(app.state.hive().view.stage.comb_draws(), before, "bees and honey in motion leave the other cells alone");
         for y in 30..70 {
             app.frame(vec![Event::PointerMoved(pos2(500.0, y as f32 * 9.0))]);
         }
         app.render(vec![Event::PointerGone]);
-        assert_eq!(app.state.spydr.view.stage.comb_draws(), before, "nor does the pointer touch them");
+        assert_eq!(app.state.hive().view.stage.comb_draws(), before, "nor does the pointer touch them");
 
         type Change = fn(&mut App, &HashMap<&'static str, TaskId>);
         let changes: [(&str, Change); 6] = [
-            ("camera", |app, _| app.state.spydr.view.stage.camera = Some(web::Camera { target: pos2(40.0, 10.0), zoom: 0.9 })),
+            ("camera", |app, _| app.state.hive_mut().view.stage.camera = Some(web::Camera { target: pos2(40.0, 10.0), zoom: 0.9 })),
             ("theme", |app, _| {
                 let light = crate::theme::ThemeKind::Light;
                 (app.state.theme, app.state.config.theme) = (light, light);
                 app.state.sync_theme(&app.ctx);
             }),
             ("pixels", |app, _| app.ctx.set_pixels_per_point(1.5)),
-            ("status", |app, ids| app.state.spydr.approve(ids["Storage limits"])),
-            ("mode", |app, _| { set_view_mode(&mut app.state.spydr.view, "tree"); }),
+            ("status", |app, ids| app.state.hive_mut().approve(ids["Storage limits"])),
+            ("mode", |app, _| { set_view_mode(&mut app.state.hive_mut().view, "tree"); }),
             ("size", |app, _| app.size.x -= 200.0),
         ];
         for (what, change) in changes {
             change(&mut app, &ids);
             app.settle();
             app.settle();
-            let after = app.state.spydr.view.stage.comb_draws();
+            let after = app.state.hive().view.stage.comb_draws();
             assert_ne!(after, before, "{what}");
             app.settle();
-            before = app.state.spydr.view.stage.comb_draws();
+            before = app.state.hive().view.stage.comb_draws();
             app.settle();
-            assert_eq!(app.state.spydr.view.stage.comb_draws(), before, "{what} is over");
+            assert_eq!(app.state.hive().view.stage.comb_draws(), before, "{what} is over");
         }
     }
 
@@ -3802,7 +3829,7 @@ mod tests {
             for _ in 0..3 {
                 app.settle();
             }
-            assert_eq!(app.state.spydr.view.stage.wants_frames, is_busy);
+            assert_eq!(app.state.hive().view.stage.wants_frames, is_busy);
         }
     }
 
@@ -3812,7 +3839,7 @@ mod tests {
             let (mut app, _) = App::with_run(size);
             let texts = app.settle();
             assert!(find(&texts, "0 of 4 subtasks done").is_some() || size.x < 500.0, "{texts:?}");
-            app.state.spydr.view.selected = app.state.spydr.tasks().keys().nth(1).copied();
+            app.state.hive_mut().view.selected = app.state.hive().tasks().keys().nth(1).copied();
             let texts = app.settle();
             for text in ["Part of Write the manual", "Pause", "Delete"] {
                 let rect = find(&texts, text).unwrap_or_else(|| panic!("{text} at {size}: {texts:?}"));
@@ -3821,9 +3848,9 @@ mod tests {
             let texts = app.click("Delete");
             assert!(find(&texts, "Keep").is_some());
             app.escape();
-            assert!(app.state.spydr.view.asking.is_none() && app.state.spydr.view.selected.is_some());
+            assert!(app.state.hive().view.asking.is_none() && app.state.hive().view.selected.is_some());
             app.escape();
-            assert!(app.state.spydr.view.selected.is_none());
+            assert!(app.state.hive().view.selected.is_none());
             assert_eq!(app.state.active_view, ActiveView::Spydr);
             app.escape();
             assert_eq!(app.state.active_view, ActiveView::Conversation);
@@ -3833,7 +3860,7 @@ mod tests {
     #[test]
     fn spiders_come_down_and_go_around_their_task_until_it_is_gone() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        app.state.spydr.on_listed();
+        app.state.hive_mut().on_listed();
         // A thread draws the lights, which takes over 10 s in a debug build that has the processor alone.
         let give_up = crate::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.state.graph.view.texture(&app.ctx).is_none() {
@@ -3847,16 +3874,16 @@ mod tests {
                 app.settle();
             }
         }
-        assert_eq!(app.state.spydr.tasks().keys().filter(|id| app.state.spydr.calls(**id).next().is_some()).count(), 5);
+        assert_eq!(app.state.hive().tasks().keys().filter(|id| app.state.hive().calls(**id).next().is_some()).count(), 5);
         assert!(find(&app.settle(), "4 at work").is_some());
-        app.state.spydr.delete(root);
+        app.state.hive_mut().delete(root);
         assert!(find(&app.settle(), "What should be done?").is_some());
     }
 
     #[test]
     fn arrows_and_chips_go_from_task_to_task() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        let below = app.state.spydr.tasks()[&root].children.clone();
+        let below = app.state.hive().tasks()[&root].children.clone();
         app.settle();
         for (key, goal) in [
             (Key::ArrowDown, root),
@@ -3867,43 +3894,43 @@ mod tests {
             (Key::ArrowUp, root),
         ] {
             app.press(key);
-            assert_eq!(app.state.spydr.view.selected, Some(goal), "{key:?}");
+            assert_eq!(app.state.hive().view.selected, Some(goal), "{key:?}");
         }
-        app.state.spydr.offer(below[2], "Done.");
+        app.state.hive_mut().offer(below[2], "Done.");
         app.click("1 needs you");
-        assert_eq!(app.state.spydr.view.selected, Some(below[2]));
+        assert_eq!(app.state.hive().view.selected, Some(below[2]));
     }
 
     #[test]
     fn keyboard_opens_the_result_and_starts_another_draft() {
         let (mut app, root) = App::with_run(vec2(420.0, 820.0));
-        app.state.spydr.offer(root, "Release notes");
-        app.state.spydr.approve(root);
+        app.state.hive_mut().offer(root, "Release notes");
+        app.state.hive_mut().approve(root);
         let texts = app.settle();
         let button = find(&texts, "View result").expect("completed run action");
         assert!(button.right() <= app.size.x);
         app.press(Key::Enter);
-        assert_eq!(app.state.spydr.view.selected, Some(root));
+        assert_eq!(app.state.hive().view.selected, Some(root));
         app.escape();
         app.press(Key::N);
-        assert_eq!(app.state.spydr.view.screen, Screen::New);
-        assert!(app.state.spydr.roots().eq([root]));
+        assert_eq!(app.state.hive().view.screen, Screen::New);
+        assert!(app.state.hive().roots().eq([root]));
     }
 
     #[test]
     fn a_result_is_approved_or_sent_back_from_its_details() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
-        app.state.spydr.offer(root, "The **manual**.");
+        app.state.hive_mut().offer(root, "The **manual**.");
         app.click("Read it");
-        assert_eq!(app.state.spydr.view.selected, Some(root));
+        assert_eq!(app.state.hive().view.selected, Some(root));
         app.click("Reject");
-        app.state.spydr.view.notes = "Shorter.".into();
+        app.state.hive_mut().view.notes = "Shorter.".into();
         app.click("Send back");
-        assert_eq!(app.state.spydr.tasks()[&root].verdict.as_ref().unwrap().notes, "Shorter.");
+        assert_eq!(app.state.hive().tasks()[&root].verdict.as_ref().unwrap().notes, "Shorter.");
 
-        app.state.spydr.offer(root, "The manual.");
+        app.state.hive_mut().offer(root, "The manual.");
         app.click("Approve");
-        assert_eq!(app.state.spydr.tasks()[&root].status, Status::Closed);
+        assert_eq!(app.state.hive().tasks()[&root].status, Status::Closed);
     }
 
     #[test]
@@ -3915,19 +3942,19 @@ mod tests {
         const STEPPER: f32 = 96.0;
         let row = label.bottom() + 16.0;
         app.click_at(pos2(label.left() + STEPPER - 12.0, row));
-        assert_eq!(app.state.spydr.settings().concurrency, 5);
+        assert_eq!(app.state.hive().settings().concurrency, 5);
         app.click_at(pos2(label.left() + STEPPER * 0.5, row));
         app.frame(vec![Event::Text("12".into())]);
         app.press(Key::Enter);
         app.settle();
-        assert_eq!(app.state.spydr.settings().concurrency, 12);
-        assert!(app.state.spydr.tasks().is_empty(), "Enter in the field starts nothing");
+        assert_eq!(app.state.hive().settings().concurrency, 12);
+        assert!(app.state.hive().tasks().is_empty(), "Enter in the field starts nothing");
 
         let (mut app, _) = App::with_run(vec2(1280.0, 820.0));
         let texts = app.settle();
         let number = texts.iter().rev().find(|(text, rect)| text == "4" && rect.top() > 700.0).unwrap().1;
         app.click_at(number.center() - vec2(34.0, 0.0));
-        assert_eq!(app.state.spydr.settings().concurrency, 3);
+        assert_eq!(app.state.hive().settings().concurrency, 3);
     }
 
     #[test]
@@ -3935,8 +3962,8 @@ mod tests {
         for size in [vec2(420.0, 820.0), vec2(1280.0, 820.0), vec2(1440.0, 900.0)] {
             let (mut app, root) = App::with_run(size);
             for selected in [None, Some(root)] {
-                app.state.spydr.view.screen = Screen::Run;
-                app.state.spydr.view.selected = selected;
+                app.state.hive_mut().view.screen = Screen::Run;
+                app.state.hive_mut().view.selected = selected;
                 // The activity has a line with the same words. The gear is left of the button.
                 let name = if size.x < 500.0 { "New" } else { "New task" };
                 let texts = app.settle();
@@ -3947,10 +3974,10 @@ mod tests {
                     .unwrap()
                     .1;
                 app.click_at(new.left_center() - vec2(52.0, 0.0));
-                assert_eq!(app.state.spydr.view.screen, Screen::Settings, "{size} {selected:?}");
-                app.state.spydr.view.screen = Screen::Run;
+                assert_eq!(app.state.hive().view.screen, Screen::Settings, "{size} {selected:?}");
+                app.state.hive_mut().view.screen = Screen::Run;
                 app.click_at(new.center());
-                assert_eq!(app.state.spydr.view.screen, Screen::New, "{size} {selected:?}");
+                assert_eq!(app.state.hive().view.screen, Screen::New, "{size} {selected:?}");
             }
         }
     }
@@ -3995,14 +4022,14 @@ mod tests {
             ]),
             ..Default::default()
         }];
-        app.state.spydr.view.screen = Screen::Settings;
+        app.state.hive_mut().view.screen = Screen::Settings;
         app.click("Presets");
         app.click("Apply quality");
-        let settings = app.state.spydr.settings();
+        let settings = app.state.hive().settings();
         assert_eq!(settings.model_for(Role::Worker).model.as_deref(), Some("claude-opus-5-6"));
         assert_eq!(settings.model_for(Role::Reviewer).model.as_deref(), Some("claude-opus-5-5"));
         app.click("Apply value");
-        let settings = app.state.spydr.settings();
+        let settings = app.state.hive().settings();
         assert_eq!(settings.model_for(Role::Worker).model.as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(settings.model_for(Role::Synthesizer).model.as_deref(), Some("claude-opus-5-6"));
     }
@@ -4011,16 +4038,16 @@ mod tests {
     fn presets_replace_overrides_and_allow_returning_to_one_model() {
         let mut app = App::new(vec2(1280.0, 3200.0));
         app.state.providers.push(ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() });
-        app.state.spydr.view.screen = Screen::Settings;
+        app.state.hive_mut().view.screen = Screen::Settings;
         app.click("Presets");
         app.click("Apply mix");
-        assert_eq!(app.state.spydr.settings().model_for(Role::Decomposer).provider, "claude");
+        assert_eq!(app.state.hive().settings().model_for(Role::Decomposer).provider, "claude");
         app.click("Apply review");
-        let settings = app.state.spydr.settings();
+        let settings = app.state.hive().settings();
         assert_eq!(settings.model_for(Role::Decomposer).provider, "codex");
         assert_eq!(settings.model_for(Role::Reviewer).provider, "claude");
         app.click("Clear overrides");
-        assert!(app.state.spydr.settings().role_models.iter().all(Option::is_none));
+        assert!(app.state.hive().settings().role_models.iter().all(Option::is_none));
     }
 
     #[test]
@@ -4090,7 +4117,7 @@ mod tests {
     fn settings_are_kept_in_range_at_every_width() {
         for width in [420.0, 1280.0] {
             let mut app = App::new(vec2(width, 2400.0));
-            app.state.spydr.view.screen = Screen::Settings;
+            app.state.hive_mut().view.screen = Screen::Settings;
             let texts = app.settle();
             for text in ["Maximum subtasks", "Agents at once", "Approve results"] {
                 assert!(find(&texts, text).is_some_and(|rect| rect.right() <= width), "{text} at {width}");
@@ -4122,13 +4149,13 @@ mod tests {
             }]),
             ..Default::default()
         }];
-        let mut settings = app.state.spydr.settings().clone();
+        let mut settings = app.state.hive().settings().clone();
         settings.model = ModelChoice {
             provider: "claude".into(),
             model: Some("claude-opus-5-6".into()),
             thinking_option_id: None,
         };
-        app.state.spydr.set_settings(settings);
+        app.state.hive_mut().set_settings(settings);
         app.ctx.enable_accesskit();
         let mut out = app.render(Vec::new());
         let tree = out.platform_output.accesskit_update.take().unwrap();
@@ -4145,7 +4172,7 @@ mod tests {
         ));
         app.click("High");
         assert_eq!(
-            app.state.spydr.settings().model.thinking_option_id.as_deref(),
+            app.state.hive().settings().model.thinking_option_id.as_deref(),
             Some("high")
         );
     }
@@ -4162,9 +4189,9 @@ mod tests {
         app.ctx.enable_accesskit();
         let mut out = app.render(Vec::new());
         let tree = out.platform_output.accesskit_update.take().unwrap();
-        let root_title = &app.state.spydr.tasks()[&root].title;
-        let child_id = app.state.spydr.tasks()[&root].children[0];
-        let child_title = &app.state.spydr.tasks()[&child_id].title;
+        let root_title = &app.state.hive().tasks()[&root].title;
+        let child_id = app.state.hive().tasks()[&root].children[0];
+        let child_title = &app.state.hive().tasks()[&child_id].title;
         assert!(
             tree.nodes.iter().any(|(_, node)| {
                 node.label().is_some_and(|l| l.starts_with(&format!("Queen, {root_title},")))

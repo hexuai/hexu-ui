@@ -331,6 +331,8 @@ pub struct Session {
     tabs: Vec<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeSet::is_empty", rename = "hive_tabs")]
     spydr_tabs: BTreeSet<String>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Vec::is_empty")]
+    hive_workspaces: Vec<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     tab_order: BTreeMap<String, Vec<String>>,
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
@@ -609,11 +611,12 @@ impl Session {
             },
             tabs: layout.tabs,
             spydr_tabs: layout.spydr_tabs,
+            hive_workspaces: layout.hive_workspaces,
             pinned_workspace_order: layout.pinned_workspace_order,
             tab_order: layout.tab_order,
             closed_tabs: layout.closed_tabs,
             tab_groups: layout.tab_groups,
-            pinned_arena_workspaces: state.arena.pinned_workspaces(),
+            pinned_arena_workspaces: layout.arena_tabs,
             arena_blind_stats: state.arena.leaderboard().to_vec(),
             split_layout: layout.split_layout,
             file_tabs: layout.file_tabs,
@@ -705,6 +708,8 @@ impl Session {
             HostLayout {
                 tabs: self.tabs,
                 spydr_tabs: self.spydr_tabs,
+                hive_workspaces: self.hive_workspaces,
+                arena_tabs: self.pinned_arena_workspaces,
                 pinned_workspace_order: self.pinned_workspace_order,
                 tab_order: self.tab_order,
                 closed_tabs: self.closed_tabs,
@@ -732,7 +737,6 @@ impl Session {
         state.yolo_mode = self.yolo_mode;
         state.yolo_until = self.yolo_until;
         state.expire_yolo_mode(jiff::Timestamp::now().as_second());
-        state.arena.restore_pinned_workspaces(self.pinned_arena_workspaces);
         if self.view == ActiveView::Arena {
             state
                 .arena
@@ -1335,6 +1339,33 @@ mod tests {
             .write_to(&mut png, image::ImageFormat::Png)
             .expect("png");
         png.into_inner()
+    }
+
+    #[test]
+    fn workspace_tool_tabs_and_split_targets_survive_session_restore() {
+        use crate::tabs_layout::{PaneContent, SplitAxis, SplitLayout};
+        let dir = TempDir::new("workspace-tool-splits");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        for id in ["one", "two"] {
+            before.spydr_tabs.insert(id.into());
+            before.arena.open_in_workspace(Some(id));
+        }
+        before.hive_for_workspace_mut("closed");
+        let hive = PaneContent::Hive { workspace_id: Some("one".into()) };
+        let arena = PaneContent::Arena { workspace_id: Some("two".into()) };
+        before.split_layout = Some(SplitLayout::new_split_content(Some(hive.clone()), Some(arena.clone()), SplitAxis::Horizontal));
+        let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        keeper.save(&ctx, &before);
+
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.spydr_tabs, before.spydr_tabs);
+        assert_eq!(after.arena.pinned_workspaces(), ["one", "two"]);
+        assert!(after.workspace_hives.contains_key(&after.hive_scope(Some("closed"))));
+        let layout = after.split_layout.as_ref().unwrap();
+        assert!(layout.pane_for_content(&hive).is_some());
+        assert!(layout.pane_for_content(&arena).is_some());
     }
 
     #[test]

@@ -432,7 +432,7 @@ mod tests {
             })
             .collect();
         let mut arena = Arena::default();
-        arena.unpinned.round = Some(Round {
+        arena.session_mut(None).round = Some(Round {
             prompt: "Question".into(),
             roles,
             blind: Some(blind),
@@ -440,13 +440,13 @@ mod tests {
             cwd: "/repo".into(),
             workspace: "ws".into(),
         });
-        let round = arena.unpinned.round.as_ref().unwrap();
+        let round = arena.session(None).round.as_ref().unwrap();
         assert_eq!(round.answer(0), Some("I am [hidden]."));
         assert_eq!(round.label(1), "Response B");
         assert!(!arena.vote(None, Vote::Winner(2)));
         assert!(arena.vote(None, Vote::Winner(0)));
         assert!(!arena.vote(None, Vote::Tie));
-        let round = arena.unpinned.round.as_ref().unwrap();
+        let round = arena.session(None).round.as_ref().unwrap();
         assert_eq!(round.answer(0), Some("I am a."));
         assert!(round.blind.as_ref().unwrap().identities_visible());
         let rows = arena.leaderboard();

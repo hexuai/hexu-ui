@@ -212,8 +212,10 @@ fn execute_shortcut_action(
                 browser::close_active_tab(state);
             } else if state.active_view == ActiveView::Cua {
                 state.close_cua_tab();
-            } else if state.active_view == ActiveView::Spydr {
+            } else if state.active_workspace_tool() == Some(ActiveView::Spydr) {
                 state.close_spydr_tab();
+            } else if state.active_workspace_tool() == Some(ActiveView::Arena) {
+                state.close_arena_tab();
             } else if let Some(cur) = state.selected_agent_id.clone() {
                 state.ask_to_close_tab(&cur);
             }
@@ -540,10 +542,12 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || on_stroll
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
-    if !overlay_open && !state.command_center.open && state.file_tabs.can_reopen()
+    if !overlay_open && !state.command_center.open && (state.file_tabs.can_reopen() || !state.closed_workspace_tools.is_empty())
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::T))
     {
-        state.reopen_file_tab();
+        if !state.reopen_workspace_tool() {
+            state.reopen_file_tab();
+        }
         return;
     }
     let on_board = on_board(state);
@@ -737,7 +741,7 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 // Back from the past, or from the chosen agent.
             } else if state.active_view == ActiveView::Processes && state.process_page.step_back() {
                 // Only the details of a figure closed.
-            } else if state.active_view == ActiveView::Spydr && state.spydr.view.step_back() {
+            } else if state.active_view == ActiveView::Spydr && state.hive_mut().view.step_back() {
                 // Back to the tree.
             } else if state.active_view != ActiveView::Conversation {
                 if !was_editing {

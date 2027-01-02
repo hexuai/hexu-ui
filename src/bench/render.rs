@@ -248,9 +248,10 @@ pub(super) fn scene(name: &str) -> App {
         "Spydr.Loaded" | "Spydr.Busy" => {
             state.open_view(ActiveView::Spydr);
             assert_eq!(state.active_view, ActiveView::Spydr);
-            state.spydr.populate_bench(&state.daemon_url);
+            let url = state.daemon_url.clone();
+            state.hive_mut().populate_bench(&url);
             if name == "Spydr.Busy" {
-                state.spydr.staff_bench(32);
+                state.hive_mut().staff_bench(32);
             }
             state.graph.view.prepare_bench_texture(&app.ctx);
         }
@@ -801,7 +802,7 @@ pub fn run() {
                 i += 1;
             }
             if name == "Spydr.Loaded" {
-                assert_eq!((app.state.spydr.tasks().len(), app.state.spydr.all_calls().len()), (341, 256));
+                assert_eq!((app.state.hive().tasks().len(), app.state.hive().all_calls().len()), (341, 256));
             }
             let of = |i: usize| percentiles(samples.iter().map(|s| s[i]));
             let snapshots = samples.iter().filter(|s| s[10] > 0.0).count();

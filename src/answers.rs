@@ -943,7 +943,7 @@ impl AppState {
     /// Tells the user on the desktop that an agent wants them.
     pub(crate) fn alert(&mut self, agent_id: String, reason: AttentionReason, body: String) {
         // Its agents finish by the dozen, and it says itself when a run needs the user.
-        if reason != AttentionReason::Permission && self.spydr.owns(&agent_id) {
+        if reason != AttentionReason::Permission && self.hives().any(|hive| hive.owns(&agent_id)) {
             return;
         }
         let wanted = self.wants_agent_alert(reason)
@@ -1167,6 +1167,8 @@ impl AppState {
         self.manager.window_hidden = false;
         self.deliver_space_transcript(ctx);
         self.vibe.tick_hidden();
+        crate::ui::arena::release(ctx);
+        crate::arena::tick(self, ctx);
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
         self.watch_import(ctx);

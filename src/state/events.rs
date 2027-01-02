@@ -417,7 +417,7 @@ impl AppState {
                         continue;
                     }
                     self.arena.disconnected();
-                    self.spydr.disconnected();
+                    self.disconnect_hives();
                     self.bug_reports.disconnected();
                     self.reconnecting = false;
                     self.host_presence.clear();
@@ -836,7 +836,7 @@ impl AppState {
                     self.show_toast(Toast::failed("Could not stop the agent").detail(error));
                 }
                 DaemonEvent::SessionResumed => {
-                    self.spydr.on_listed();
+                    self.list_hives();
                     self.bug_reports.on_listed();
                 }
                 DaemonEvent::LocalSpeechModelsLoaded(result) => {
@@ -1015,7 +1015,7 @@ impl AppState {
                 }
                 DaemonEvent::AgentsSnapshot(list) => {
                     budget_snapshot = budgets_enabled;
-                    self.spydr.on_listed();
+                    self.list_hives();
                     self.bug_reports.on_listed();
                     let previous_agents = std::mem::take(&mut self.agents);
                     // What the contexts did while disconnected is unknown.
@@ -1304,7 +1304,7 @@ impl AppState {
                 }
                 DaemonEvent::ArchiveAnswered { target, result } => {
                     if let ArchiveTarget::Agent(id) = &target
-                        && self.spydr.on_archived(id)
+                        && self.hives_mut().any(|hive| hive.on_archived(id))
                         && result.is_ok()
                     {
                         if self.agents.contains_key(id) {
@@ -1335,7 +1335,9 @@ impl AppState {
                 DaemonEvent::ArenaCreated { request_id, agent, error } => {
                     let agent = agent.filter(|snapshot| !snapshot.id.is_empty());
                     let agent_id = agent.as_ref().map(|snapshot| snapshot.id.as_str());
-                    self.spydr.on_created(&request_id, agent_id, error.clone());
+                    if let Some(hive) = self.hives_mut().find(|hive| hive.expects_create(&request_id)) {
+                        hive.on_created(&request_id, agent_id, error.clone());
+                    }
                     self.bug_reports.on_created(&request_id, agent_id, error.clone());
                     if let Some(command) = self.arena.on_created(
                         &request_id, agent.as_ref().map(|snapshot| snapshot.id.as_str()), error,
@@ -1361,7 +1363,9 @@ impl AppState {
                 }
                 DaemonEvent::ArenaRead { request_id, result } => {
                     if request_id.starts_with(crate::spydr::READ) {
-                        self.spydr.on_history(&request_id, result);
+                        if let Some(hive) = self.hives_mut().find(|hive| hive.expects_history(&request_id)) {
+                            hive.on_history(&request_id, result);
+                        }
                     } else {
                         self.arena.on_history(&request_id, result);
                     }

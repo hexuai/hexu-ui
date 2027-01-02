@@ -1553,7 +1553,7 @@ pub fn digest() {
             let mut app = render::scene("Spydr.Loaded");
             for i in 0..120 {
                 show("Spydr.Loaded", &mut app, vec![pointer(576.0, 110.0 + i as f32 * 4.0)]);
-                assert_eq!(app.state.spydr.tasks().len(), 341);
+                assert_eq!(app.state.hive().tasks().len(), 341);
             }
         });
     }

@@ -113,6 +113,8 @@ fn pane_tab(state: &AppState, content: &PaneContent) -> Tab {
             tab.workspace_id = workspace_id.clone();
             tab
         }
+        PaneContent::Hive { workspace_id } => spydr_tab(workspace_id.as_deref()),
+        PaneContent::Arena { workspace_id } => arena_tab(workspace_id.as_deref()),
         PaneContent::Unknown => Tab::new("unknown", "unknown", "Unknown pane"),
     }
 }
@@ -123,6 +125,12 @@ fn spydr_tab(workspace: Option<&str>) -> Tab {
         "hive",
         "Hive",
     );
+    tab.workspace_id = workspace.map(str::to_owned);
+    tab
+}
+
+fn arena_tab(workspace: Option<&str>) -> Tab {
+    let mut tab = Tab::new(&format!("arena:{}", workspace.unwrap_or_default()), "arena", "Agent Arena");
     tab.workspace_id = workspace.map(str::to_owned);
     tab
 }
@@ -213,11 +221,11 @@ impl ActiveUiContext {
                     Some(tab)
                 }
                 ActiveView::Spydr => Some(spydr_tab(workspace)),
+                ActiveView::Arena => Some(arena_tab(workspace)),
                 other => {
                     let title = match other {
                         ActiveView::Processes => "Resources",
                         ActiveView::Settings => "Settings",
-                        ActiveView::Arena => "Arena",
                         _ => active_view,
                     };
                     Some(Tab::new(active_view, active_view, title))
@@ -301,7 +309,7 @@ impl ActiveUiContext {
                 "explorerOpen": state.show_right_explorer && !state.focus_mode && !state.vibe.active,
                 "rightPanelTab": explorer_tab_key(state.explorer.active_tab),
                 "resourcesTab": state.process_page.view(),
-                "hiveView": if state.spydr.view.timeline_open() { "timeline" } else { state.spydr.view.screen_key() },
+                "hiveView": if state.hive().view.timeline_open() { "timeline" } else { state.hive().view.screen_key() },
             }),
         }
     }

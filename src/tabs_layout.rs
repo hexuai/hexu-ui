@@ -511,6 +511,8 @@ pub enum PaneContent {
         workspace_id: Option<String>,
     },
     File { id: String },
+    Hive { workspace_id: Option<String> },
+    Arena { workspace_id: Option<String> },
     #[serde(other)]
     Unknown,
 }
@@ -598,6 +600,8 @@ impl PaneContent {
             (Self::Browser { id: None }, Self::Browser { id: None }) => true,
             (Self::Cua { .. }, Self::Cua { .. }) => true,
             (Self::File { id: a }, Self::File { id: b }) => a == b,
+            (Self::Hive { workspace_id: a }, Self::Hive { workspace_id: b })
+            | (Self::Arena { workspace_id: a }, Self::Arena { workspace_id: b }) => a == b,
             _ => false,
         }
     }

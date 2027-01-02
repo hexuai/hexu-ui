@@ -177,7 +177,7 @@ impl AppState {
     }
 
     fn is_panel_managed_agent(&self, agent_id: &str) -> bool {
-        self.spydr.owns(agent_id) || self.bug_reports.owns(agent_id)
+        self.hives().any(|hive| hive.owns(agent_id)) || self.bug_reports.owns(agent_id)
     }
 
     fn can_reopen(&self, id: &str) -> bool {

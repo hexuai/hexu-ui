@@ -380,9 +380,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
     if state.active_view != ActiveView::Settings {
         state.pairing.hide();
     }
-    if state.active_view != ActiveView::Arena {
-        arena::release(ui.ctx());
-    }
+    arena::release_inactive(ui.ctx(), state);
     match state.active_view {
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),

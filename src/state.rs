@@ -291,7 +291,12 @@ impl Default for LanPairingState {
 
 pub struct AppState {
     pub arena: crate::arena::Arena,
-    pub spydr: crate::spydr::Spydr,
+    pub(crate) active_host_id: String,
+    pub(crate) closed_workspace_tools: Vec<crate::tabs_layout::PaneContent>,
+    pub(crate) hive_dir: Option<std::path::PathBuf>,
+    pub(crate) empty_hive: crate::spydr::Spydr,
+    pub(crate) workspace_hives: BTreeMap<crate::host_layout::WorkspaceScope<'static>, crate::spydr::Spydr>,
+    pub(crate) hive_agents_listed: bool,
     pub bug_reports: crate::bug_reports::BugReports,
     pub client: Option<DaemonClientHandle>,
     pub daemon_url: String,
@@ -772,6 +777,7 @@ impl AppState {
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
         let started_in = std::env::current_dir().ok().filter(is_project);
         let default_cwd = started_in.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
+        let active_host_id = crate::host_layout::host_key(&daemon_url);
         Self {
             client,
             setup: config.setup_pending.then(|| Box::new(crate::ui::setup::Wizard::new(&config))),
@@ -950,8 +956,13 @@ impl AppState {
             add_project: AddProjectState::default(),
             creating: false,
             daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
-            arena: crate::arena::Arena::default(),
-            spydr: crate::spydr::Spydr::default(),
+            arena: crate::arena::Arena::for_host(&active_host_id),
+            active_host_id,
+            closed_workspace_tools: Vec::new(),
+            hive_dir: None,
+            empty_hive: Default::default(),
+            workspace_hives: Default::default(),
+            hive_agents_listed: false,
             bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
@@ -1389,6 +1400,7 @@ impl AppState {
         self.lan.active_outbound = None;
         self.lan.submitting_pin = false;
         self.lan.self_fingerprint = None;
+        self.closed_workspace_tools.clear();
         self.daemon_url.clone_from(&url);
         self.restore_layout();
         let shown = self.selected_agent_id.clone();
@@ -1458,16 +1470,84 @@ impl AppState {
 
     pub(crate) fn has_spydr_tab(&self) -> bool {
         self.config.builtin_plugin_uis.use_spydr()
-            && self.selected_workspace_id.as_ref().is_some_and(|id| self.spydr_tabs.contains(id))
+            && self.spydr_tabs.contains(self.selected_workspace_id.as_deref().unwrap_or_default())
+    }
+
+    pub(crate) fn active_workspace_tool(&self) -> Option<ActiveView> {
+        match self.active_view {
+            ActiveView::Spydr | ActiveView::Arena => Some(self.active_view),
+            ActiveView::Conversation => match self.split_layout.as_ref()?.active_content()? {
+                crate::tabs_layout::PaneContent::Hive { .. } => Some(ActiveView::Spydr),
+                crate::tabs_layout::PaneContent::Arena { .. } => Some(ActiveView::Arena),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     pub(crate) fn close_spydr_tab(&mut self) {
-        if let Some(id) = &self.selected_workspace_id {
-            self.spydr_tabs.remove(id);
+        self.spydr_tabs.remove(self.selected_workspace_id.as_deref().unwrap_or_default());
+        self.close_workspace_tool(ActiveView::Spydr);
+    }
+
+    pub(crate) fn close_arena_tab(&mut self) {
+        self.arena.hide_tab(self.selected_workspace_id.as_deref());
+        self.close_workspace_tool(ActiveView::Arena);
+    }
+
+    fn close_workspace_tool(&mut self, view: ActiveView) {
+        let workspace_id = self.selected_workspace_id.clone();
+        let target = if view == ActiveView::Spydr {
+            crate::tabs_layout::PaneContent::Hive { workspace_id }
+        } else {
+            crate::tabs_layout::PaneContent::Arena { workspace_id }
+        };
+        self.closed_workspace_tools.retain(|tab| !tab.same_target(&target));
+        if self.closed_workspace_tools.len() == 32 {
+            self.closed_workspace_tools.remove(0);
         }
-        if self.active_view == ActiveView::Spydr {
+        if let Some(pane) = self.split_layout.as_ref().and_then(|layout| layout.pane_for_content(&target)) {
+            self.close_split_pane(pane);
+        }
+        self.closed_workspace_tools.push(target);
+        if self.active_view == view {
             self.open_view(ActiveView::Conversation);
         }
+        self.changes.everything();
+    }
+
+    pub(crate) fn reopen_workspace_tool(&mut self) -> bool {
+        let Some(tab) = self.closed_workspace_tools.pop() else { return false };
+        self.open_single_content(tab);
+        true
+    }
+
+    pub(crate) fn open_workspace_tool(&mut self, view: ActiveView, workspace_id: Option<String>) {
+        if workspace_id != self.selected_workspace_id {
+            if let Some(id) = workspace_id {
+                self.select_workspace(id);
+            } else {
+                self.selected_workspace_id = None;
+            }
+        }
+        let split = self.is_split_visible();
+        self.open_view(view);
+        if split && self.active_view == view
+            && let Some(target) = self.current_view_content()
+            && let Some(layout) = &self.split_layout
+        {
+            if let Some(pane) = layout.pane_for_content(&target) {
+                self.active_view = ActiveView::Conversation;
+                self.focus_split_pane(pane);
+            } else {
+                self.set_split_pane_content(layout.active_pane, target);
+            }
+        }
+    }
+
+    pub(crate) fn workspace_tool_title(&self, title: &str, workspace: Option<&str>) -> String {
+        let workspace_name = workspace.map(|id| self.workspaces.get(id).map_or(id, |ws| ws.name.as_str()));
+        format!("{title} · {}", workspace_name.unwrap_or("Host"))
     }
 
     /// Opens a screen and requests its data.
@@ -1483,14 +1563,8 @@ impl AppState {
         }
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
-                let already_open = self.has_spydr_tab();
-                if let Some(id) = &self.selected_workspace_id {
-                    self.spydr_tabs.insert(id.clone());
-                }
-                if !already_open {
-                    self.spydr.view.clear_workspace();
-                    self.spydr.view.pending_workspace = None;
-                }
+                self.spydr_tabs.insert(self.selected_workspace_id.clone().unwrap_or_default());
+                self.hive_mut();
                 return;
             }
             ActiveView::Arena => {
@@ -1649,7 +1723,7 @@ impl AppState {
         self.remote_devices.reset();
         self.daemon_status = None;
         self.arena.disconnected();
-        self.spydr.disconnected();
+        self.disconnect_hives();
         self.spydr_tabs.clear();
         self.bug_reports.disconnected();
         self.abort_dictation_on_connection_change(None, None);
@@ -1854,7 +1928,7 @@ impl AppState {
         use crate::prefetch::{
             AgentLifecycle, HoverIntent, IdleBucket, PrefetchContext, ViewBucket,
         };
-        let view = match self.active_view {
+        let view = match self.active_workspace_tool().unwrap_or(self.active_view) {
             ActiveView::Conversation => ViewBucket::Conversation,
             ActiveView::Terminal => ViewBucket::Terminal,
             ActiveView::Tasks | ActiveView::Spydr => ViewBucket::TasksBoard,

@@ -280,7 +280,7 @@ fn split(rect: Rect) -> (f32, f32) {
 
 pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, projection: &mut Projection) -> (Option<TaskId>, Option<Action>) {
     let p = &state.palette;
-    let spydr = &state.spydr;
+    let spydr = state.hive();
     let now = state.frame_now_secs;
     projection.sync(spydr, run);
     let Some(mut axis) = projection.axis else {
@@ -345,7 +345,7 @@ fn show_rows(
     ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, axis: Axis, rows: &[Span], replay: Option<(f64, &ReplayFrame)>,
 ) -> (Option<TaskId>, Option<Action>) {
     let p = &state.palette;
-    let tasks = replay.map_or_else(|| state.spydr.tasks(), |(_, frame)| &frame.tasks);
+    let tasks = replay.map_or_else(|| state.hive().tasks(), |(_, frame)| &frame.tasks);
     let cursor = replay.map(|(cursor, _)| cursor);
     let now = state.frame_now_secs;
     ui.label(heading_text(p, "Execution timeline"));

@@ -1,4 +1,4 @@
-use super::{click_at, key_press, run_pass, shapes_and_page, test_ctx_and_state};
+use super::{click_at, key_press, run_pass, shapes_and_page, state_with_workspaces, test_ctx_and_state};
 use crate::config::AppConfig;
 use crate::protocol::AgentSnapshot;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
@@ -579,4 +579,59 @@ fn compact_sidebar_density_tightens_nav_rows_and_project_gaps() {
     assert!((compact_nav_pitch - 22.0).abs() <= 1.0, "compact_nav_pitch={compact_nav_pitch}");
     assert!((compact_row_pitch - 22.0).abs() <= 1.0, "compact_row_pitch={compact_row_pitch}");
     assert!((compact_group_step - 24.0).abs() <= 1.0, "compact_group_step={compact_group_step}");
+}
+
+#[test]
+fn sidebar_opens_each_workspaces_hive_and_arena() {
+    use crate::tabs_layout::{PaneContent, SplitAxis};
+    let (ctx, mut state) = state_with_workspaces();
+    state.tools_open = true;
+    state.config.arena_visualizations = false;
+    let tools = [
+        ("Hive", ActiveView::Spydr),
+        ("Agent Arena", ActiveView::Arena),
+    ];
+    let open = |state: &mut AppState, label: &str| {
+        run_pass(&ctx, state, Vec::new());
+        let (shapes, _) = shapes_and_page(state, &ctx);
+        let pos = shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == label && text.pos.x < state.left_sidebar_width =>
+                Some(text.pos + text.galley.size() * 0.5),
+            _ => None,
+        }).expect("workspace tool in sidebar");
+        click_at(&ctx, state, pos);
+    };
+    for id in ["w0", "w1"] {
+        state.select_workspace(id.into());
+        for (label, view) in tools {
+            open(&mut state, label);
+            open(&mut state, label);
+            assert_eq!(state.active_view, view);
+            assert_eq!(state.selected_workspace_id.as_deref(), Some(id));
+        }
+        state.arena.session_mut(Some(id)).prompt = format!("prompt for {id}");
+    }
+    assert_eq!(state.spydr_tabs.len(), 2);
+    assert_eq!(state.arena.pinned_workspaces(), ["w0", "w1"]);
+    state.close_arena_tab();
+    state.select_workspace("w0".into());
+    run_pass(&ctx, &mut state, super::press_with(
+        egui::Key::T, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    ));
+    assert_eq!(state.active_view, ActiveView::Arena);
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("w1"));
+
+    let first = PaneContent::Hive { workspace_id: Some("w0".into()) };
+    let second = PaneContent::Arena { workspace_id: Some("w1".into()) };
+    state.split_active_content(SplitAxis::Horizontal, Some(first.clone()));
+    assert!(state.split_visible_contents().iter().any(|pane| pane.same_target(&first)));
+    assert!(state.split_visible_contents().iter().any(|pane| pane.same_target(&second)));
+    let layout = state.split_layout.as_ref().unwrap();
+    let (first_pane, second_pane) = (layout.pane_for_content(&first).unwrap(), layout.pane_for_content(&second).unwrap());
+    state.focus_split_pane(first_pane);
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("w0"));
+    state.focus_split_pane(second_pane);
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("w1"));
+    assert_eq!(state.arena.session(Some("w0")).prompt, "prompt for w0");
+    assert_eq!(state.arena.session(Some("w1")).prompt, "prompt for w1");
 }
