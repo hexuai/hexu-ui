@@ -45,6 +45,11 @@ use SettingsLevel::{Expert, Standard};
 const GROUPS: &[Destination] = &[
     group(
         Appearance,
+        "Interface preset",
+        "onboarding user level workflow focused standard everything daredevil custom just getting started daily builder orchestrating a fleet",
+    ),
+    group(
+        Appearance,
         "Theme",
         "colors colours gallery auto system light dark zinc midnight claude ghostty nikus pure black antigravity afterburner vista aero liquid glass windows xp win2k winxp 2000 mac os 9 macos9 platinum classic-mac os9 plugin themes retro accessibility pair high contrast catppuccin mocha latte tokyo night gruvbox rosé rose pine dawn nextstep openstep e-ink eink paper",
     ),
@@ -627,6 +632,9 @@ mod tests {
             ("bubble WIDTH", "Reading width", Standard),
             ("Your messages", "Reading width", Standard),
             ("titlebar", "Window", Standard),
+            ("interface preset", "Interface preset", SettingsLevel::Simple),
+            ("daredevil", "Interface preset", SettingsLevel::Simple),
+            ("daily builder", "Interface preset", SettingsLevel::Simple),
             ("theme", "Theme", SettingsLevel::Simple),
             ("density", "Density", SettingsLevel::Simple),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),

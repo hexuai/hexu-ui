@@ -2,6 +2,7 @@
   "LOCAL_CONTROLS": {
     "Agent Office controls": "Search, status filters, camera, audio and floor selection are local viewing preferences. Manager opens agent chats directly.",
     "Composer local shell command": "Direct composer submission runs with the user's local permissions. Manager uses manager_terminal_action for its own terminal work.",
+    "Interface preset": "Groups local settings visibility, tool UI modes, telemetry, and experimental toggles into a user-selected bundle.",
     "Local command output disclosure": "Only the desktop transcript contains the output from the user's local shell.",
     "Compaction notice disclosure": "Expands metadata for the displayed checkpoint in the desktop transcript."
   },

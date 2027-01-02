@@ -568,6 +568,7 @@ impl AppState {
 
     pub(crate) fn set_auto_optimize(&mut self, enabled: bool, ctx: &egui::Context) {
         self.config.auto_optimize = enabled && self.resource_qos_available();
+        self.config.retain_custom_interface_preset();
         self.sync_resource_qos(ctx);
         self.config.save();
         self.processes.revision += 1;

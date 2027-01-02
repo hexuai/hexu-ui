@@ -64,19 +64,19 @@ fn setup_wizard_click_through_and_discard() {
         let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
             _ => None,
-        }).unwrap_or_else(|| panic!("missing {label}"));
+        });
         output.textures_delta.clear();
-        click_at(&ctx, state, pos);
+        click_at(&ctx, state, pos.unwrap_or_else(|| panic!("missing {label}")));
     };
     state.config.setup_pending = true;
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Simple", "Continue", "Continue", "Skip for now", "Skip for now", "Leave without saving"] {
+    for name in ["Just getting started", "Continue", "Skip for now", "Skip for now", "Leave without saving"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());
     assert_eq!(state.config, original);
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Expert", "Continue", "Continue", "Skip for now", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+    for name in ["Orchestrating a fleet", "Continue", "Skip for now", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());
@@ -88,7 +88,7 @@ fn setup_wizard_click_through_and_discard() {
     state.active_view = ActiveView::Settings;
     state.config.builtin_plugin_uis.import_sessions = false;
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Continue", "Continue", "Continue", "Skip for now", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
+    for name in ["Continue", "Continue", "Skip for now", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
         click(name, &mut state);
     }
     assert!(crate::session_import::tests::asks(&mut sent).is_empty());
@@ -430,7 +430,7 @@ fn settings_paints_only_visible_previews_and_reuses_them() {
         out.textures_delta.clear();
         crate::pane::take_counts().get("Appearance painted").copied().unwrap_or(0)
     };
-    for height in [460.0, 600.0, 460.0] {
+    for height in [540.0, 680.0, 540.0] {
         let count = show(height);
         assert!(count > 0 && count < ThemeKind::ALL.len() as u32, "{count} previews at height {height}");
         for _ in 0..6 {

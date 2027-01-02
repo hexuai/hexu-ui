@@ -1261,10 +1261,10 @@ impl OnboardingPreset {
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Focused => "One conversation at a time — calm workspace with chat, files, and tasks",
-            Self::Standard => "Shipping code every day with schedules, skills, subscriptions, and resources",
-            Self::Everything => "Running parallel agents & automation with every stable tool, graph, and telemetry panel",
-            Self::Daredevil => "Living on the bleeding edge — all tools plus every experimental feature turned on",
+            Self::Focused => "A calm workspace with chat, files, and tasks",
+            Self::Standard => "Everyday coding with schedules, skills, subscriptions, and resources",
+            Self::Everything => "Parallel agents and automation with the full stable toolkit and telemetry",
+            Self::Daredevil => "The full toolkit plus opt-in experimental features",
         }
     }
 
@@ -1296,12 +1296,12 @@ impl OnboardingPreset {
         match self {
             Self::Focused => &["Chat", "Files & Changes", "Tasks", "Quick terminal"],
             Self::Standard => &["Tasks", "Schedules", "Skills", "Subscriptions", "Aliases", "Resources"],
-            Self::Everything => &["All 20 tools", "CPU activity", "FPS HUD", "Expert settings"],
+            Self::Everything => &["Full toolkit", "CPU activity", "FPS HUD", "Expert settings"],
             Self::Daredevil => &[
-                "All 20 tools",
+                "Full toolkit",
                 "AOT plugins",
                 "Plugin catalog",
-                "Auto-optimize",
+                "Resource QoS",
                 "microVMs",
             ],
         }
@@ -1314,6 +1314,10 @@ impl OnboardingPreset {
             Self::Standard => &["Hive", "Agent Arena", "Agent graph", "YOLO mode", "Sweep", "Cleanup"],
             Self::Everything | Self::Daredevil => &[],
         }
+    }
+
+    const fn tool_mode(enabled: bool) -> PluginUiMode {
+        if enabled { PluginUiMode::BuiltIn } else { PluginUiMode::Off }
     }
 
     /// Built-in plugin UI visibility for this preset as `(plugin_id, enabled)`.
@@ -1430,6 +1434,8 @@ pub struct AppConfig {
     pub settings_level: SettingsLevel,
     #[serde(default)]
     pub onboarding_preset: OnboardingPreset,
+    /// Keeps Custom selected until a preset is explicitly applied again.
+    pub interface_preset_custom: bool,
     pub setup_pending: bool,
     /// Whether setup was last answered with Calm. See [`AppConfig::playful_extras`].
     pub setup_calm: bool,
@@ -1812,6 +1818,7 @@ impl Default for AppConfig {
             user_bubble_percent: DEFAULT_USER_BUBBLE_PERCENT,
             settings_level: SettingsLevel::default(),
             onboarding_preset: OnboardingPreset::default(),
+            interface_preset_custom: false,
             density: DensityPreset::Compact,
             nested_workspaces: true,
             sidebar: SidebarConfig::default(),
@@ -1926,19 +1933,38 @@ impl AppConfig {
     /// Applies an onboarding feature preset, updating settings level, telemetry, experimental flags, and tool UI modes.
     pub fn apply_onboarding_preset(&mut self, preset: OnboardingPreset) {
         self.onboarding_preset = preset;
+        self.interface_preset_custom = false;
         self.settings_level = preset.settings_level();
         let (show_cpu_use, show_fps_hud) = preset.telemetry_flags();
         self.show_cpu_use = show_cpu_use;
         self.show_fps_hud = show_fps_hud;
         self.set_experimental_features(preset.enables_experimental());
+        self.auto_optimize = false;
         for (plugin_id, enabled) in preset.builtin_tool_states() {
-            let mode = if enabled {
-                PluginUiMode::BuiltIn
-            } else {
-                PluginUiMode::Off
-            };
-            self.set_plugin_ui_mode(plugin_id, mode);
+            self.set_plugin_ui_mode(plugin_id, OnboardingPreset::tool_mode(enabled));
         }
+    }
+
+    /// A preset is active only while all its settings still match.
+    pub(crate) fn active_interface_preset(&self) -> Option<OnboardingPreset> {
+        let preset = self.onboarding_preset;
+        let experimental = preset.enables_experimental();
+        (!self.interface_preset_custom
+            && self.settings_level == preset.settings_level()
+            && (self.show_cpu_use, self.show_fps_hud) == preset.telemetry_flags()
+            && self.experimental_aot_plugins == experimental
+            && self.experimental_plugin_catalog == experimental
+            && self.experimental_resource_qos == experimental
+            && !self.auto_optimize
+            && self.microvm.enabled == experimental
+            && preset.builtin_tool_states().into_iter().all(|(id, enabled)| {
+                self.plugin_ui_mode(id) == OnboardingPreset::tool_mode(enabled)
+            }))
+        .then_some(preset)
+    }
+
+    pub(crate) fn retain_custom_interface_preset(&mut self) {
+        self.interface_preset_custom = self.active_interface_preset().is_none();
     }
 
     /// Apply only the preferences edited in setup so background updates survive.
@@ -1969,6 +1995,7 @@ impl AppConfig {
         self.alerts.sound = draft.alerts.sound;
         if preset_changed {
             self.onboarding_preset = draft.onboarding_preset;
+            self.interface_preset_custom = draft.interface_preset_custom;
             self.show_fps_hud = draft.show_fps_hud;
             self.builtin_plugin_uis = draft.builtin_plugin_uis.clone();
             self.disabled_plugin_uis = draft.disabled_plugin_uis.clone();
@@ -3966,6 +3993,78 @@ mod tests {
         let reloaded: AppConfig = serde_json::from_value(json).unwrap();
         assert!(!reloaded.dictation_context_biasing);
         assert_eq!(reloaded.dictation_custom_terms, vec!["hexu", "SpacetimeDB"]);
+    }
+
+    #[test]
+    fn interface_presets_read_legacy_configs_without_applying_them() {
+        for (wire, preset) in [
+            ("focused", OnboardingPreset::Focused),
+            ("standard", OnboardingPreset::Standard),
+            ("everything", OnboardingPreset::Everything),
+            ("daredevil", OnboardingPreset::Daredevil),
+        ] {
+            let mut config = AppConfig::default();
+            config.apply_onboarding_preset(preset);
+            let mut json = serde_json::to_value(&config).unwrap();
+            assert_eq!(json["onboardingPreset"], wire);
+            json.as_object_mut().unwrap().remove("interfacePresetCustom");
+            let decoded: AppConfig = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(decoded.active_interface_preset(), Some(preset));
+
+            // Older configurations can name a preset and contain overrides.
+            json["showFpsHud"] = serde_json::json!(!config.show_fps_hud);
+            let decoded: AppConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(decoded.onboarding_preset, preset);
+            assert_ne!(decoded.show_fps_hud, config.show_fps_hud);
+            assert_eq!(decoded.active_interface_preset(), None);
+        }
+    }
+
+    #[test]
+    fn every_governed_edit_switches_the_interface_preset_to_custom() {
+        let edits: [fn(&mut AppConfig); 8] = [
+            |c| c.settings_level = if c.settings_level == SettingsLevel::Simple {
+                SettingsLevel::Standard
+            } else {
+                SettingsLevel::Simple
+            },
+            |c| c.show_cpu_use ^= true,
+            |c| c.show_fps_hud ^= true,
+            |c| c.experimental_aot_plugins ^= true,
+            |c| c.experimental_plugin_catalog ^= true,
+            |c| c.experimental_resource_qos ^= true,
+            |c| c.auto_optimize ^= true,
+            |c| c.microvm.enabled ^= true,
+        ];
+        for preset in OnboardingPreset::ALL {
+            let mut config = AppConfig::default();
+            config.apply_onboarding_preset(preset);
+            for edit in edits {
+                edit(&mut config);
+                assert_eq!(config.active_interface_preset(), None);
+                config.retain_custom_interface_preset();
+                assert!(config.interface_preset_custom);
+                config.apply_onboarding_preset(preset);
+                assert_eq!(config.active_interface_preset(), Some(preset));
+            }
+            for (id, enabled) in preset.builtin_tool_states() {
+                config.set_plugin_ui_mode(id, OnboardingPreset::tool_mode(!enabled));
+                assert_eq!(config.active_interface_preset(), None, "{id}");
+                config.apply_onboarding_preset(preset);
+                assert_eq!(config.active_interface_preset(), Some(preset), "{id}");
+            }
+
+            config.set_plugin_ui_mode("unrelated-plugin", PluginUiMode::Off);
+            config.theme = ThemeKind::Light;
+            assert_eq!(config.active_interface_preset(), Some(preset));
+            config.interface_preset_custom = true;
+            let mut decoded: AppConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+            assert_eq!(decoded.active_interface_preset(), None);
+            decoded.apply_onboarding_preset(preset);
+            assert_eq!(decoded.active_interface_preset(), Some(preset));
+            assert_eq!(decoded.plugin_ui_mode("unrelated-plugin"), PluginUiMode::Off);
+            assert_eq!(decoded.theme, ThemeKind::Light);
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use super::settings::{row_rule, section_heading, setting_row, setting_row_with, 
 use super::widgets::{
     ButtonKind, TextButton, busy_button, card, key_cap, muted, neutral_fill, page_column,
     page_shifted, painted_fill, hairline, paint_focus_ring, paint_icon, paint_provider,
-    paint_truncated_text, radio_row, segmented_control, toggle_switch, wrapped_galley,
+    paint_truncated_text, segmented_control, toggle_switch, wrapped_galley,
 };
 use crate::config::{AlertMode, AppConfig, DensityPreset, OnboardingPreset, SendShortcut, SettingsLevel};
 use crate::flow;
@@ -186,8 +186,7 @@ pub(crate) struct Wizard {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    Start,
-    /// Starter feature preset (Focused, Standard, Everything).
+    /// Starting interface preset.
     Features,
     /// Interactive showcase of hexu's standout features.
     Explore,
@@ -203,8 +202,7 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 10] = [
-        Self::Start,
+    const ALL: [Self; 9] = [
         Self::Features,
         Self::Daemon,
         Self::Tools,
@@ -218,7 +216,6 @@ impl Step {
 
     const fn id(self) -> &'static str {
         match self {
-            Self::Start => "setup-start",
             Self::Features => "setup-features",
             Self::Explore => "setup-explore",
             Self::Daemon => "setup-daemon",
@@ -235,13 +232,9 @@ impl Step {
     /// The title and what the step is about.
     fn text(self, tour_only: bool) -> (&'static str, String) {
         let (title, hint) = match self {
-            Self::Start => (
-                "Welcome to hexu",
-                "How much would you like to see in Settings? You can change this at any time.",
-            ),
             Self::Features => (
                 "How do you use AI?",
-                "Pick what describes you best — we’ll match your workspace to how you work. You can turn any tool on or off anytime in Settings → Plugins.",
+                "Choose a preset for settings visibility, tools, and telemetry. You can change it anytime.",
             ),
             Self::Explore if tour_only => (
                 "Explore hexu",
@@ -329,7 +322,7 @@ pub(crate) fn open_tour(state: &mut AppState) {
 impl Wizard {
     pub(crate) fn new(config: &AppConfig) -> Self {
         Self {
-            step: Step::Start,
+            step: Step::Features,
             draft: config.clone(),
             other_extras: None,
             advanced: false,
@@ -381,18 +374,6 @@ impl Wizard {
         self.preset_changed = true;
     }
 
-    fn has_custom_tools(&self) -> bool {
-        let mut expected = self.draft.clone();
-        expected.apply_onboarding_preset(self.draft.onboarding_preset);
-        expected.builtin_plugin_uis != self.draft.builtin_plugin_uis
-            || expected.disabled_plugin_uis != self.draft.disabled_plugin_uis
-            || expected.show_fps_hud != self.draft.show_fps_hud
-            || expected.experimental_aot_plugins != self.draft.experimental_aot_plugins
-            || expected.experimental_plugin_catalog != self.draft.experimental_plugin_catalog
-            || expected.experimental_resource_qos != self.draft.experimental_resource_qos
-            || expected.microvm.enabled != self.draft.microvm.enabled
-    }
-
     fn handle_preset_keys(&mut self, ui: &Ui) {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
@@ -431,6 +412,7 @@ impl Wizard {
         let d = &self.draft;
         state.config.apply_setup_with_preset(d, self.preset_changed);
         if self.preset_changed {
+            state.sync_resource_qos(ui.ctx());
             state.frame_stats.show_hud = state.config.show_fps_hud;
             state.sync_compiled_plugin_uis();
             state.enforce_active_view_enabled();
@@ -594,11 +576,8 @@ impl Wizard {
                 paint_progress(ui, p, index, steps.len());
             }
             ui.add_space(24.0);
-            if step == Step::Start && !crate::motion::is_calm() && ui.ctx().content_rect().height() >= 770.0 && ui.available_width() >= 430.0 {
-                self.show_hero(ui, p);
-            }
             section_heading(ui, p, title, &hint);
-            if !self.tour_only && (step == Step::Start || step == Step::Daemon && !self.daemon.busy()) {
+            if !self.tour_only && (step == Step::Features || step == Step::Daemon && !self.daemon.busy()) {
                 super::settings::updates::show_install(ui, &mut state.config, p, &mut state.hexu_updates);
             }
             top = ui.cursor().top();
@@ -609,7 +588,6 @@ impl Wizard {
                 ui.add_space(14.0);
             }
             ui.push_id(step.id(), |ui| match step {
-                Step::Start => self.start(ui, p, state.config.settings_level == SettingsLevel::Experimental),
                 Step::Features => self.features_step(ui, p),
                 Step::Explore => close |= self.explore(ui, p, state),
                 Step::Daemon => self.daemon.show(ui, p, state),
@@ -659,64 +637,34 @@ impl Wizard {
         close
     }
 
-    fn show_hero(&self, ui: &mut Ui, p: &Palette) {
-        let (hero, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 176.0), egui::Sense::hover());
-        if ui.is_rect_visible(hero) {
-            let animate = crate::motion::is_on()
-                && self.draft.animate_home
-                && self.draft.animate_interface
-                && self.draft.animation_effects.ambient_motion;
-            super::home::show_hero(ui, p, hero, hero.center(), animate);
-        }
-        ui.add_space(16.0);
-    }
-
     pub(crate) fn import_answered(&mut self, call: u64, added: bool) {
         self.tools.answered(call, added);
     }
 
-    fn start(&mut self, ui: &mut Ui, p: &Palette, experimental: bool) {
-        card(ui, p, |ui| {
-            for level in SettingsLevel::ALL {
-                if level == SettingsLevel::Experimental && !experimental {
-                    continue;
-                }
-                if level != SettingsLevel::Simple { row_rule(ui, p); }
-                if radio_row(ui, p, self.draft.settings_level == level, None, level.label(), level.description()).clicked() {
-                    self.draft.settings_level = level;
-                }
-            }
-        });
-        ui.add_space(14.0);
-        ui.label(muted(p, "This changes which settings you see. Your agent permissions stay the same."));
-    }
-
     fn features_step(&mut self, ui: &mut Ui, p: &Palette) {
+        let selected = self.draft.active_interface_preset();
+        let columns = if ui.available_width() >= ui_row(560.0) { 2 } else { 1 };
         let mut clicked = None;
-        for (idx, preset) in OnboardingPreset::ALL.into_iter().enumerate() {
-            if idx > 0 {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for row in OnboardingPreset::ALL.chunks(columns) {
+                ui.columns(columns, |cells| {
+                    for (cell, &preset) in cells.iter_mut().zip(row) {
+                        if preset_choice_card(cell, p, preset, selected == Some(preset)).clicked() {
+                            clicked = Some(preset);
+                        }
+                    }
+                });
                 ui.add_space(10.0);
             }
-            let selected = self.draft.onboarding_preset == preset;
-            if preset_choice_card(ui, p, preset, selected).clicked() {
-                clicked = Some(preset);
-            }
-        }
+        });
         if let Some(preset) = clicked {
             self.select_preset(preset);
         }
-        ui.add_space(12.0);
-        if !self.preset_changed && self.has_custom_tools() {
-            ui.label(muted(
-                p,
-                "Your current tool customizations stay as they are unless you pick an option above.",
-            ));
-            ui.add_space(4.0);
+        if selected.is_none() && clicked.is_none() {
+            ui.label(muted(p, "Your custom settings stay in place unless you choose a preset."));
         }
-        ui.label(muted(
-            p,
-            "You can turn any tool on or off anytime in Settings → Plugins or the Command Palette.",
-        ));
+        ui.label(muted(p, "Change presets in Settings → Appearance or manage tools in Settings → Plugins."));
     }
 
     /// Interactive showcase grid + detail panel. Returns whether a quick-try action closed tour mode.
@@ -856,7 +804,7 @@ impl Wizard {
                 }
                 if TextButton::new(ButtonKind::Secondary, "Full setup wizard").show(ui, p).clicked() {
                     self.tour_only = false;
-                    self.step = Step::Start;
+                    self.step = Step::Features;
                 }
                 let theme_dirty = self.draft.theme != state.config.theme
                     || self.draft.active_plugin_theme != state.config.active_plugin_theme;
@@ -1030,25 +978,15 @@ impl Wizard {
         let mut is_first = true;
         card(ui, p, |ui| {
             for (step, name, value) in [
-                (Step::Start, "Settings", d.settings_level.label().to_owned()),
                 (
                     Step::Features,
                     "Workflow",
-                    if d.onboarding_preset.enables_experimental() {
-                        format!(
-                            "{} · CPU {} · FPS HUD {} · Experimental on",
-                            d.onboarding_preset.label(),
-                            on_off(d.show_cpu_use),
-                            on_off(d.show_fps_hud)
-                        )
-                    } else {
-                        format!(
-                            "{} · CPU {} · FPS HUD {}",
-                            d.onboarding_preset.label(),
-                            on_off(d.show_cpu_use),
-                            on_off(d.show_fps_hud)
-                        )
-                    },
+                    format!(
+                        "{} · CPU {} · FPS HUD {}",
+                        d.active_interface_preset().map_or("Custom", OnboardingPreset::label),
+                        on_off(d.show_cpu_use),
+                        on_off(d.show_fps_hud)
+                    ),
                 ),
                 (Step::Daemon, "Connection", self.daemon.summary()),
                 (Step::Tools, "Subscriptions", self.tools.summary()),
@@ -2711,6 +2649,42 @@ mod tests {
             }
             let joined = texts.join("\n");
             assert!(joined.contains(needle), "step={step:?} width={width} missing {needle:?}");
+        }
+    }
+
+    #[test]
+    fn setup_opens_with_four_preset_cards_across_themes_and_widths() {
+        for theme in [
+            ThemeKind::Light,
+            ThemeKind::HexuDark,
+            ThemeKind::VistaAero,
+            ThemeKind::LiquidGlass,
+            ThemeKind::Windows2000,
+        ] {
+            for width in [320.0, 600.0, 1440.0] {
+                let ctx = egui::Context::default();
+                let palette = Palette::for_theme(theme);
+                let mut config = AppConfig::default();
+                config.apply_onboarding_preset(OnboardingPreset::Standard);
+                let mut wizard = Wizard::new(&config);
+                assert_eq!(wizard.step, Step::Features);
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1000.0));
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                    wizard.features_step(ui, &palette);
+                });
+                output.textures_delta.clear();
+                let mut labels = Vec::new();
+                for clipped in &output.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let right = text.visual_bounding_rect().right();
+                        assert!(right <= width + 1.0, "{theme:?} {width}: {:?}", text.galley.text());
+                        labels.push(text.galley.text());
+                    }
+                }
+                for preset in OnboardingPreset::ALL {
+                    assert!(labels.contains(&preset.label()), "{theme:?} {width}: {preset:?}");
+                }
+            }
         }
     }
 
