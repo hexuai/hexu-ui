@@ -143,6 +143,29 @@ fn space_dictation_sends_to_chat_on_final() {
 }
 
 #[test]
+fn space_in_a_bug_report_is_a_space() {
+    for delay in [0, 50] {
+        let mut f = Fixture::new();
+        f.state.config.space_hold_dictation_delay_ms = delay;
+        f.state.active_view = ActiveView::BugReports;
+        f.state.bug_reports.form.open = true;
+        f.state.bug_reports.form.text = "Tabs".into();
+        f.frame(space_hold_input(1.0, None));
+        let field = crate::ui::bug_reports::report_field();
+        f.ctx.memory_mut(|memory| memory.request_focus(field));
+        f.frame(space_hold_input(1.1, None));
+        f.frame(space_hold_input(1.2, Some(true)));
+        // Held for longer than the delay, then released.
+        f.frame(space_hold_input(1.4, None));
+        assert!(!f.state.dictation.is_active());
+        f.frame(space_hold_input(1.5, Some(false)));
+        assert_eq!(f.state.active_view, ActiveView::BugReports);
+        assert_eq!(f.state.bug_reports.form.text.matches(' ').count(), 1, "{:?}", f.state.bug_reports.form.text);
+        assert!(f.state.new_workspace.prompt.is_empty() && f.state.composer_text.is_empty());
+    }
+}
+
+#[test]
 fn space_dictation_uses_the_original_chat_after_switching_tabs() {
     let mut f = Fixture::new();
     f.state.config.send_behavior = SendBehavior::Steer;
