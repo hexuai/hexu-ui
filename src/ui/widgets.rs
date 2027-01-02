@@ -4605,10 +4605,11 @@ pub fn page_header(
             actions(ui);
         });
     });
-    if !subtitle.is_empty() {
+    let line = (!subtitle.is_empty()).then(|| {
         ui.add_space(-2.0);
-        ui.label(muted(p, subtitle));
-    }
+        ui.label(muted(p, subtitle)).rect
+    });
+    show_page_host(ui, p, line);
     if p.win2k {
         // The line under the name of a folder in its web view.
         ui.add_space(6.0);
@@ -4617,6 +4618,48 @@ pub fn page_header(
         win2k::paint_caption(ui.painter(), line, [win2k::SELECTION, win2k::DESKTOP, win2k::FACE]);
     }
     ui.add_space(14.0);
+}
+
+/// The host whose data the open page shows, for [`show_page_host`].
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PageHost {
+    pub text: String,
+    pub dot: Color32,
+}
+
+impl PageHost {
+    fn id() -> egui::Id {
+        egui::Id::unique("page_host")
+    }
+
+    /// Sets the host for the headers of this frame. `None` shows none.
+    pub fn set(ctx: &egui::Context, host: Option<Self>) {
+        ctx.data_mut(|data| data.insert_temp(Self::id(), host));
+    }
+
+    pub fn get(ctx: &egui::Context) -> Option<Self> {
+        ctx.data(|data| data.get_temp::<Option<Self>>(Self::id())).flatten()
+    }
+}
+
+/// Names the host of the page at the right end of `line`, or below it where that has no room.
+pub fn show_page_host(ui: &mut Ui, p: &Palette, line: Option<Rect>) {
+    const DOT_ROOM: f32 = 14.0;
+    const GAP: f32 = 16.0;
+    let Some(host) = PageHost::get(ui.ctx()) else { return };
+    let font = ui_font(Weight::Regular, 13.0);
+    let galley = cached_no_wrap_galley(ui.painter(), &host.text, font, p.foreground_muted);
+    let size = galley.size() + Vec2::new(DOT_ROOM, 0.0);
+    let right = ui.max_rect().right();
+    let beside = line.filter(|line| line.right() + GAP + size.x <= right);
+    let rect = match beside {
+        Some(line) => Rect::from_min_size(Pos2::new(right - size.x, line.center().y - size.y * 0.5), size),
+        None => ui.allocate_exact_size(Vec2::new(size.x.min(ui.available_width()), size.y), Sense::hover()).0,
+    };
+    ui.painter().circle_filled(Pos2::new(rect.left() + 4.0, rect.center().y), 3.5, host.dot);
+    let text = rect.with_min_x(rect.left() + DOT_ROOM);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    child.add(egui::Label::new(muted(p, host.text)).truncate());
 }
 
 /// Secondary text at the interface size.
@@ -4899,6 +4942,11 @@ pub fn message_editor(
     message_editor_inner(ui, p, text, id, font, hint, rows, None, None).0
 }
 
+/// How many rows, wrapped ones included, the message editor `id` last showed.
+pub fn message_editor_rows(ctx: &egui::Context, id: egui::Id) -> usize {
+    ctx.data(|data| data.get_temp(id.with("rows"))).unwrap_or(1)
+}
+
 /// Message textarea that also attaches clipboard images on context-menu Paste.
 #[allow(clippy::too_many_arguments)]
 pub fn message_editor_for_chat(
@@ -5015,6 +5063,7 @@ fn message_editor_inner(
                 .min_size(Vec2::new(0.0, min_height))
                 .desired_width(f32::INFINITY)
                 .show(ui);
+            ui.data_mut(|data| data.insert_temp(id.with("rows"), out.galley.rows.len()));
             let menu = spelling::paint(ui, p, &out);
             (out.response.response, menu)
         },

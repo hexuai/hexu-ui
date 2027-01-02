@@ -197,12 +197,13 @@ fn a_workspace_row_copies_its_branch_and_changes_its_read_mark() {
     let mut sent = connect(&mut state);
     {
         let workspace = state.workspaces.get_mut("w1").unwrap();
+        workspace.name = "Docs".into();
         workspace.branch = Some("feat/menus".into());
         workspace.status = "done".into();
     }
     state.sidebar_tree.mark_dirty();
     run_pass(&ctx, &mut state, Vec::new());
-    let at = place(&ctx, &mut state, "Project 1");
+    let at = place(&ctx, &mut state, "Docs");
     open_menu(&ctx, &mut state, at);
     assert_eq!(pick(&ctx, &mut state, "Copy branch name"), ["feat/menus"]);
 

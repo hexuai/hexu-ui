@@ -801,6 +801,7 @@ pub(super) fn show_settings_screen(
             use std::hash::{Hash, Hasher};
             let mut h = crate::ui::widgets::FxHasher::default();
             (config.settings_level as u8, config.ui_font_size.to_bits()).hash(&mut h);
+            crate::ui::widgets::PageHost::get(ui.ctx()).hash(&mut h);
             h.finish()
         };
         let header_part = crate::pane::Part {

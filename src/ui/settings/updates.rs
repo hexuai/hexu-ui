@@ -684,7 +684,14 @@ fn show_hexu_ui_card(
     card(ui, p, |ui| {
         if build.updates_itself || build.managed_by_hexu {
             let can_go_back = build.package_label != "Flatpak";
-            let detail = if can_go_back {
+            let detail = if build.updates_itself && !build.managed_by_hexu {
+                if can_go_back {
+                    "Check for updates every 15 minutes and restart after 3 seconds of inactivity. \
+                     If a release does not start, the earlier version comes back."
+                } else {
+                    "Check for updates every 15 minutes and restart after 3 seconds of inactivity."
+                }
+            } else if can_go_back {
                 "Install new releases of hexu, checked every 6 hours, and restart after 3 seconds of inactivity. \
                  If one does not start, the earlier version comes back."
             } else {
