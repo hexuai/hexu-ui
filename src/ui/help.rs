@@ -84,6 +84,7 @@ fn facts(state: &AppState) -> Vec<Fact> {
         ),
     ));
     facts.push(fact("Workspaces", state.workspaces.len().to_string()));
+    facts.push(fact("Prefetch", state.prefetch_diagnostics().hud_summary()));
     facts
 }
 

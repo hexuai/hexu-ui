@@ -40,7 +40,7 @@ test("every view and settings section has a Manager navigation route", () => {
   );
   expect(members("state", "ActiveView").sort()).toEqual([
     ...views.matchAll(/Some\(ActiveView::(\w+)\)/g),
-  ].map((m) => m[1]!).concat("AotPlugin").sort());
+  ].map((m) => m[1]!).concat("AotPlugin", "FilePreview").sort());
   expect(pluginActions.input.shape.action.options).toContain("open");
   // A page opens by its label or another name of it, and the settings guide has an entry for every page.
   const settings = src("ui/settings").split("impl SettingsSection {")[1]!.split("\n}")[0]!;

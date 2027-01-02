@@ -16,6 +16,9 @@ impl AppState {
     /// Closes a tab and selects its neighbour cleanly, fetching/subscribing it.
     pub fn close_tab(&mut self, id: &str) {
         let selected = self.selected_agent_id.as_deref() == Some(id);
+        if selected {
+            self.observe_prefetch_action(crate::prefetch::ActionId::CloseActiveTab, Some(id));
+        }
         let next = selected.then(|| self.redirect_after_close(id)).flatten();
         let remaining_split_content = self.drop_tab(id);
         if selected {
