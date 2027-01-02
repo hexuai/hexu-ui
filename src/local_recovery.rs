@@ -5,7 +5,9 @@
 //! restarting a dead daemon), this controller runs `hexu start` on a background thread with
 //! bounded exponential backoff and wakes the WebSocket reconnect loop as soon as it returns.
 
-use crate::hexu_cli::{HexuCli, LifecycleResult, Trouble};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::hexu_cli::HexuCli;
+use crate::hexu_cli::{LifecycleResult, Trouble};
 use crate::time::{Duration, Instant};
 use crossbeam_channel::Receiver;
 
@@ -205,7 +207,7 @@ impl LocalDaemonRecovery {
             return event;
         }
 
-        if cfg!(test) {
+        if cfg!(any(test, target_arch = "wasm32")) {
             return None;
         }
 
@@ -243,6 +245,12 @@ impl LocalDaemonRecovery {
         None
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn spawn_start(&mut self, _ctx: &egui::Context) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn spawn_start(&mut self, ctx: &egui::Context) -> bool {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let repaint = ctx.clone();

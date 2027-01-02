@@ -129,7 +129,8 @@ pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool 
     if matches!(state.connection, ConnectionState::Connected(_)) {
         return false;
     }
-    let is_local = crate::cua::shm::is_local_daemon_url(&state.daemon_url);
+    let is_local = !cfg!(target_arch = "wasm32")
+        && crate::cua::shm::is_local_daemon_url(&state.daemon_url);
     if is_local && state.local_recovery.is_starting() {
         empty_state(
             ui,

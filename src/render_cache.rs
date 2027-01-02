@@ -1525,7 +1525,7 @@ pub fn check_cache_eligibility(
         || state.detach_confirm_agent.is_some()
         || state.goal_clear_confirm.is_some()
         || state.manager.resources.confirming()
-        || state.remove_host_confirm.is_some()
+        || state.lan.confirm_remove_host.is_some()
         || crate::ui::browser::is_dialog_open(state)
         || state.vibe.active
         || state.next_look.is_some()
@@ -2164,7 +2164,7 @@ fn try_retained_frame_in_place(
         || state.detach_confirm_agent.is_some()
         || state.goal_clear_confirm.is_some()
         || state.manager.resources.confirming()
-        || state.remove_host_confirm.is_some()
+        || state.lan.confirm_remove_host.is_some()
         || crate::ui::browser::is_dialog_open(state)
         || state.vibe.active
         || state.next_look.is_some()
