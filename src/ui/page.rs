@@ -572,13 +572,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 match view {
                     ActiveView::Browser => browser::show_browser_tab(ui, state),
                     ActiveView::Cua => cua::show_tab(ui, state),
-                    ActiveView::Tasks => {
-                        if state.config.timeline_tasks.use_kanban_board() {
-                            timeline_tasks::show_kanban_tasks_board(ui, state);
-                        } else {
-                            plugins::show_tasks_list(ui, state);
-                        }
-                    }
+                    ActiveView::Tasks => super::work_cards::show_tasks(ui, state),
                     ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
                     ActiveView::Terminal => terminal::show(ui, state),
                     ActiveView::Processes => processes::show_processes_screen(ui, state),

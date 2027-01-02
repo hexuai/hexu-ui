@@ -423,6 +423,7 @@ impl AppState {
                     self.host_presence.clear();
                     self.question_queue.reset();
                     self.plugin_storage = Default::default();
+                    self.work_cards.reset();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sync_port_forward_connection();
                     self.sortie_running = None;
@@ -557,6 +558,9 @@ impl AppState {
                         self.answer_manager_surface(ctx, &method, call, output);
                     } else if plugin_id == crate::ui::composer::freeze::PLUGIN && self.freeze.pending(call) {
                         crate::ui::composer::freeze::answered(self, output);
+                    } else if crate::plugins::same_plugin_id(&plugin_id, crate::ui::work_cards::PLUGIN) {
+                        self.work_cards.answered(&method, call, output);
+                        self.changes.pane(crate::pane::Pane::Page);
                     } else if plugin_id == crate::board::PLUGIN && matches!(method.as_str(), "post" | "pin") {
                         self.answer_board_write(call, method == "pin", output);
                     } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
@@ -2365,6 +2369,12 @@ impl AppState {
                     }
                     self.check_manager_bundle(ctx);
                     self.plugins_listed = true;
+                    if !self.has_plugin(crate::ui::work_cards::PLUGIN) {
+                        self.work_cards.reset();
+                    }
+                    if self.active_view == ActiveView::Tasks {
+                        self.changes.pane(crate::pane::Pane::Page);
+                    }
                     self.plugin_view_ready();
                     if !self.has_plugin("cleanup") {
                         self.cleanup_initial_scanned = false;

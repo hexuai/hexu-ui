@@ -1,6 +1,7 @@
 //! Timeline and task enhancements: semantic program/MCP tool icons, Block Details side panel,
 //! and Kanban Tasks board with details sidebar and keyboard navigation.
 
+use super::kanban::{self, BoardCard, BoardDescriptor, board_step, card_fill, CARD_GAP, LANE_HEADER};
 use crate::client::UiCommand;
 use crate::compaction;
 use crate::display::{
@@ -33,10 +34,9 @@ use crate::ui::widgets::{
     clear_of_fades, context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, neutral_fill, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
-    pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
+    row_galley_top, segmented_control, show_with_end_fades,
     name_button, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
-use crate::win2k;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rangef, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -1049,35 +1049,9 @@ pub fn insert_quote_into_composer(state: &mut AppState, text: &str) {
 // 3. Kanban Tasks Board (with details sidebar + keyboard nav)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KanbanLane {
-    Waiting,
-    Running,
-    Review,
-    Done,
-    Archived,
-}
+pub(crate) use super::kanban::KanbanLane;
 
 impl KanbanLane {
-    const ACTIVE: [Self; 4] = [Self::Waiting, Self::Running, Self::Review, Self::Done];
-    const ALL: [Self; 5] = [
-        Self::Waiting,
-        Self::Running,
-        Self::Review,
-        Self::Done,
-        Self::Archived,
-    ];
-
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Waiting => "waiting",
-            Self::Running => "running",
-            Self::Review => "review",
-            Self::Done => "done",
-            Self::Archived => "archived",
-        }
-    }
-
     fn fold_key(self) -> String {
         format!("timeline_tasks/lane/fold/{}", self.key())
     }
@@ -1099,16 +1073,6 @@ impl KanbanLane {
             Self::Review => "Nothing to review",
             Self::Done => "Nothing done yet",
             Self::Archived => "Nothing archived",
-        }
-    }
-
-    const fn accent(self, p: &Palette) -> Color32 {
-        match self {
-            Self::Waiting => p.dot_warning,
-            Self::Running => p.dot_running,
-            Self::Review => p.dot_success,
-            Self::Done => p.dot_idle,
-            Self::Archived => p.foreground_extra_muted,
         }
     }
 
@@ -1337,6 +1301,8 @@ pub(crate) fn open_board_lane(state: &mut AppState, lane: KanbanLane) {
         remember_flag("timeline_tasks/board/archived", true);
     }
     PENDING_JUMP_LANE.with(|cell| cell.set(Some(lane)));
+    state.work_cards.work_view = false;
+    state.changes.pane(crate::pane::Pane::Page);
     state.open_view(crate::state::ActiveView::Tasks);
 }
 
@@ -1387,6 +1353,8 @@ pub fn deselect_task() -> bool {
 }
 
 /// Multi-lane Kanban Tasks board.
+const BUTTON_GAP: f32 = 6.0;
+
 pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let orig_filter = recall::<String>("timeline_tasks/board/filter").unwrap_or_default();
@@ -1440,7 +1408,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     .and_then(|wid| state.workspaces.get(wid))
                     .map(|w| w.title_across_projects().to_ascii_lowercase())
                     .unwrap_or_default();
-                entry.title_lower.contains(&query)
+                kanban::matches_search(&query, [entry.title_lower.as_str()])
                     || entry.project_label.to_ascii_lowercase().contains(&query)
                     || prov_label.to_ascii_lowercase().contains(&query)
                     || ws_title.contains(&query)
@@ -1579,17 +1547,13 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
 
     let has_room = ui.available_width() >= 760.0;
     if let Some(id) = selected_id.clone().filter(|_| show_details && has_room) {
-        let panel_id = "timeline_tasks_board_details_panel";
-        let panel = egui::Panel::right(panel_id)
-            .default_size(320.0)
-            .frame(egui::Frame::new().fill(p.surface1))
-            .show_separator_line(true);
-        FitPanel { id: panel_id, panel, widths: Rangef::new(280.0, 460.0) }
-            .show(ui, |ui| match show_task_details(ui, state, &p, &id) {
+        kanban::inspector(ui, &p, "timeline_tasks_board_details_panel", |ui| {
+            match show_task_details(ui, state, &p, &id) {
                 Some(TaskEvent::Close) => selected_id = None,
                 Some(TaskEvent::Act(picked)) => action = Some(picked),
                 None => {}
-            });
+            }
+        });
     }
 
     let margin = if ui.available_width() < 560.0 { 16 } else { 24 };
@@ -1645,12 +1609,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     state.config.save();
                 }
             });
-            let width = ui.available_width().min(220.0);
-            let (hint, key) = ("Filter tasks", Some("/"));
-            let search = search_field_with_key(ui, &p, "board_filter", &mut filter, hint, width, key);
-            if focus_search {
-                search.request_focus();
-            }
+            kanban::search(ui, &p, "board_filter", &mut filter, "Filter tasks", focus_search);
         });
 
         if empty {
@@ -1693,64 +1652,45 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         let show_shortcuts = area.width() >= 640.0 && area.height() >= 360.0;
         let shortcuts_h = if show_shortcuts { ui_row(CONTROL_HEIGHT) } else { 0.0 };
         let lanes_height = (area.height() - shortcuts_h).max(120.0);
-        let open = visible_lanes.iter().filter(|&&lane| !folded[lane as usize]).count();
-        let gaps = LANE_GAP * visible_lanes.len().saturating_sub(1) as f32;
-        let taken = gaps + FOLDED_LANE * (visible_lanes.len() - open) as f32;
-        let share = (area.width() - taken) / open.max(1) as f32;
-        let lane_w = share.clamp(LANE_WIDTH.0, LANE_WIDTH.1);
-        let total = taken + lane_w * open as f32;
-        egui::ScrollArea::horizontal()
-            .id_salt("timeline_tasks_kanban_lanes_h")
-            .max_height(lanes_height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // The scroll bar gets the space it needs below the lanes.
-                let bar = if total > area.width() { win2k::scroll_bar_room().max(12.0) } else { 0.0 };
-                let size = Vec2::new(total, (lanes_height - bar).max(80.0));
-                let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-                let mut left = row.left();
-                for &lane in visible_lanes {
-                    let folded = folded[lane as usize];
-                    let width = if folded { FOLDED_LANE } else { lane_w };
-                    let rect = Rect::from_x_y_ranges(left.round()..=(left + width).round(), row.y_range());
-                    left += width + LANE_GAP;
-                    let ids = &lanes[lane as usize];
-                    if scroll_to_lane == Some(lane) {
-                        ui.scroll_to_rect(rect, None);
+        let descriptor = BoardDescriptor {
+            id: "timeline_tasks_kanban_lanes_h",
+            lanes: visible_lanes,
+            titles: KanbanLane::ALL.map(KanbanLane::title),
+        };
+        kanban::lanes(ui, &p, &descriptor, folded,
+            lanes_height, scroll_to_lane, |lane| lanes[lane as usize].len(),
+            |lane, folded| remember(&lane.fold_key(), folded),
+            |ui, lane, rect, folded| {
+                if folded {
+                    return;
+                }
+                let ids = &lanes[lane as usize];
+                if ids.is_empty() {
+                    let text = if filter.is_empty() && provider_filter.is_empty() { lane.empty_text() } else { "No matches" };
+                    let at = Pos2::new(rect.center().x, rect.top() + ui_row(LANE_HEADER + 20.0));
+                    let font = ui_font(Weight::Regular, 12.0);
+                    paint_cached_text(ui.painter(), at, Align2::CENTER_CENTER, text, font, p.foreground_extra_muted);
+                    return;
+                }
+                let scroll_to = selected_id.clone().filter(|_| scroll_to_card);
+                // The scroll area of a lane keeps what it is told to show from the one of the board.
+                if scroll_to.as_ref().is_some_and(|id| ids.contains(id)) {
+                    ui.scroll_to_rect(rect, None);
+                }
+                let selected = selected_id.as_deref();
+                match show_lane_cards(ui, state, &p, rect, lane, ids, selected, scroll_to, now_secs) {
+                    Some(TaskEvent::Act(KanbanAction::Select(id))) if has_room && show_details => {
+                        selected_id = Some(id);
                     }
-                    if lane_header(ui, &p, lane, rect, ids.len(), folded) {
-                        remember(&lane.fold_key(), !folded);
-                    }
-                    if folded {
-                        continue;
-                    }
-                    if ids.is_empty() {
-                        let text = if filter.is_empty() && provider_filter.is_empty() { lane.empty_text() } else { "No matches" };
-                        let at = Pos2::new(rect.center().x, rect.top() + ui_row(LANE_HEADER + 20.0));
-                        let font = ui_font(Weight::Regular, 12.0);
-                        paint_cached_text(ui.painter(), at, Align2::CENTER_CENTER, text, font, p.foreground_extra_muted);
-                        continue;
-                    }
-                    let scroll_to = selected_id.clone().filter(|_| scroll_to_card);
-                    // The scroll area of a lane keeps what it is told to show from the one of the board.
-                    if scroll_to.as_ref().is_some_and(|id| ids.contains(id)) {
-                        ui.scroll_to_rect(rect, None);
-                    }
-                    let selected = selected_id.as_deref();
-                    match show_lane_cards(ui, state, &p, rect, lane, ids, selected, scroll_to, now_secs) {
-                        Some(TaskEvent::Act(KanbanAction::Select(id))) if has_room && show_details => {
+                    Some(TaskEvent::Act(KanbanAction::Select(id))) => {
+                        if state.agents.contains_key(&id) {
+                            action = Some(KanbanAction::OpenAgent(id));
+                        } else {
                             selected_id = Some(id);
                         }
-                        Some(TaskEvent::Act(KanbanAction::Select(id))) => {
-                            if state.agents.contains_key(&id) {
-                                action = Some(KanbanAction::OpenAgent(id));
-                            } else {
-                                selected_id = Some(id);
-                            }
-                        }
-                        Some(TaskEvent::Act(picked)) => action = Some(picked),
-                        _ => {}
                     }
+                    Some(TaskEvent::Act(picked)) => action = Some(picked),
+                    _ => {}
                 }
             });
         if show_shortcuts {
@@ -1798,107 +1738,6 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         }
         Some(KanbanAction::Select(_)) | None => {}
     }
-}
-
-/// The card that an arrow, Home, End or H, J, K or L leads to from the selected one.
-fn board_step(
-    ui: &Ui,
-    lanes: &[Vec<String>; 5],
-    visible_lanes: &[KanbanLane],
-    selected: Option<&str>,
-) -> Option<String> {
-    let pressed = |a, b| {
-        ui.input_mut(|i| i.consume_key(Modifiers::NONE, a) || i.consume_key(Modifiers::NONE, b))
-    };
-    let across = i32::from(pressed(Key::L, Key::ArrowRight)) - i32::from(pressed(Key::H, Key::ArrowLeft));
-    let down = i32::from(pressed(Key::J, Key::ArrowDown)) - i32::from(pressed(Key::K, Key::ArrowUp));
-    let end = i32::from(pressed(Key::End, Key::End)) - i32::from(pressed(Key::Home, Key::Home));
-    if (across, down, end) == (0, 0, 0) {
-        return None;
-    }
-    let at = selected.and_then(|id| {
-        visible_lanes.iter().enumerate().find_map(|(pos, &lane)| {
-            Some((pos, lanes[lane as usize].iter().position(|x| x == id)?))
-        })
-    });
-    let Some((pos, card)) = at else {
-        return visible_lanes
-            .iter()
-            .find_map(|&lane| lanes[lane as usize].first().cloned());
-    };
-    let current = &lanes[visible_lanes[pos] as usize];
-    if end != 0 {
-        return if end > 0 { current.last() } else { current.first() }.cloned();
-    }
-    if down != 0 {
-        return current.get(card.checked_add_signed(down as isize)?).cloned();
-    }
-    let mut next = pos;
-    loop {
-        next = next.checked_add_signed(across as isize)?;
-        let &lane = visible_lanes.get(next)?;
-        let ids = &lanes[lane as usize];
-        if !ids.is_empty() {
-            return Some(ids[card.min(ids.len() - 1)].clone());
-        }
-    }
-}
-
-const LANE_GAP: f32 = 12.0;
-/// Between the buttons that answer an agent.
-const BUTTON_GAP: f32 = 6.0;
-const LANE_HEADER: f32 = 36.0;
-const FOLDED_LANE: f32 = 36.0;
-/// The narrowest and widest a lane gets.
-const LANE_WIDTH: (f32, f32) = (200.0, 420.0);
-const CARD_GAP: f32 = 8.0;
-
-/// Paints a lane and its heading. Returns whether a click folds or opens it.
-fn lane_header(ui: &Ui, p: &Palette, lane: KanbanLane, rect: Rect, count: usize, folded: bool) -> bool {
-    let radius = CornerRadius::same(8);
-    let stroke = Stroke::new(1.0, p.border);
-    ui.painter().rect(rect, radius, p.surface1, stroke, StrokeKind::Inside);
-    let header = if folded {
-        rect
-    } else {
-        rect.with_max_y(rect.top() + ui_row(LANE_HEADER))
-    };
-    let resp = ui.interact(header, ui.scope_id().with(("timeline_tasks_lane", lane.key())), Sense::click());
-    crate::render_cache::record_widget(&resp);
-    let hot = resp.hovered() || resp.has_focus();
-    let tint = if hot { p.foreground } else { p.foreground_muted };
-    let count_font = ui_font(Weight::Regular, 12.0);
-    if folded {
-        paint_hover(ui, p, resp.id, rect, radius, hot);
-        let x = rect.center().x;
-        let y = rect.top() + ui_row(LANE_HEADER) * 0.5;
-        ui.painter().circle_filled(Pos2::new(x, y), 3.5, lane.accent(p));
-        let at = Pos2::new(x, y + 22.0);
-        let count = count.to_string();
-        ui.painter().text(at, Align2::CENTER_CENTER, count, count_font, p.foreground_muted);
-        paint_icon(ui, Icon::ChevronRight, Pos2::new(x, y + 44.0), 12.0, tint);
-    } else {
-        let cy = header.center().y;
-        ui.painter().circle_filled(Pos2::new(rect.left() + 16.0, cy), 3.5, lane.accent(p));
-        let left = rect.left() + 28.0;
-        let font = ui_font(Weight::SemiBold, 13.0);
-        let title_w = paint_truncated_text(ui.painter(), left, cy, 120.0, lane.title(), font, p.foreground);
-        let at = Pos2::new(left + title_w + 6.0, cy);
-        let count = count.to_string();
-        let count = paint_cached_text(
-            ui.painter(),
-            at,
-            Align2::LEFT_CENTER,
-            count,
-            count_font,
-            p.foreground_muted,
-        );
-        paint_icon(ui, Icon::ChevronDown, Pos2::new(count.right() + 12.0, cy), 12.0, tint);
-    }
-    let title = lane.title();
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, title));
-    let tip = if folded { format!("Open {title}") } else { format!("Fold {title}") };
-    tooltip(resp, p, &tip, None).clicked()
 }
 
 /// Scrollable card list below an open lane's header.
@@ -2102,7 +1941,11 @@ fn task_card(
         return (Rect::NOTHING, None);
     };
     let snap = &entry.snapshot;
-    let archived = lane == KanbanLane::Archived || !state.agents.contains_key(id);
+    let card = BoardCard {
+        id, lane_id: lane, title: snap.display_title(), badges: &[], assignee: None,
+        blocked_by: &[], subtasks: 0, cost: 0, version: None,
+    };
+    let archived = card.lane_id == KanbanLane::Archived || !state.agents.contains_key(id);
     let status = if archived {
         AgentStatus::Idle
     } else {
@@ -2112,7 +1955,7 @@ fn task_card(
     let text_w = width - text_x - PAD;
 
     let mut job = egui::text::LayoutJob::simple(
-        snap.display_title().to_owned(),
+        card.title.to_owned(),
         ui_font(Weight::Medium, 13.0),
         p.foreground,
         text_w,
@@ -2126,10 +1969,10 @@ fn task_card(
     };
     if title.rows.len() > 1
         && title.rows[0].size.x < text_w * 0.5
-        && snap.display_title().split_whitespace().any(too_long)
+        && card.title.split_whitespace().any(too_long)
     {
         let mut job = (*title.job).clone();
-        snap.display_title().clone_into(&mut job.text);
+        card.title.clone_into(&mut job.text);
         job.sections[0].byte_range = egui::text::ByteIndex(0)..egui::text::ByteIndex(job.text.len());
         job.wrap.break_anywhere = true;
         title = elided_galley(ui.painter(), job);
@@ -2189,19 +2032,11 @@ fn task_card(
     if !ui.is_rect_visible(rect) {
         return (rect, None);
     }
-    let card_id = ui.scope_id().with(("timeline_tasks_card", id));
+    let card_id = ui.scope_id().with(("timeline_tasks_card", card.id));
     let resp = ui.interact(rect, card_id, Sense::click());
     crate::render_cache::record_widget(&resp);
-    let hovered = resp.has_focus() || pointer_in(ui, rect);
-    let border = match (selected, hovered) {
-        (true, _) => p.accent_bright,
-        (false, true) => p.border_accent,
-        (false, false) => p.border,
-    };
-    let fill = card_fill(p);
+    let hovered = kanban::paint_card(ui, p, rect, &resp, selected);
     let faint = card_faint(p);
-    let stroke = Stroke::new(1.0, border);
-    ui.painter().rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
     if !archived
         && let Some(accent) = card_accent_color(status, p, state.anim_time())
     {
@@ -2211,7 +2046,7 @@ fn task_card(
         );
         ui.painter().rect_filled(bar, CornerRadius::same(2), accent);
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, snap.display_title()));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, card.title));
     let mut action = None;
     if resp.double_clicked() && !archived {
         action = Some(KanbanAction::OpenAgent(id.to_owned()));
@@ -3167,13 +3002,10 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     } else if let Some(lane) = open_lane {
         open_board_lane(state, lane);
     } else if open_board || card_resp.clicked() {
+        state.work_cards.work_view = false;
+        state.changes.pane(crate::pane::Pane::Page);
         state.open_view(crate::state::ActiveView::Tasks);
     }
-}
-
-/// The surface of a task card.
-fn card_fill(p: &Palette) -> Color32 {
-    if p.dark { p.surface2 } else { p.surface0 }
 }
 
 /// Quiet text on a task card: time, provider, model and context.

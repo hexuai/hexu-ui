@@ -4,7 +4,9 @@ pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;
 pub(crate) mod arena;
+mod kanban;
 pub mod timeline_tasks;
+pub(crate) mod work_cards;
 pub mod browser;
 pub mod bulk_archive;
 #[cfg(hexu_ui_ghostty)]

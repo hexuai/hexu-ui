@@ -353,6 +353,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if !defer_bg {
         state.poll_benchmarks(&ctx);
         state.poll_statistics(&ctx, true);
+        super::work_cards::poll(state, &ctx);
     }
     if poll_plugins && (!defer_bg || state.active_view == ActiveView::AotPlugin) {
         state.poll_aot_plugins(&ctx);

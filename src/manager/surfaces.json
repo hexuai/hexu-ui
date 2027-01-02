@@ -490,6 +490,8 @@
     "ui/timeline_tasks::KanbanAction": "manager_agent_manage and manager_inbox_action.",
     "ui/vibe::VoiceCommand": "Spoken commands of the user. manager_views_action vibe_options.",
     "ui/visual_ask/model::WidgetAction": "The user answers a Visual Ask.",
+    "ui/work_cards::Action": "manager_views_action open_view opens Tasks. The Kanban plugin provides workspace and card reads. Board selection, interactive forms, drag and drop, and acting as the workspace user stay with the user.",
+    "ui/work_cards::CardAction": "Direct workspace-user edits use the Kanban plugin with the displayed card revision. Agents act through workspace-bound Kanban tools.",
     "ui/widgets::TextEditMenuAction": "Cut, copy and paste in a text field.",
     "ui/workspace_tab::Action": "manager_terminal_action, manager_browser_action and manager_layout_action.",
     "ui/yolo::YoloPageAction": "manager_inbox_action respond_permission and manager_views_action yolo_set."

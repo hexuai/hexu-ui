@@ -482,6 +482,7 @@ pub struct AppState {
     /// Checkouts with an in-flight `checkout_status_request`.
     checkout_status_requested: HashSet<String>,
     pub board: crate::board::Board,
+    pub(crate) work_cards: crate::ui::work_cards::WorkCards,
     pub cua: crate::cua::CuaState,
     pub manager: crate::manager::ManagerState,
     pub terminal_dock: TerminalDock,
@@ -913,6 +914,7 @@ impl AppState {
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
             board: Default::default(),
+            work_cards: Default::default(),
             cua: Default::default(),
             manager: Default::default(),
             terminal_dock: TerminalDock::default(),
@@ -1749,6 +1751,7 @@ impl AppState {
         self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.board = Default::default();
+        self.work_cards = Default::default();
         self.cua = Default::default();
         self.plugin_logs.clear();
         self.plugin_storage = Default::default();
