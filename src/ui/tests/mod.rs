@@ -6,6 +6,7 @@ mod instant_commands;
 mod high_contrast;
 mod keyboard;
 mod last_picks;
+mod manager_chat;
 mod layout;
 mod motion_and_replay;
 mod navigation;
