@@ -361,6 +361,8 @@ pub struct Call {
     tries: u32,
     #[serde(default)]
     began: Option<i64>,
+    #[serde(skip)]
+    waiting_for_permission: bool,
     stage: Stage,
 }
 
@@ -1025,11 +1027,17 @@ impl Spydr {
                     match agent {
                         None => Failure::lasting("The chat was archived before it answered."),
                         Some(agent) if agent.has_pending_permissions() => {
-                            // The time the user takes to answer is not the agent's.
-                            call.stage = Stage::Running { since: now };
+                            call.waiting_for_permission = true;
                             continue;
                         }
                         Some(agent) => {
+                            // The time spent waiting for input is outside the agent's budget.
+                            let since = if std::mem::take(&mut call.waiting_for_permission) {
+                                call.stage = Stage::Running { since: now };
+                                now
+                            } else {
+                                since
+                            };
                             if let Some(error) = finished_error(agent) {
                                 Failure::passing(error)
                             } else if agent.is_finished() {
@@ -1209,6 +1217,7 @@ impl Spydr {
             input: self.prompt(id, role),
             tries: 0,
             began: None,
+            waiting_for_permission: false,
             stage: Stage::Queued { not_before: 0 },
         });
         self.unsaved = true;
@@ -1298,6 +1307,7 @@ impl Spydr {
             call.key = crate::browser::new_uuid_v4();
             call.agent = None;
             call.began = None;
+            call.waiting_for_permission = false;
             call.stage = Stage::Queued { not_before: now + (1 << call.tries.min(6)) };
             self.note(id, What::Again, &format!("{}: {}", role.label(), failure.message));
             return;
@@ -1803,6 +1813,12 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         if scope.host_id != state.active_host_id {
             continue;
         }
+        if hive.host.is_some() && !hive.is_elsewhere() && hive.open_error.is_none()
+            && hive.saved.calls.is_empty() && !hive.stirred && !hive.unsaved && hive.writing.is_none()
+            && hive.outbox.is_empty() && hive.notices.is_empty()
+        {
+            continue;
+        }
         let storage_key = if let Some(workspace) = scope.workspace_id.as_deref() {
             workspace_storage_key(&scope.host_id, workspace)
         } else {
@@ -1829,15 +1845,6 @@ fn advance_runs(state: &mut AppState, spydr: &mut Spydr, storage_key: &str, ctx:
 }
 
 fn advance_run(state: &mut AppState, spydr: &mut Spydr, storage_key: &str, ctx: &egui::Context) {
-    let is_open = spydr.host.as_deref() == Some(storage_key)
-        && !spydr.is_elsewhere() && spydr.open_error.is_none();
-    let is_idle = spydr.saved.calls.is_empty()
-        && !(spydr.stirred || spydr.unsaved || spydr.writing.is_some())
-        && spydr.outbox.is_empty()
-        && spydr.notices.is_empty();
-    if is_open && is_idle {
-        return;
-    }
     let now = now();
     spydr.open_host(storage_key, now, ctx);
     if spydr.is_elsewhere() || spydr.open_error.is_some() {
@@ -2081,6 +2088,7 @@ fn now() -> i64 {
 /// Puts a call where it can go on after the connection or the app was gone. What was asked for and
 /// not answered is asked again under the same id.
 fn resume(call: &mut Call) {
+    call.waiting_for_permission = false;
     call.began = call.began.or_else(|| call.since());
     match call.stage {
         Stage::Creating { .. } => call.stage = Stage::Queued { not_before: 0 },
@@ -2857,6 +2865,29 @@ mod tests {
         spydr.follow(&agents("running", &key), limit + 1);
         assert_eq!(spydr.status(root), Status::Failed);
         assert_eq!(spydr.tasks()[&root].error, "Decomposer failed: No answer after 60 minutes.");
+    }
+
+    #[test]
+    fn hive_permissions_pause_the_deadline_without_periodic_wakes() {
+        let mut hive = Spydr::default();
+        hive.submit(&draft("root"), place());
+        hive.advance();
+        hive.launch(0);
+        let call = &mut hive.saved.calls[0];
+        let id = call.key.clone();
+        call.stage = Stage::Running { since: 0 };
+        let limit = i64::from(hive.settings().timeout_minutes) * 60;
+        let mut agents = agents("running", &id);
+        agents.get_mut(&id).unwrap().snapshot.pending_permissions = Some(vec![
+            crate::protocol::AgentPermissionRequest { id: "ask".into(), ..Default::default() },
+        ]);
+        hive.follow(&agents, 1);
+        assert_eq!(hive.deadline(&agents, 1), None);
+
+        agents.get_mut(&id).unwrap().snapshot.pending_permissions = None;
+        hive.follow(&agents, limit * 2);
+        assert_eq!(hive.deadline(&agents, limit * 2), Some(limit * 3 + 1));
+        assert!(hive.owns(&id));
     }
 
     #[test]
