@@ -4,7 +4,7 @@ pub(super) mod shell;
 
 use super::{
     ActiveView, AgentTimeline, AppState, ConnectionState, TimelineRowKind, UserImage,
-    WorkspacePlacement,
+    WorkspacePlacement, starting_thinking,
 };
 use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::clipboard::PastedImage;
@@ -552,13 +552,14 @@ impl AppState {
             .iter()
             .find(|e| e.provider == provider)
             .and_then(|e| e.default_mode_id.clone());
+        let thinking_option_id = starting_thinking(&self.config, &self.providers, &provider, None);
         self.staged_switches.insert(
             agent_id.to_owned(),
             StagedProviderSwitch {
                 provider,
                 model: None,
                 mode_id,
-                thinking_option_id: None,
+                thinking_option_id,
                 provider_options: serde_json::Map::new(),
             },
         );
@@ -591,6 +592,7 @@ impl AppState {
         }
         let draft = &mut self.new_workspace;
         draft.clear_profile();
+        draft.thinking_picked = false;
         draft.title.clear();
         draft.branch_name.clear();
         draft.ref_name = None;
@@ -600,6 +602,7 @@ impl AppState {
             text: std::mem::take(&mut draft.prompt),
             images: std::mem::take(&mut self.new_workspace_images),
         };
+        self.restore_thinking();
         if let Some(error) = error {
             self.show_toast(Toast::failed("Message not sent").detail(error));
             self.drafts.insert(id.clone(), message);

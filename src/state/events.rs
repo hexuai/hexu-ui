@@ -915,10 +915,12 @@ impl AppState {
                         self.new_workspace.provider = first_enabled.provider.clone();
                         self.new_workspace.model = None;
                         self.new_workspace.thinking_option_id = None;
+                        self.new_workspace.thinking_picked = false;
                         self.new_workspace.provider_options.clear();
                         self.new_workspace.subscription_account_id = None;
                     }
                     self.providers = list;
+                    self.restore_thinking();
                     self.profile_revision += 1;
                     self.provider_controls_cache.clear();
                     self.provider_controls_order.clear();

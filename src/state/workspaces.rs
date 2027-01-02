@@ -1,10 +1,10 @@
 use super::{ActiveView, AgentEntry, AppState, ConnectionState};
 use crate::ask::Ask;
 use crate::client::UiCommand;
-use crate::config::WorkspaceIsolation;
+use crate::config::{AppConfig, WorkspaceIsolation};
 use crate::display::home_relative;
 use crate::protocol::{
-    BranchItem, GithubRepoItem, ProjectDescriptor, WorkspaceDescriptor, WorktreeAction,
+    BranchItem, GithubRepoItem, ProjectDescriptor, ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction,
 };
 use crate::search::DaemonSearch;
 use crate::toast::Toast;
@@ -40,6 +40,8 @@ pub struct NewWorkspaceDraft {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
+    /// The user picked the level, or Default, for this agent and model in this draft.
+    pub thinking_picked: bool,
     #[serde(default)]
     pub provider_options: serde_json::Map<String, serde_json::Value>,
     pub subscription_account_id: Option<String>,
@@ -70,6 +72,52 @@ impl NewWorkspaceDraft {
         }
         self.project_id = project_id;
         self.cwd = root;
+    }
+
+    /// Whether the level may change without the user picking one here. A profile and a fork bring their own.
+    fn follows_last_thinking(&self) -> bool {
+        !self.thinking_picked && self.profile.is_none() && self.fork_context.is_none()
+    }
+}
+
+/// The thinking level a new chat with this agent and model starts with. `None` is Default: the setting is off,
+/// Default was picked last, or the model does not offer the level that was.
+pub(crate) fn starting_thinking(
+    config: &AppConfig,
+    providers: &[ProviderSnapshotEntry],
+    provider: &str,
+    model: Option<&str>,
+) -> Option<String> {
+    let level = config.last_thinking.get(provider).filter(|_| config.keep_last_thinking)?;
+    let models = providers.iter().find(|entry| entry.provider == provider)?.models.as_ref()?;
+    let model = models.iter().find(|m| model.map_or(m.is_default == Some(true), |id| m.id == id))?;
+    model.thinking_options.as_ref()?.iter().any(|option| option.id == *level).then(|| level.clone())
+}
+
+impl AppState {
+    /// Keeps the level the user picked for `provider`. Also while the setting is off, so that it works at once
+    /// when turned on.
+    pub(crate) fn remember_thinking(&mut self, provider: &str, level: Option<String>) {
+        let last = &mut self.config.last_thinking;
+        match level {
+            Some(level) => last.insert(provider.to_owned(), level),
+            None => last.remove(provider),
+        };
+        self.config.save();
+        let draft = &mut self.new_workspace;
+        if self.config.keep_last_thinking && draft.provider == provider && draft.follows_last_thinking() {
+            draft.thinking_option_id = starting_thinking(&self.config, &self.providers, provider, draft.model.as_deref());
+        }
+    }
+
+    /// Gives the new chat draft the kept level, if there is one, once the model list or the setting allows it.
+    pub(crate) fn restore_thinking(&mut self) {
+        let draft = &mut self.new_workspace;
+        if draft.follows_last_thinking()
+            && let Some(level) = starting_thinking(&self.config, &self.providers, &draft.provider, draft.model.as_deref())
+        {
+            draft.thinking_option_id = Some(level);
+        }
     }
 }
 

@@ -5,13 +5,21 @@ use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::theme::Palette;
 use crate::ui::new_workspace::provider_menu;
-use crate::ui::widgets::{model_menu, model_menu_width};
+use crate::ui::widgets::{model_menu, model_menu_width, toggle_switch};
 use egui::{Role, Ui, WidgetInfo};
 
 const WIDTH: f32 = 190.0;
 
 /// The agent and model that new chats start with. The New workspace page changes the same choice.
-pub(super) fn show(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice) {
+/// Returns whether `keep_thinking` changed.
+pub(super) fn show(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    choice: &mut ModelChoice,
+    keep_thinking: &mut bool,
+) -> bool {
+    let mut changed = false;
     group_heading(ui, p, Icon::MessageSquare, "New chats", "What a new chat starts with. Choosing something else there changes it here.");
     card(ui, p, |ui| {
         let mut picked = None;
@@ -53,5 +61,11 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry]
             choice.model = model;
             choice.thinking_option_id = None;
         }
+        row_rule(ui, p);
+        let title = "Keep last thinking level";
+        setting_row(ui, p, title, "New chats start with the level you last picked for that agent.", |ui| {
+            changed = toggle_switch(ui, p, keep_thinking, title);
+        });
     });
+    changed
 }

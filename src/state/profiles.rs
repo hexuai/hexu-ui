@@ -80,6 +80,7 @@ impl NewWorkspaceDraft {
         self.provider = choice.provider;
         self.model = choice.model;
         self.thinking_option_id = choice.thinking_option_id;
+        self.thinking_picked = false;
     }
 
     fn use_profile(&mut self, profile: &AgentProfile, provider: &ProviderSnapshotEntry) {

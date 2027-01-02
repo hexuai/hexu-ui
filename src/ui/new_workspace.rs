@@ -8,7 +8,7 @@ use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{DaybreakState, SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{AppState, WorkspacePlacement};
+use crate::state::{AppState, WorkspacePlacement, starting_thinking};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::profiles::{self, Pick};
@@ -949,7 +949,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let microvm = super::composer::draft_microvm(ui, state);
     let model_slot = crate::plugin_slots::items(&state.config, &state.aot_plugins, crate::plugin_slots::Slot::ModelSelector);
     let mut model_slot_event = None;
-    let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
+    let AppState { config, providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
     let selected_model = match draft.model.as_deref() {
@@ -1223,11 +1223,13 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let mut controls_input_changed = false;
     if let Some(model) = picked_model {
         draft.model = model;
-        draft.thinking_option_id = None;
+        draft.thinking_option_id = starting_thinking(config, providers, &draft.provider, draft.model.as_deref());
+        draft.thinking_picked = false;
         controls_input_changed = true;
     }
-    if let Some(thinking) = picked_thinking {
-        draft.thinking_option_id = thinking;
+    if let Some(thinking) = &picked_thinking {
+        draft.thinking_option_id = thinking.clone();
+        draft.thinking_picked |= draft.profile.is_none();
         controls_input_changed = true;
     }
     if let Some(mode_id) = picked_mode {
@@ -1249,11 +1251,16 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.mode_id = None;
         draft.provider = provider;
         draft.model = None;
-        draft.thinking_option_id = None;
+        draft.thinking_option_id = starting_thinking(config, providers, &draft.provider, None);
+        draft.thinking_picked = false;
         draft.provider_options.clear();
         draft.subscription_account_id = None;
         draft.daybreak = None;
         controls_input_changed = true;
+    }
+    if let Some(thinking) = picked_thinking {
+        let provider = state.new_workspace.provider.clone();
+        state.remember_thinking(&provider, thinking);
     }
     if let Some(i) = profile_at {
         let mut picked = None;
@@ -1263,7 +1270,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         });
         match picked {
             Some(Pick::Profile(id)) => { state.select_profile(&id); }
-            Some(Pick::Clear) => state.new_workspace.clear_profile(),
+            Some(Pick::Clear) => {
+                state.new_workspace.clear_profile();
+                state.restore_thinking();
+            }
             Some(Pick::Manage) => profiles::manage(state),
             None => {}
         }

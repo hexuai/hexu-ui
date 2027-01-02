@@ -281,7 +281,7 @@ fn agents(ui: &mut Ui, state: &mut AppState, targets: &[String]) {
         state.request_set_model(&id, model);
     }
     if let Some(thinking) = thinking {
-        state.request_set_thinking(&id, Some(thinking));
+        state.request_set_thinking(&id, Some(thinking), true);
     }
     if let Some(mode) = mode {
         state.request_set_mode(&id, mode);

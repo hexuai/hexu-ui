@@ -16,7 +16,7 @@ use crate::display::{is_cloud_provider, plural, provider_name};
 use crate::icons::Icon;
 use crate::plugins::{SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{AgentOptionControl, DiffScope};
-use crate::state::{AppState, ExplorerTab};
+use crate::state::{AppState, ExplorerTab, starting_thinking};
 use crate::tabs_layout::PaneContent;
 use crate::theme::ui_row;
 use crate::toast::Toast;
@@ -606,8 +606,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let mut staged_controls_input_changed = false;
     if let Some(model_id) = new_model {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
+            sw.thinking_option_id = starting_thinking(&state.config, &state.providers, &sw.provider, model_id.as_deref());
             sw.model = model_id;
-            sw.thinking_option_id = None;
             staged_controls_input_changed = true;
         } else {
             state.request_set_model(&agent_id, model_id);
@@ -623,10 +623,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some(thinking_option_id) = new_thinking {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
-            sw.thinking_option_id = thinking_option_id;
+            sw.thinking_option_id = thinking_option_id.clone();
+            let provider = sw.provider.clone();
+            state.remember_thinking(&provider, thinking_option_id);
             staged_controls_input_changed = true;
         } else {
-            state.request_set_thinking(&agent_id, thinking_option_id);
+            state.request_set_thinking(&agent_id, thinking_option_id, true);
         }
     }
     if staged_controls_input_changed {
