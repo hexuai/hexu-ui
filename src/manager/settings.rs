@@ -9,11 +9,11 @@ use serde::Serialize;
 const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
     use SettingsLevel::{Experimental, Expert, Simple, Standard};
     &[
-        ("General", None, "settingsLevel onboardingPreset"),
+        ("General", None, "settingsLevel"),
         (
             "Appearance",
             Some(Simple),
-            "theme activePluginTheme autoLightTheme autoDarkTheme density terminalTheme zenMode",
+            "onboardingPreset theme activePluginTheme autoLightTheme autoDarkTheme density terminalTheme zenMode",
         ),
         ("Appearance", Some(Standard), "titlebarStyle"),
         ("Text and layout", Some(Simple), "uiFontSize contentFontSize codeFontSize terminalFontSize"),
@@ -1203,7 +1203,7 @@ mod tests {
         for key in doc.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "hosts" | "daemonUrl" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn" | "connectors"
+                "hosts" | "daemonUrl" | "interfacePresetCustom" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn" | "connectors"
             ) {
                 continue;
             }
@@ -1417,6 +1417,7 @@ esac
         const EXCLUDED_APP_CONFIG_KEYS: &[(&str, &str)] = &[
             ("hosts", "Contains saved host passwords/endpoints; use manager_system_action hosts/switch_host"),
             ("daemonUrl", "Active transport endpoint; switch via saved hosts"),
+            ("interfacePresetCustom", "Internal state of the Interface preset selector"),
             ("setupPending", "Internal first-run wizard state"),
             ("setupCalm", "Internal first-run wizard choice"),
             ("dismissSelfInstall", "Internal update banner dismissal"),

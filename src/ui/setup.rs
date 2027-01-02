@@ -453,7 +453,6 @@ impl Wizard {
             super::settings::open_connection_section();
             state.open_view(ActiveView::Settings);
         }
-        state.config.retain_custom_interface_preset();
     }
 
     /// Applies any theme chosen during the standalone feature tour and optionally opens a tool.
@@ -2670,9 +2669,10 @@ mod tests {
                 let mut wizard = Wizard::new(&config);
                 assert_eq!(wizard.step, Step::Features);
                 let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1000.0));
-                let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
                     wizard.features_step(ui, &palette);
                 });
+                output.textures_delta.clear();
                 let mut labels = Vec::new();
                 for clipped in &output.shapes {
                     if let egui::Shape::Text(text) = &clipped.shape {

@@ -4272,7 +4272,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 let picked = interface_preset_row(ui, &p, config);
                 ui.add_space(180.0);
                 let (edited, _) = performance::show(ui, config, &p, &Default::default());
@@ -4280,6 +4280,7 @@ mod tests {
                     config.retain_custom_interface_preset();
                 }
             });
+            output.textures_delta.clear();
             output.platform_output.accesskit_update.unwrap().nodes.iter()
                 .filter_map(|(_, node)| {
                     let rect = node.bounds()?;
