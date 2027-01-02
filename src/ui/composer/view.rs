@@ -16,7 +16,7 @@ use crate::display::{is_cloud_provider, plural, provider_name};
 use crate::icons::Icon;
 use crate::plugins::{SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{AgentOptionControl, DiffScope};
-use crate::state::{AppState, ExplorerTab, starting_thinking};
+use crate::state::{AppState, ExplorerTab, LastPick, starting_thinking};
 use crate::tabs_layout::PaneContent;
 use crate::theme::ui_row;
 use crate::toast::Toast;
@@ -608,25 +608,29 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     if let Some(model_id) = new_model {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.thinking_option_id = starting_thinking(&state.config, &state.providers, &sw.provider, model_id.as_deref());
-            sw.model = model_id;
+            sw.model = model_id.clone();
+            let provider = sw.provider.clone();
+            state.remember_pick(&provider, LastPick::Model(model_id));
             staged_controls_input_changed = true;
         } else {
-            state.request_set_model(&agent_id, model_id);
+            state.request_set_model(&agent_id, model_id, true);
         }
     }
     if let Some(mode_id) = new_mode {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
-            sw.mode_id = Some(mode_id);
+            sw.mode_id = Some(mode_id.clone());
+            let provider = sw.provider.clone();
+            state.remember_pick(&provider, LastPick::Mode(mode_id));
             staged_controls_input_changed = true;
         } else {
-            state.request_set_mode(&agent_id, mode_id);
+            state.request_set_mode(&agent_id, mode_id, true);
         }
     }
     if let Some(thinking_option_id) = new_thinking {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.thinking_option_id = thinking_option_id.clone();
             let provider = sw.provider.clone();
-            state.remember_thinking(&provider, thinking_option_id);
+            state.remember_pick(&provider, LastPick::Thinking(thinking_option_id));
             staged_controls_input_changed = true;
         } else {
             state.request_set_thinking(&agent_id, thinking_option_id, true);
@@ -646,11 +650,13 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if value.is_null() {
                 sw.provider_options.remove(&key);
             } else {
-                sw.provider_options.insert(key, value);
+                sw.provider_options.insert(key.clone(), value.clone());
             }
+            let provider = sw.provider.clone();
+            state.remember_pick(&provider, LastPick::Option(key, value));
             state.changes.pane(crate::pane::Pane::Composer);
         } else {
-            state.request_set_option(&agent_id, key, label, value);
+            state.request_set_option(&agent_id, key, label, value, true);
         }
     }
     match &new_sub_account {

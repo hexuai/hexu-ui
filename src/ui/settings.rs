@@ -1159,7 +1159,7 @@ fn show_section_body(
         SettingsSection::Animations => action.config_changed |= animations::show(ui, config, p),
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
         SettingsSection::Chat => {
-            action.config_changed |= new_chat::show(ui, p, daemon.providers, new_chat, &mut config.keep_last_thinking);
+            action.config_changed |= new_chat::show(ui, p, daemon.providers, new_chat, config);
             section_gap(ui);
             show_chat_section(ui, config, p, action);
         }

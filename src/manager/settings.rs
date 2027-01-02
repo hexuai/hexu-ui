@@ -29,7 +29,7 @@ const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
             "sidebarSort sidebarTrailing workspaceNames sidebarShowAgents listSubagents bundleWorkspaces nestedWorkspaces tabsOnLeft showCpuUse focusSets managerPinned sidebar.order sidebar.inbox.* sidebar.working.* sidebar.tools.* sidebar.showBadges sidebar.hiddenCategories sidebar.hiddenTools sidebar.pinnedTools",
         ),
         ("Keyboard shortcuts", Some(Standard), "keybindings.overrides"),
-        ("Chat", Some(Simple), "keepLastThinking sendShortcut spellcheck linkOpenTarget"),
+        ("Chat", Some(Simple), "keepLastModel keepLastThinking keepLastMode keepLastOptions sendShortcut spellcheck linkOpenTarget"),
         ("Chat", Some(Standard), "sendBehavior showAllUsageLimits chatDisplay showOverview autoExpandReasoning"),
         ("Notifications", Some(Simple), "alertMode desktopAlerts alerts.hidePreviews alerts.sound"),
         ("Notifications", Some(Standard), "alerts.permission alerts.error alerts.finished alerts.plugins"),
@@ -1203,7 +1203,7 @@ mod tests {
         for key in doc.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "hosts" | "daemonUrl" | "interfacePresetCustom" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn" | "lastThinking" | "connectors"
+                "hosts" | "daemonUrl" | "interfacePresetCustom" | "setupPending" | "setupCalm" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn" | "lastModel" | "lastThinking" | "lastMode" | "lastOptions" | "connectors"
             ) {
                 continue;
             }
@@ -1419,13 +1419,17 @@ esac
             ("daemonUrl", "Active transport endpoint; switch via saved hosts"),
             ("sidebar.allHosts", "The user chooses which computers the sidebar lists"),
             ("sidebar.hiddenHosts", "The user chooses which computers the sidebar lists"),
+            ("sidebar.splitProjects", "The user chooses which computers share a project in the sidebar"),
             ("interfacePresetCustom", "Internal state of the Interface preset selector"),
             ("setupPending", "Internal first-run wizard state"),
             ("setupCalm", "Internal first-run wizard choice"),
             ("dismissSelfInstall", "Internal update banner dismissal"),
             ("dismissedUpdates", "Internal update notice dismissal list"),
             ("managerSeenOn", "Internal per-daemon Manager presence tracking"),
+            ("lastModel", "Internal record of the models the user picked, used by keepLastModel"),
             ("lastThinking", "Internal record of the levels the user picked, used by keepLastThinking"),
+            ("lastMode", "Internal record of the permission modes the user picked, used by keepLastMode"),
+            ("lastOptions", "Internal record of the agent options the user picked, used by keepLastOptions"),
             ("alerts.needsInputOnly", "Private backing flag exposed via alertMode"),
             ("keybindings", "Managed via keybindings.overrides map"),
             ("ownerAvatar", "Tagged enum exposed as whole setting ownerAvatar"),

@@ -9,7 +9,7 @@ use crate::ask::Ask;
 use crate::band::Band;
 use crate::protocol::{
     CreateAgentParams, CreateWorkspaceParams, DiffCompare, PermissionAnswer, ProviderControlsKey,
-    SwitchProviderParams, TimelineCursor, build_apply_agent_options_for_provider,
+    SwitchProviderParams, TerminalLaunch, TimelineCursor, build_apply_agent_options_for_provider,
     build_cancel_agent, build_clear_attention, build_create_agent, build_delete_agent,
     build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
     build_dictation_stream_start, build_fetch_agent, build_fetch_provider_subagent_timeline,
@@ -273,6 +273,7 @@ pub enum UiCommand {
         colors: crate::protocol::TerminalColors,
         quick: Option<crate::protocol::QuickTerminalTarget>,
         install: Option<crate::microvm::install::TerminalCommand>,
+        launch: TerminalLaunch,
     },
     CloseTerminal { terminal_id: String },
     /// Follows a terminal in place of the one that the same dock followed before.
@@ -397,6 +398,8 @@ pub enum UiCommand {
     /// New schedule fields, or updates for `scheduleId`.
     SaveSchedule(Value),
     CreateWorkspace(CreateWorkspaceParams),
+    /// Makes a workspace without an agent, for a terminal that runs `launch`.
+    CreateTerminalWorkspace { params: CreateWorkspaceParams, launch: TerminalLaunch },
     AddProject {
         cwd: String,
     },
@@ -506,7 +509,8 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         },
         UiCommand::Archive(target) => DaemonEvent::ArchiveAnswered { target, result: Err(error()) },
         UiCommand::DetachAgent(agent_id) => DaemonEvent::DetachAnswered { agent_id, result: Err(error()) },
-        UiCommand::CreateAgent(_) | UiCommand::CreateFork { .. } | UiCommand::CreateWorkspace(_) => DaemonEvent::CreateFailed(error()),
+        UiCommand::CreateAgent(_) | UiCommand::CreateFork { .. } | UiCommand::CreateWorkspace(_)
+        | UiCommand::CreateTerminalWorkspace { .. } => DaemonEvent::CreateFailed(error()),
         UiCommand::AddProject { .. }
         | UiCommand::CreateProjectDirectory { .. }
         | UiCommand::CloneGithubProject { .. } => DaemonEvent::ProjectAddFailed(error()),
@@ -553,8 +557,8 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             return ScheduleRequest::Logs(schedule_id).failed(reason);
         }
         UiCommand::SaveSchedule(_) => return ScheduleRequest::Save.failed(reason),
-        UiCommand::CreateTerminal { cwd, quick, install, .. } => {
-            DaemonEvent::TerminalCreated { cwd, quick, installer: install.map(|run| run.token), result: Err(error()) }
+        UiCommand::CreateTerminal { cwd, workspace, quick, install, .. } => {
+            DaemonEvent::TerminalCreated { cwd, workspace, quick, installer: install.map(|run| run.token), result: Err(error()) }
         }
         UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
         UiCommand::PrefetchFilesRoot(cwd) => DaemonEvent::PrefetchedFilesRoot { cwd, entries: Vec::new(), error: Some(error()) },
@@ -1033,6 +1037,7 @@ pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::SetActiveWorkspace(_)
         | UiCommand::ObserveTerminal { .. }
         | UiCommand::CreateTerminal { .. }
+        | UiCommand::CreateTerminalWorkspace { .. }
         | UiCommand::WatchTerminals(_)
         | UiCommand::PrefetchFilesRoot(_)
         | UiCommand::WatchBoard(_)

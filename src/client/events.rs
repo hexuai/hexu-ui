@@ -395,7 +395,7 @@ pub enum DaemonEvent {
     },
     /// The daemon cannot reach the terminals of `cwd`.
     TerminalsRefused { cwd: String, error: String },
-    TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, installer: Option<String>, result: Result<TerminalInfo, String> },
+    TerminalCreated { cwd: String, workspace: Option<String>, quick: Option<crate::protocol::QuickTerminalTarget>, installer: Option<String>, result: Result<TerminalInfo, String> },
     TerminalClosed { terminal_id: String, success: bool },
     TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
     TerminalResumed {
@@ -567,6 +567,12 @@ pub enum DaemonEvent {
         workspace: WorkspaceDescriptor,
         agent: Option<AgentSnapshot>,
         /// Why the workspace has no agent.
+        error: Option<String>,
+    },
+    /// The answer to `UiCommand::CreateTerminalWorkspace`. The terminal is not there yet.
+    TerminalWorkspaceCreated {
+        workspace: WorkspaceDescriptor,
+        launch: crate::protocol::TerminalLaunch,
         error: Option<String>,
     },
     /// Neither the workspace nor the agent was made.

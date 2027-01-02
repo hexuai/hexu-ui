@@ -22,10 +22,31 @@ pub struct SidebarRow {
     pub kind: SidebarRowKind,
 }
 
+/// The hosts of a project in the combined list. Empty for a project on one host.
+#[derive(Clone, Debug, Default, Hash)]
+pub struct ProjectHosts {
+    /// The folder that joins the project, which `SidebarConfig::split_projects` goes by.
+    pub key: String,
+    pub hosts: Vec<ProjectHost>,
+    /// The name of the host that the header is for, if it has the project apart from the others.
+    pub only: String,
+}
+
+#[derive(Clone, Debug, Hash)]
+pub struct ProjectHost {
+    pub id: String,
+    pub label: String,
+    /// Its workspaces in the project.
+    pub count: usize,
+    /// Whether it shares the header with other hosts.
+    pub joined: bool,
+}
+
 #[derive(Clone, Debug, Hash)]
 pub enum SidebarRowKind {
     /// Collapsible project or status group header.
     GroupHeader {
+        hosts: ProjectHosts,
         /// Stable key stored in `AppState::collapsed_groups`.
         collapse_key: String,
         /// Display name shown in the sidebar.
@@ -72,7 +93,7 @@ pub enum SidebarRowKind {
         project_root: Option<String>,
         /// Whether a visual gap should appear above this row.
         has_top_gap: bool,
-        /// The name of its host beside the title, where rows have one line.
+        /// The name of its host: on the second line, or beside the title where rows have one.
         host_tag: String,
     },
     /// Workspace of a saved host other than the open one, in the combined list.
@@ -142,10 +163,18 @@ pub enum SidebarRowKind {
 enum Naming {
     /// The header above it.
     Header,
+    /// The header above it, which tells the host too.
+    HostHeader,
     /// The row itself, beside the workspace's name.
     Own,
     /// The row itself, which stands for the project.
     Project,
+}
+
+impl Naming {
+    fn is_below_header(self) -> bool {
+        matches!(self, Self::Header | Self::HostHeader)
+    }
 }
 
 /// Keep the sorted ID even if its descriptor is missing. It still counts toward section sizes.
@@ -270,6 +299,8 @@ pub struct SidebarTree {
     reorder: ReorderRows,
     /// IDs of the [`main_workspaces`], which neither a folded project nor a bundle in it hides.
     mains: HashSet<String>,
+    /// Those of the other hosts in the combined list, with the place of the host.
+    host_mains: HashSet<(usize, String)>,
 }
 
 impl SidebarTree {
@@ -661,7 +692,12 @@ impl SidebarTree {
         self.project_parents.clear();
         self.ws_group_ranges.clear();
         self.layout = None;
-        self.mains = main_workspaces(state);
+        self.mains = main_workspaces(state.workspaces.values());
+        self.host_mains.clear();
+        for hosts in others.chunk_by(|a, b| a.at == b.at) {
+            let mains = main_workspaces(hosts.iter().map(|row| row.ws));
+            self.host_mains.extend(mains.into_iter().map(|id| (hosts[0].at, id)));
+        }
 
         let has_workspaces = !state.workspaces.is_empty() || !state.empty_projects.is_empty() || !others.is_empty();
         if has_workspaces || state.host_empty_projects().next().is_some() || !state.lists_current_host() {
@@ -676,13 +712,6 @@ impl SidebarTree {
                 {
                     title.push_str(" · ");
                     title.push_str(suffix);
-                }
-            }
-            if let Some(tag) = current_host_tag(state) {
-                for row in &mut self.rows {
-                    if let SidebarRowKind::Workspace { meta, host_tag, .. } = &mut row.kind {
-                        add_host_tag(state, tag, meta, host_tag);
-                    }
                 }
             }
         } else {
@@ -775,6 +804,7 @@ impl SidebarTree {
                     let collapsed = is_folded(state, label);
                     self.rows.push(SidebarRow {
                         kind: SidebarRowKind::GroupHeader {
+                            hosts: ProjectHosts::default(),
                             collapse_key: label.to_owned(),
                             label: label.to_owned(),
                             count_label: (bucket_ids.len() + others.len()).to_string(),
@@ -809,6 +839,7 @@ impl SidebarTree {
                     let collapsed = is_folded(state, "Pinned");
                     self.rows.push(SidebarRow {
                         kind: SidebarRowKind::GroupHeader {
+                            hosts: ProjectHosts::default(),
                             collapse_key: "Pinned".to_owned(),
                             label: "Pinned".to_owned(),
                             count_label: (pinned_ids.len() + other_pins.len()).to_string(),
@@ -906,7 +937,7 @@ impl SidebarTree {
                     continue;
                 }
             }
-            let ProjectIdentity { group_id, label, root, norm_dir, collapse_key } = workspace_project_identity(state, ws);
+            let ProjectIdentity { group_id, label, root, norm_dir, collapse_key, split } = workspace_project_identity(state, ws);
             if let Some(&idx) = group_map.get(&group_id) {
                 projects[idx].item_ids.push(id);
             } else {
@@ -921,10 +952,14 @@ impl SidebarTree {
                     collapse_key,
                     item_ids: vec![id],
                     others: Vec::new(),
+                    split,
+                    home: None,
+                    hosts: Vec::new(),
                 });
             }
         }
 
+        let current = state.current_host();
         if include_empty {
             let occupied = occupied_projects(state.workspaces.values());
             let shown = |prj: &&ProjectDescriptor| focus.is_none_or(|set| set.members.contains(&prj.project_id));
@@ -940,9 +975,10 @@ impl SidebarTree {
                 }
                 let idx = projects.len();
                 let joins_hosts = state.combines_hosts() && !norm_dir.is_empty();
-                group_map.insert(if joins_hosts { norm_dir.clone() } else { prj.project_id.clone() }, idx);
+                let (key, split) = host_project_key(state, &norm_dir, current.map(|(at, host)| (at, host.id.as_str())));
+                group_map.insert(if joins_hosts { key.clone() } else { prj.project_id.clone() }, idx);
                 let collapse_key = if joins_hosts {
-                    norm_dir.clone()
+                    key
                 } else if !prj.project_id.is_empty() {
                     format!("prj:{}", prj.project_id)
                 } else if !norm_dir.is_empty() {
@@ -959,19 +995,27 @@ impl SidebarTree {
                     collapse_key,
                     item_ids: Vec::new(),
                     others: Vec::new(),
+                    split: split.filter(|_| joins_hosts),
+                    home: None,
+                    hosts: Vec::new(),
                 });
             }
         }
 
-        let new_group = |dir: &str, label: &str| ProjectGroup {
+        // The workspaces of each host in a project, by the folder that joins it.
+        let mut members: HashMap<String, BTreeMap<usize, usize>> = HashMap::new();
+        let new_group = |dir: &str, key: &str, split, label: &str| ProjectGroup {
             label: label.to_owned(),
             main_dir: None,
             scope: OWN_HOST_SCOPE.to_owned(),
             root: String::new(),
             norm_dir: dir.to_owned(),
-            collapse_key: dir.to_owned(),
+            collapse_key: key.to_owned(),
             item_ids: Vec::new(),
             others: Vec::new(),
+            split,
+            home: None,
+            hosts: Vec::new(),
         };
         let mut unowned_others = Vec::new();
         for (at, row) in others.iter().enumerate() {
@@ -981,28 +1025,55 @@ impl SidebarTree {
                 unowned_others.push(at);
                 continue;
             }
-            let idx = *group_map.entry(dir).or_insert_with_key(|dir| {
-                projects.push(new_group(dir, row.ws.effective_project_name()));
+            let (key, split) = host_project_key(state, &dir, Some((row.at, &row.host.id)));
+            let idx = *group_map.entry(key).or_insert_with_key(|key| {
+                projects.push(new_group(&dir, key, split, row.ws.effective_project_name()));
                 projects.len() - 1
             });
             projects[idx].others.push(at);
+            *members.entry(dir).or_default().entry(row.at).or_default() += 1;
         }
         if include_empty {
-            for prj in state.host_empty_projects() {
+            for (at, host, prj) in state.host_empty_projects() {
                 let dir = home_relative_key(&normalize_folder_path_cow(&prj.project_root_path)).into_owned();
                 if dir.is_empty() || focus.is_some_and(|set| !set.members.contains(&prj.project_id)) {
                     continue;
                 }
-                group_map.entry(dir).or_insert_with_key(|dir| {
-                    projects.push(new_group(dir, prj.effective_name()));
+                let (key, split) = host_project_key(state, &dir, Some((at, &host.id)));
+                group_map.entry(key).or_insert_with_key(|key| {
+                    projects.push(new_group(&dir, key, split, prj.effective_name()));
                     projects.len() - 1
                 });
+                members.entry(dir).or_default().entry(at).or_default();
             }
+        }
+        if let Some((at, _)) = current.filter(|_| !members.is_empty()) {
+            for proj in projects.iter().filter(|proj| !proj.root.is_empty()) {
+                if let Some(hosts) = members.get_mut(&proj.norm_dir) {
+                    *hosts.entry(at).or_default() += proj.item_ids.len();
+                }
+            }
+        }
+        for proj in &mut projects {
+            let hosts = members.get(&proj.norm_dir);
+            proj.home = proj.split.or_else(|| {
+                let Some(hosts) = hosts else { return current.map(|(at, _)| at) };
+                let is_joined = |at: &&usize| host_project_key(state, &proj.norm_dir, Some((**at, &state.config.hosts[**at].id))).1.is_none();
+                let mut joined = hosts.keys().filter(is_joined);
+                joined.next().copied().filter(|_| joined.next().is_none())
+            });
+            let Some(hosts) = hosts.filter(|hosts| hosts.len() > 1) else { continue };
+            proj.hosts = hosts.iter().map(|(&at, &count)| {
+                let host = &state.config.hosts[at];
+                let joined = host_project_key(state, &proj.norm_dir, Some((at, &host.id))).1.is_none();
+                ProjectHost { id: host.id.clone(), label: host.label.clone(), count, joined }
+            }).collect();
         }
 
         projects.sort_by(|a, b| {
             cmp_ascii_case_insensitive(&a.label, &b.label)
                 .then_with(|| a.norm_dir.cmp(&b.norm_dir))
+                .then_with(|| a.split.cmp(&b.split))
                 .then_with(|| a.collapse_key.cmp(&b.collapse_key))
         });
 
@@ -1101,7 +1172,8 @@ impl SidebarTree {
                 open_groups.push(self.reorder.new_group());
             }
             self.reorder.push(open_groups[level], self.rows.len(), Some(proj.collapse_key.clone()), pinned);
-            if proj.item_ids.len() + proj.others.len() == 1 && !has_children {
+            // The header of a project on several hosts has the choice of them.
+            if proj.item_ids.len() + proj.others.len() == 1 && !has_children && proj.hosts.is_empty() {
                 let start = self.rows.len();
                 let identity = (identity_color(&proj.label), identity_initial(&proj.label));
                 let gap = below_header && depth == 0;
@@ -1132,8 +1204,15 @@ impl SidebarTree {
             };
             let id_color = identity_color(&proj.label);
             let id_char = identity_initial(&proj.label);
+            let only = proj.split.filter(|_| !proj.hosts.is_empty()).map(|at| state.config.hosts[at].label.clone());
+            let naming = if only.is_some() { Naming::HostHeader } else { Naming::Header };
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::GroupHeader {
+                    hosts: if proj.hosts.is_empty() {
+                        ProjectHosts::default()
+                    } else {
+                        ProjectHosts { key: proj.norm_dir.clone(), hosts: proj.hosts.clone(), only: only.unwrap_or_default() }
+                    },
                     collapse_key: proj.collapse_key.clone(),
                     label: proj.label.clone(),
                     count_label: display_count.to_string(),
@@ -1148,9 +1227,20 @@ impl SidebarTree {
             if collapsed {
                 hidden_above_depth = Some(depth);
                 // Without a range for updates in place: a new name can make another one the main one.
+                let (identity, depth) = (Some((id_color, id_char)), depth.saturating_add(1));
+                let current = state.current_host().map_or(0, |(at, _)| at);
+                let mut others = pick(&proj.others);
+                others.retain(|row| self.host_mains.contains(&(row.at, row.ws.id.clone())));
+                others.dedup_by_key(|row| row.at);
+                let (before, after) = others.split_at(others.partition_point(|row| row.at < current));
+                for row in before {
+                    self.push_host_row(state, *row, naming, depth, identity, false);
+                }
                 if let Some(main) = proj.item_ids.iter().find(|(id, _)| self.mains.contains(*id)) {
-                    let identity = Some((id_color, id_char));
-                    self.push_workspace_rows(state, &[*main], Naming::Header, depth.saturating_add(1), Some(false), identity);
+                    self.push_workspace_rows(state, &[*main], naming, depth, Some(false), identity);
+                }
+                for row in after {
+                    self.push_host_row(state, *row, naming, depth, identity, false);
                 }
                 continue;
             }
@@ -1159,7 +1249,7 @@ impl SidebarTree {
                 &proj.collapse_key,
                 &proj.item_ids,
                 &pick(&proj.others),
-                Naming::Header,
+                naming,
                 depth.saturating_add(1),
                 Some(false),
                 Some((id_color, id_char)),
@@ -1174,6 +1264,7 @@ impl SidebarTree {
             let collapsed = is_folded(state, label);
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::GroupHeader {
+                    hosts: ProjectHosts::default(),
                     collapse_key: label.to_owned(),
                     label: label.to_owned(),
                     count_label: (unowned.len() + unowned_others.len()).to_string(),
@@ -1205,6 +1296,7 @@ impl SidebarTree {
         }
         self.rows.push(SidebarRow {
             kind: SidebarRowKind::GroupHeader {
+                hosts: ProjectHosts::default(),
                 collapse_key: label.to_owned(),
                 label: label.to_owned(),
                 count_label: (ids.len() + others.len()).to_string(),
@@ -1260,22 +1352,18 @@ impl SidebarTree {
         identity: Option<(Color32, char)>,
         has_top_gap: bool,
     ) {
-        let mut meta = build_workspace_meta(state, ws, &[], naming);
-        let mut host_tag = String::new();
-        if let Some(tag) = state.host_tag(host) {
-            add_host_tag(state, tag, &mut meta, &mut host_tag);
-        }
+        let host_tag = state.host_tag(host).filter(|_| naming != Naming::HostHeader).unwrap_or_default().to_owned();
         let project = ws.effective_project_name();
         self.rows.push(SidebarRow {
             kind: SidebarRowKind::HostWorkspace {
                 host_id: host.id.clone(),
                 workspace_id: ws.id.clone(),
                 title: workspace_row_title(state, ws, naming).into_owned(),
-                meta,
+                meta: build_workspace_meta(state, ws, &[], naming),
                 status: ws.workspace_status(),
                 updated: crate::state::index::workspace_own_secs(ws),
                 identity: identity.unwrap_or_else(|| (identity_color(project), identity_initial(project))),
-                inside_project_group: naming == Naming::Header,
+                inside_project_group: naming.is_below_header(),
                 guide_depth,
                 has_top_gap,
                 host_tag,
@@ -1399,6 +1487,7 @@ impl SidebarTree {
         let show_agents = state.config.sidebar_show_agents;
         let show_subagents = state.lists_subagents();
         self.rows.reserve(ids.len());
+        let tag = current_host_tag(state).filter(|_| naming != Naming::HostHeader);
         for &(ws_id, ws) in ids {
             let Some(ws) = ws else {
                 continue;
@@ -1441,7 +1530,7 @@ impl SidebarTree {
                     identity_color: id_color,
                     identity_initial: id_initial,
                     pinned,
-                    inside_project_group: naming == Naming::Header,
+                    inside_project_group: naming.is_below_header(),
                     guide_depth,
                     expandable,
                     collapse_key,
@@ -1449,7 +1538,7 @@ impl SidebarTree {
                     agent_count,
                     project_root: None,
                     has_top_gap: false,
-                    host_tag: String::new(),
+                    host_tag: tag.unwrap_or_default().to_owned(),
                 },
             });
 
@@ -1592,6 +1681,7 @@ impl SidebarTree {
                     let collapsed = is_folded(state, label);
                     self.rows.push(SidebarRow {
                         kind: SidebarRowKind::GroupHeader {
+                            hosts: ProjectHosts::default(),
                             collapse_key: label.to_owned(),
                             label: label.to_owned(),
                             count_label: bucket_ids.len().to_string(),
@@ -1624,6 +1714,7 @@ impl SidebarTree {
                     let collapsed = is_folded(state, "Pinned");
                     self.rows.push(SidebarRow {
                         kind: SidebarRowKind::GroupHeader {
+                            hosts: ProjectHosts::default(),
                             collapse_key: "Pinned".to_owned(),
                             label: "Pinned".to_owned(),
                             count_label: pinned_ids.len().to_string(),
@@ -1678,6 +1769,7 @@ impl SidebarTree {
             let id_char = identity_initial(project_name);
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::GroupHeader {
+                    hosts: ProjectHosts::default(),
                     collapse_key: project_name.to_owned(),
                     label: project_name.to_owned(),
                     count_label: ids.len().to_string(),
@@ -1748,6 +1840,9 @@ impl SidebarTree {
                     collapse_key,
                     item_ids: vec![id],
                     others: Vec::new(),
+                    split: None,
+                    home: None,
+                    hosts: Vec::new(),
                 });
             }
         }
@@ -1817,6 +1912,7 @@ impl SidebarTree {
 
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::GroupHeader {
+                    hosts: ProjectHosts::default(),
                     collapse_key: proj.collapse_key.clone(),
                     label: folder.unwrap_or(&proj.label).to_owned(),
                     count_label: display_count.to_string(),
@@ -1866,16 +1962,6 @@ impl SidebarTree {
 
 fn current_host_tag(state: &AppState) -> Option<&str> {
     state.host_tag(state.current_host()?.1)
-}
-
-/// Names the host on the second line, or beside the title where rows have one line.
-fn add_host_tag(state: &AppState, tag: &str, meta: &mut String, beside: &mut String) {
-    if state.config.density.is_two_line_sidebar() {
-        *meta = if meta.is_empty() { tag.to_owned() } else { format!("{tag} · {meta}") };
-        truncate_in_place(meta, MAX_META_CHARS);
-    } else {
-        tag.clone_into(beside);
-    }
 }
 
 fn host_touched_secs(ws: &WorkspaceDescriptor) -> Option<i64> {
@@ -1945,9 +2031,9 @@ fn project_dir<'a>(state: &AppState, root: &'a str) -> Cow<'a, str> {
 /// The main workspace of each project: the one in the project's own folder that is named main or
 /// master, or else the oldest there. Workspaces take the title of their first task, so a name
 /// alone does not tell.
-fn main_workspaces(state: &AppState) -> HashSet<String> {
+fn main_workspaces<'a>(workspaces: impl Iterator<Item = &'a WorkspaceDescriptor>) -> HashSet<String> {
     let mut mains = HashMap::new();
-    for ws in state.workspaces.values() {
+    for ws in workspaces {
         let Some(root) = ws.project_root_path.as_deref().filter(|root| !root.is_empty()) else {
             continue;
         };
@@ -1959,6 +2045,15 @@ fn main_workspaces(state: &AppState) -> HashSet<String> {
         mains.entry(project).and_modify(|best| *best = rank.min(*best)).or_insert(rank);
     }
     mains.into_values().map(|(_, _, id)| id.to_owned()).collect()
+}
+
+/// The key of a host's part of the project in `dir`, and the place of the host if it is apart.
+fn host_project_key(state: &AppState, dir: &str, host: Option<(usize, &str)>) -> (String, Option<usize>) {
+    let split = state.config.sidebar.split_projects.get(dir).zip(host).filter(|(hosts, (_, id))| hosts.contains(*id));
+    match split {
+        Some((_, (at, id))) => (format!("split:{id}:{dir}"), Some(at)),
+        None => (dir.to_owned(), None),
+    }
 }
 
 fn workspace_collapse_key<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> Cow<'a, str> {
@@ -2001,6 +2096,7 @@ struct ProjectIdentity {
     /// The folder by which projects are nested and joined.
     norm_dir: String,
     collapse_key: String,
+    split: Option<usize>,
 }
 
 fn workspace_project_identity(state: &AppState, ws: &WorkspaceDescriptor) -> ProjectIdentity {
@@ -2019,9 +2115,15 @@ fn workspace_project_identity(state: &AppState, ws: &WorkspaceDescriptor) -> Pro
         .map(|p| p.effective_name().to_owned())
         .unwrap_or_else(|| ws.effective_project_name().to_owned());
 
+    let mut split = None;
     let (group_id, collapse_key) =
         if state.combines_hosts() && !norm_dir.is_empty() {
-            (norm_dir.clone(), norm_dir.clone())
+            // This runs for each workspace, and most projects are not split.
+            let is_split = state.config.sidebar.split_projects.contains_key(&norm_dir);
+            let host = is_split.then(|| state.current_host()).flatten().map(|(at, host)| (at, host.id.as_str()));
+            let (key, at) = host_project_key(state, &norm_dir, host);
+            split = at;
+            (key.clone(), key)
         } else if let Some(pid) = ws.project_id.as_deref().filter(|s| !s.is_empty()) {
             (pid.to_owned(), format!("prj:{pid}"))
         } else if !norm_dir.is_empty() {
@@ -2029,7 +2131,7 @@ fn workspace_project_identity(state: &AppState, ws: &WorkspaceDescriptor) -> Pro
         } else {
             (format!("label:{label}"), label.clone())
         };
-    ProjectIdentity { group_id, label, root, norm_dir, collapse_key }
+    ProjectIdentity { group_id, label, root, norm_dir, collapse_key, split }
 }
 
 fn push_meta_part(out: &mut String, part: &str) {
@@ -2070,7 +2172,7 @@ fn workspace_row_title<'a>(
             project.into()
         };
     }
-    if naming == Naming::Header || !is_main_name(name) {
+    if naming.is_below_header() || !is_main_name(name) {
         return name.into();
     }
     let project = ws.effective_project_name();
@@ -2090,7 +2192,7 @@ fn build_workspace_meta(
     let mut out = String::new();
     let name = ws.sidebar_name(state.config.workspace_names);
     match naming {
-        Naming::Header => {}
+        Naming::Header | Naming::HostHeader => {}
         Naming::Own if is_main_name(name) => push_meta_part(&mut out, name),
         Naming::Own => push_meta_part(&mut out, ws.effective_project_name()),
         Naming::Project if is_main_name(name) => {}
@@ -2162,6 +2264,11 @@ pub(crate) struct ProjectGroup<T> {
     pub(crate) item_ids: Vec<T>,
     /// The places of its workspaces among those of the other hosts.
     others: Vec<usize>,
+    /// The place of its host, if that has the project apart from the others.
+    split: Option<usize>,
+    /// The place of its host, if it is on one only.
+    home: Option<usize>,
+    hosts: Vec<ProjectHost>,
 }
 
 pub(crate) struct WorkspaceProjects<T> {
@@ -2194,7 +2301,7 @@ fn occupied_projects<'a>(
 
 /// Depth-first directory containment nesting matching the `nested-workspaces` plugin.
 fn nest_projects<T>(projects: &[ProjectGroup<T>], pinned: impl Fn(&str) -> bool) -> Vec<(usize, u8)> {
-    let mut scopes: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
+    let mut scopes: HashMap<&str, HashMap<&str, Vec<usize>>> = HashMap::new();
     for (idx, proj) in projects.iter().enumerate() {
         if proj.norm_dir.is_empty() {
             continue;
@@ -2203,8 +2310,17 @@ fn nest_projects<T>(projects: &[ProjectGroup<T>], pinned: impl Fn(&str) -> bool)
             .entry(proj.scope.as_str())
             .or_default()
             .entry(proj.norm_dir.as_str())
-            .or_insert(idx);
+            .or_default()
+            .push(idx);
     }
+    // Hosts that have a folder apart each have a project for it. The one of the same host is the parent.
+    let nearest = |owners: &[usize], idx: usize| {
+        owners.iter().copied().filter(|&owner| owner != idx).min_by_key(|&owner| match projects[owner].split {
+            Some(at) if projects[idx].home == Some(at) => 0,
+            None => 1,
+            Some(_) => 2,
+        })
+    };
 
     let mut roots: Vec<usize> = Vec::new();
     let mut children_of: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -2214,9 +2330,9 @@ fn nest_projects<T>(projects: &[ProjectGroup<T>], pinned: impl Fn(&str) -> bool)
             None
         } else {
             scopes.get(proj.scope.as_str()).and_then(|owners| {
-                let main = proj.main_dir.as_deref().and_then(|dir| owners.get(dir).copied());
-                main.filter(|&main| main != idx && !is_inside(&projects[main].norm_dir, &proj.norm_dir))
-                    .or_else(|| find_owning_parent(&proj.norm_dir, owners, idx))
+                let main = proj.main_dir.as_deref().and_then(|dir| nearest(owners.get(dir)?, idx));
+                main.filter(|&main| !is_inside(&projects[main].norm_dir, &proj.norm_dir))
+                    .or_else(|| find_owning_parent(&proj.norm_dir, |dir| nearest(owners.get(dir)?, idx)))
             })
         };
         match parent {
@@ -2246,18 +2362,12 @@ fn is_inside(dir: &str, outer: &str) -> bool {
     dir.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn find_owning_parent(
-    norm_dir: &str,
-    owners: &HashMap<&str, usize>,
-    self_idx: usize,
-) -> Option<usize> {
+fn find_owning_parent(norm_dir: &str, owner: impl Fn(&str) -> Option<usize>) -> Option<usize> {
     let mut search_end = norm_dir.len();
     while let Some(slash) = norm_dir[..search_end].rfind('/') {
         let candidate = &norm_dir[..slash];
-        if let Some(&owner_idx) = owners.get(candidate)
-            && owner_idx != self_idx
-        {
-            return Some(owner_idx);
+        if let Some(owner) = owner(candidate) {
+            return Some(owner);
         }
         if slash == 0 {
             break;
@@ -2728,20 +2838,13 @@ mod tests {
         assert!(matches!(&tree.rows()[1].kind, SidebarRowKind::GroupHeader { project_root: Some(root), collapse_key, .. }
             if root == "/home/u/gust" && collapse_key == "~/gust"));
 
-        state.config.density = DensityPreset::Comfortable;
-        assert_eq!(outline(&state)[2], " Arena");
-        tree.ensure_fresh(&state, true);
-        tree.mark_dirty();
-        tree.ensure_fresh(&state, true);
-        assert!(matches!(&tree.rows()[2].kind, SidebarRowKind::HostWorkspace { meta, .. } if meta == "x570"));
-        state.config.density = DensityPreset::default();
 
         state.sidebar_filter = "x570 arena".into();
         assert_eq!(outline(&state), ["gust · Arena · x570"]);
         state.sidebar_filter.clear();
 
         state.collapsed_groups.insert("~/gust".into());
-        assert_eq!(outline(&state), ["gust · x570", "# gust 4", " Cache", "Solo"], "the main workspace of the open host stays");
+        assert_eq!(outline(&state), ["gust · x570", "# gust 4", " Arena · x570", " Cache", "Solo"], "the main workspace of each host stays");
         state.collapsed_groups.clear();
 
         state.config.sidebar.all_hosts = false;
@@ -2755,6 +2858,95 @@ mod tests {
         assert_eq!(order(&state), ["gust · x570", "# gust 4", "Solo"]);
         assert!(SidebarTree::move_project(&mut state, "~/Solo", "/srv/gust", false));
         assert_eq!(order(&state), ["Solo", "gust · x570", "# gust 4"]);
+    }
+
+    #[test]
+    fn a_project_is_shared_by_the_hosts_that_were_chosen() {
+        let mut state = two_hosts();
+        // A third host with one workspace in the project, and none in any other.
+        let third = crate::config::SavedHost { id: "nas".into(), label: "nas".into(), ws_url: "ws://nas.test/ws".into(), ..Default::default() };
+        state.config.hosts.push(third);
+        let ws = WorkspaceDescriptor {
+            id: "n".into(),
+            project_display_name: Some("gust".into()),
+            project_root_path: Some("/home/nas/gust".into()),
+            name: "Bench".into(),
+            ..Default::default()
+        };
+        state.directories.feeds.entry("nas".into()).or_default().workspaces.insert("n".into(), ws);
+        let headers = |state: &AppState| {
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(state, true);
+            let joined = |hosts: &ProjectHosts| hosts.hosts.iter().map(|host| (host.label.clone(), host.count, host.joined)).collect::<Vec<_>>();
+            tree.rows().iter().filter_map(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { hosts, project_root, .. } => Some((hosts.only.clone(), joined(hosts), project_root.is_some())),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let all = |x570, here, nas| vec![("x570".to_owned(), 2, x570), ("here".to_owned(), 2, here), ("nas".to_owned(), 1, nas)];
+        let whole = outline(&state);
+        assert_eq!(whole, [
+            "gust · x570", "# gust 5", " Arena · x570", " Pings · x570", " Cache", " Docs", " Bench · nas", "Solo",
+        ]);
+        assert_eq!(headers(&state), [(String::new(), all(true, true, true), true)]);
+
+        let split = |state: &mut AppState, ids: &[&str]| {
+            let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+            state.config.sidebar.split_projects = [("~/gust".to_owned(), ids)].into();
+        };
+        // One workspace is enough for a header, which has the way back. Its rows need no host.
+        split(&mut state, &["nas"]);
+        assert_eq!(outline(&state), [
+            "gust · x570", "# gust 4", " Arena · x570", " Pings · x570", " Cache", " Docs", "# gust 1", " Bench", "Solo",
+        ]);
+        assert_eq!(headers(&state), [
+            (String::new(), all(true, true, false), true), ("nas".into(), all(true, true, false), false),
+        ]);
+
+        // Each part folds by itself, and keeps its place when its host is opened.
+        state.collapsed_groups.insert("split:x570:~/gust".into());
+        split(&mut state, &["nas", "x570", "here"]);
+        let apart = outline(&state);
+        assert_eq!(apart, ["gust · x570", "# gust 2", " Arena", "# gust 2", " Cache", " Docs", "# gust 1", " Bench", "Solo"]);
+        assert_eq!(headers(&state).iter().map(|(only, ..)| only.as_str()).collect::<Vec<_>>(), ["x570", "here", "nas"]);
+        state.connect_to("ws://nas.test/ws".into(), None);
+        assert_eq!(outline(&state), apart);
+        let feed = state.directories.feeds.remove("nas").unwrap();
+        state.workspaces = feed.workspaces.into();
+        state.rebuild_sorted_workspaces();
+        assert_eq!(outline(&state), apart);
+
+        // A folder inside belongs to the header of its own host.
+        let inner = WorkspaceDescriptor {
+            id: "inner".into(),
+            project_display_name: Some("sub".into()),
+            project_root_path: Some("/Users/other/gust/sub".into()),
+            name: "Main".into(),
+            ..Default::default()
+        };
+        let mut nested = two_hosts();
+        nested.directories.feeds.get_mut("x570").unwrap().workspaces.insert("inner".into(), inner);
+        let sub = |state: &AppState| {
+            let rows = outline(state);
+            let at = rows.iter().position(|row| row.trim() == "sub · x570").expect("the inner project");
+            rows[..at].iter().rfind(|row| row.starts_with('#')).cloned()
+        };
+        assert_eq!(sub(&nested).as_deref(), Some("# gust 4"));
+        for apart in [vec!["x570"], vec!["here"], vec!["here", "x570"]] {
+            split(&mut nested, &apart);
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(&nested, true);
+            let above = tree.rows().iter().take_while(|row| !matches!(&row.kind, SidebarRowKind::HostWorkspace { workspace_id, .. } if workspace_id == "inner"));
+            let header = above.filter_map(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { collapse_key, .. } => Some(collapse_key.as_str()),
+                _ => None,
+            }).last();
+            assert_eq!(header, Some(if apart.contains(&"x570") { "split:x570:~/gust" } else { "~/gust" }), "{apart:?}");
+        }
+
+        // A host that is removed leaves no trace.
+        assert!(state.config.remove_saved_host("x570"));
+        assert_eq!(state.config.sidebar.split_projects["~/gust"], std::collections::BTreeSet::from(["here".to_owned(), "nas".to_owned()]));
     }
 
     #[test]
@@ -2774,9 +2966,13 @@ mod tests {
 
     #[test]
     fn rows_stay_in_place_while_another_host_is_opened() {
-        for grouping in [SidebarGrouping::ByProject, SidebarGrouping::ByActivity, SidebarGrouping::ByStatus, SidebarGrouping::Flat] {
+        let groupings = [SidebarGrouping::ByProject, SidebarGrouping::ByActivity, SidebarGrouping::ByStatus, SidebarGrouping::Flat];
+        for (grouping, folded) in groupings.map(|grouping| (grouping, false)).into_iter().chain([(SidebarGrouping::ByProject, true)]) {
             let mut state = two_hosts();
             state.sidebar_grouping = grouping;
+            if folded {
+                state.collapsed_groups.insert("~/gust".into());
+            }
             state.config.bundle_workspaces = true;
             for name in ["Flora", "Look", "Shore"] {
                 let ws = WorkspaceDescriptor {

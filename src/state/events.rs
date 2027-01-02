@@ -80,6 +80,7 @@ impl AppState {
         } else if let Some(visible) = &mut self.daemon_config {
             // Keep the list current while unrelated settings have optimistic edits.
             visible.agent_profiles = config.agent_profiles;
+            visible.terminal_profiles = config.terminal_profiles;
             visible.mcp_servers = config.mcp_servers;
         }
         self.sync_staged_connectors();
@@ -502,7 +503,7 @@ impl AppState {
                     if std::mem::take(&mut self.creating) {
                         self.new_workspace_sent_prompt = None;
                         self.finish_creating();
-                        self.show_toast(Toast::failed("No agent started").detail("The connection dropped before the daemon answered"));
+                        self.show_toast(Toast::failed(self.not_created()).detail("The connection dropped before the daemon answered"));
                     }
                     if std::mem::take(&mut self.subscriptions_refreshing) {
                         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
@@ -915,21 +916,14 @@ impl AppState {
                             p.provider == self.new_workspace.provider && p.enabled != Some(false)
                         })
                     {
-                        self.new_workspace.clear_profile();
-                        self.new_workspace.mode_id = None;
-                        self.new_workspace.provider = first_enabled.provider.clone();
-                        self.new_workspace.model = None;
-                        self.new_workspace.thinking_option_id = None;
-                        self.new_workspace.thinking_picked = false;
-                        self.new_workspace.provider_options.clear();
-                        self.new_workspace.subscription_account_id = None;
+                        self.new_workspace.use_provider(first_enabled.provider.clone());
                     }
                     self.providers = list;
-                    self.restore_thinking();
                     self.profile_revision += 1;
                     self.provider_controls_cache.clear();
                     self.provider_controls_order.clear();
                     self.provider_controls_in_flight.clear();
+                    self.restore_last_picks();
                     self.sidebar_tree.mark_dirty();
                 }
                 DaemonEvent::ProviderControlsLoaded {
@@ -957,6 +951,7 @@ impl AppState {
                                 &controls,
                                 &mut self.new_workspace.provider_options,
                             );
+                            self.restore_draft_options();
                         }
                         let matching_switches: Vec<String> = self
                             .staged_switches
@@ -968,6 +963,7 @@ impl AppState {
                             if let Some(sw) = self.staged_switches.get_mut(&aid) {
                                 reconcile_provider_options(&previous, &controls, &mut sw.provider_options);
                             }
+                            self.restore_staged_options(&aid);
                         }
                     }
                     self.changes.pane(crate::pane::Pane::Composer);
@@ -1492,6 +1488,9 @@ impl AppState {
                         }
                     }
                 }
+                DaemonEvent::TerminalWorkspaceCreated { workspace, launch, error } => {
+                    self.terminal_workspace_created(workspace, launch, error);
+                }
                 DaemonEvent::CreateFailed(error) => {
                     if self.pending_drop_workspace_creates > 0 && !self.creating {
                         self.pending_drop_workspace_creates -= 1;
@@ -1500,7 +1499,7 @@ impl AppState {
                     }
                     self.new_workspace_sent_prompt = None;
                     self.finish_creating();
-                    self.show_toast(Toast::failed("No agent started").detail(error));
+                    self.show_toast(Toast::failed(self.not_created()).detail(error));
                 }
                 DaemonEvent::ProjectAdded(project) => self.project_added(project),
                 DaemonEvent::ProjectAddFailed(error) => {
@@ -2284,11 +2283,15 @@ impl AppState {
                             let quick = crate::protocol::QuickTerminalTarget::new(workspace);
                             terminals.retain(|terminal| quick.allows_tab(&terminal.id));
                         }
+                        let had_terminals = self.tab_terminals().next().is_some();
                         self.terminal_tabs.entries = terminals;
                         let selected = self.terminal_tabs.selected.as_ref();
                         if selected.is_none_or(|id| !self.tab_terminals().any(|terminal| &terminal.id == id)) {
                             let first = self.tab_terminals().next().map(|t| t.id.clone());
                             self.terminal_tabs.selected = first;
+                        }
+                        if !had_terminals {
+                            self.show_terminal_without_chat();
                         }
                     }
                 }
@@ -2314,11 +2317,15 @@ impl AppState {
                     }
                     self.poll_microvm_install(ctx);
                 }
-                DaemonEvent::TerminalCreated { cwd, quick, installer: None, result } => {
+                DaemonEvent::TerminalCreated { cwd, workspace, quick, installer: None, result } => {
                     if let Some(quick) = &quick {
                         self.quick_terminal.created(quick, &result);
+                    } else {
+                        self.first_terminal_answered(workspace.as_deref(), result.is_ok());
                     }
                     if self.terminal_tabs.cwd.as_deref() == Some(cwd.as_str())
+                        // Workspaces can share a folder.
+                        && (workspace.is_none() || workspace == self.terminal_tabs.workspace)
                         && quick.as_ref().is_none_or(|target| {
                             self.terminal_tabs
                                 .workspace
@@ -2352,6 +2359,9 @@ impl AppState {
                                 if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
                                     self.terminal_tabs.entries.push(terminal);
                                 }
+                                if quick.is_none() {
+                                    self.show_terminal_without_chat();
+                                }
                             }
                             Err(error) if quick.is_none() => {
                                 self.pending_terminal_pane = None;
@@ -2363,6 +2373,8 @@ impl AppState {
                             }
                             Err(_) => {}
                         }
+                    } else if let (None, Err(error)) = (quick, result) {
+                        self.show_toast(Toast::failed("Terminal not created").detail(error));
                     }
                 }
                 DaemonEvent::TerminalClosed { terminal_id, success } => {
