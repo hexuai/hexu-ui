@@ -58,7 +58,7 @@ on exit.
 - The Rust test uses the production client and state event dispatcher. It checks
   JSON WebSocket negotiation and obsolete protocol rejection, workspace and
   agent lifecycles, live and historical timeline data, permission replies,
-  Git and file reads, PTY input, output and geometry, plugin discovery, and
+  Git and file reads, PTY input, output and geometry, terminal workspaces, plugin discovery, and
   directory resync after reconnect.
 - The desktop smoke test drives the real binary with its existing benchmark
   script support. It checks the loaded conversation, Overview, terminal, and

@@ -7,10 +7,10 @@ use crate::session::{Session, SessionKeeper, WindowView};
 use crate::state::{ActiveView, ConnectionState, LastPick};
 use serde_json::json;
 
-struct App {
-    ctx: egui::Context,
-    state: AppState,
-    sent: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+pub(super) struct App {
+    pub(super) ctx: egui::Context,
+    pub(super) state: AppState,
+    pub(super) sent: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
     events: crossbeam_channel::Sender<DaemonEvent>,
 }
 
@@ -31,7 +31,7 @@ fn providers() -> Vec<ProviderSnapshotEntry> {
 }
 
 impl App {
-    fn new(keep: bool) -> Self {
+    pub(super) fn new(keep: bool) -> Self {
         let (ctx, mut state) = test_ctx_and_state();
         let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
@@ -54,13 +54,13 @@ impl App {
     }
 
     /// Opens the menu of the control `name` and clicks `row` in it.
-    fn pick(&mut self, name: &str, row: &str) {
+    pub(super) fn pick(&mut self, name: &str, row: &str) {
         let control = self.click(name, Pos2::ZERO);
         self.click(row, control);
     }
 
     /// Clicks the control `name` that is not at `other`, and returns where it is.
-    fn click(&mut self, name: &str, other: Pos2) -> Pos2 {
+    pub(super) fn click(&mut self, name: &str, other: Pos2) -> Pos2 {
         run_pass(&self.ctx, &mut self.state, vec![]);
         let mut out = self.ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, &mut self.state));
         let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;

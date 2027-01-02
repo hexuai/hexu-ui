@@ -351,6 +351,27 @@ fn space_dictation_on_new_workspace_sends_on_final() {
     }
 }
 
+#[cfg(hexu_ui_ghostty)]
+#[test]
+fn space_dictation_never_runs_a_command_in_a_new_terminal() {
+    let mut f = Fixture::new();
+    f.state.open_new_agent_in_workspace(None);
+    f.state.new_workspace.cwd = "/repo".into();
+    f.state.pick_launch(crate::state::Launch::Terminal);
+    f.hold();
+    assert_eq!(f.state.space_dictation_hint(), Some("Release Space to insert"));
+    let id = f.record_audio();
+    f.frame(space_hold_input(1.2, Some(false)));
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    let messages = f.messages();
+    assert!(
+        !messages.iter().any(|m| matches!(m, UiCommand::CreateWorkspace(_) | UiCommand::CreateTerminalWorkspace { .. })),
+        "{messages:?}"
+    );
+    assert!(!f.state.creating);
+    assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+}
+
 #[test]
 fn space_dictation_on_new_agent_in_existing_workspace_sends_on_final() {
     let mut f = Fixture::new();

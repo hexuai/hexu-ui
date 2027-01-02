@@ -8,7 +8,7 @@ use super::bootstrap::{
 };
 use super::events::{emit, emit_timeline_result, emit_turn_end, emit_uploaded_image_result};
 use super::inbound::readable;
-use super::requests::{Requests, ScheduleRequest, replace_subscription};
+use super::requests::{Requests, ScheduleRequest, TerminalCreate, replace_subscription};
 use super::streams::diff_opened;
 use super::{ArchiveTarget, DaemonEvent, LiveItem, PluginNews, TimelinePage, next_req_id};
 use crate::agent_graph::HistoryRead;
@@ -1450,6 +1450,8 @@ pub(super) fn handle_inbound_session_value(
             }
         }
         "workspace.create.response" => {
+            let terminal = payload.get("requestId").and_then(Value::as_str)
+                .and_then(|id| requests.workspace_terminals.remove(id));
             if let Some(ws_val) = payload.get("workspace")
                 && !ws_val.is_null()
                 && let Ok(workspace) = serde_json::from_value::<WorkspaceDescriptor>(ws_val.clone())
@@ -1459,7 +1461,10 @@ pub(super) fn handle_inbound_session_value(
                     .filter(|v| !v.is_null())
                     .and_then(|v| serde_json::from_value::<AgentSnapshot>(v.clone()).ok());
                 let error = payload.get("error").and_then(Value::as_str).map(ToOwned::to_owned);
-                emit(tx, ctx, DaemonEvent::WorkspaceCreated { workspace, agent, error });
+                emit(tx, ctx, match terminal {
+                    Some(launch) => DaemonEvent::TerminalWorkspaceCreated { workspace, launch, error },
+                    None => DaemonEvent::WorkspaceCreated { workspace, agent, error },
+                });
             } else {
                 emit(tx, ctx, DaemonEvent::CreateFailed(response_error(payload)));
             }
@@ -2082,13 +2087,16 @@ pub(super) fn handle_inbound_session_value(
         }
         "create_terminal_response" => {
             if let Some(request) = payload.get("requestId").and_then(Value::as_str)
-                && let Some((cwd, quick, installer)) = requests.terminal_create.remove(request)
+                && let Some(TerminalCreate { cwd, workspace, quick, installer, input }) = requests.terminal_create.remove(request)
             {
-                let result = payload.get("terminal")
+                let result: Result<TerminalInfo, String> = payload.get("terminal")
                     .and_then(|terminal| serde_json::from_value(terminal.clone()).ok())
                     .ok_or_else(|| payload.get("error").and_then(Value::as_str)
                         .unwrap_or("Could not create terminal").to_owned());
-                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, installer, result });
+                let typed = input.zip(result.as_ref().ok())
+                    .map(|(text, terminal)| vec![crate::protocol::build_terminal_input(&terminal.id, &text)]);
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, workspace, quick, installer, result });
+                return typed;
             }
         }
         "schedule/list/response" => {
@@ -2317,8 +2325,9 @@ pub(super) fn handle_inbound_session_value(
                 requests.terminals.take_if(|watch| Some(watch.request_id.as_str()) == req_id)
             {
                 emit(tx, ctx, DaemonEvent::TerminalsRefused { cwd: watch.cwd, error: reason });
-            } else if let Some((cwd, quick, installer)) = req_id.and_then(|id| requests.terminal_create.remove(id)) {
-                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, installer, result: Err(reason) });
+            } else if let Some(TerminalCreate { cwd, workspace, quick, installer, .. }) =
+                req_id.and_then(|id| requests.terminal_create.remove(id)) {
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, workspace, quick, installer, result: Err(reason) });
             } else if let Some((agent_id, _)) = req_id.and_then(|id| requests.detaches.remove(id)) {
                 emit(tx, ctx, DaemonEvent::DetachAnswered { agent_id, result: Err(reason) });
             } else if requests.archives.contains_key(req_id.unwrap_or_default()) {
@@ -2523,6 +2532,9 @@ pub(super) fn handle_inbound_session_value(
                     build_get_providers_snapshot(&next_req_id("prov")),
                 ]);
             } else {
+                if let Some(id) = req_id {
+                    requests.workspace_terminals.remove(id);
+                }
                 // The request ID prefix identifies the request type.
                 let asked = req_id.and_then(|id| id.split_once('-')).map(|(prefix, _)| prefix);
                 let req_type = payload.get("requestType").and_then(Value::as_str);

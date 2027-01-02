@@ -24,6 +24,7 @@ pub enum WorkspacePlacement {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewWorkspaceDraft {
+    pub launch: super::Launch,
     #[serde(skip)]
     pub profile: Option<super::profiles::LaunchProfile>,
     pub provider: String,
@@ -345,6 +346,7 @@ impl AppState {
             self.swap_draft(prev.as_deref(), None);
             self.selected_agent_id = None;
             self.history_cursor = None;
+            self.show_terminal_without_chat();
             if self.show_right_explorer {
                 self.sync_explorer_for_selected();
             }
@@ -711,7 +713,7 @@ impl AppState {
         let draft = &self.new_workspace;
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             Some("Not connected to the daemon")
-        } else if draft.profile.is_some() && !self.supports_profiles() {
+        } else if !self.launches_terminal() && draft.profile.is_some() && !self.supports_profiles() {
             Some("Agent profiles are unavailable on this daemon")
         } else if self.new_agent_folder().is_empty()
             && (draft.workspace_id.is_some() || draft.placement == WorkspacePlacement::Project)
@@ -722,6 +724,8 @@ impl AppState {
             && draft.ref_name.is_none()
         {
             Some("Choose the branch to check out first")
+        } else if self.launches_terminal() {
+            self.draft_terminal().err()
         } else {
             None
         }

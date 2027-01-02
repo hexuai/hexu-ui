@@ -1292,6 +1292,14 @@ pub fn compute_frame_key(
         h,
         (!state.new_workspace.prompt.is_empty()).then_some(state.new_workspace.prompt.as_str()),
     );
+    let (launch_tag, launch_profile) = match state.draft_launch() {
+        crate::state::Launch::Chat => (0, None),
+        crate::state::Launch::Terminal => (1, None),
+        crate::state::Launch::Profile(id) => (2, Some(id.as_str())),
+    };
+    h = hash_u64(h, launch_tag);
+    h = hash_opt_str(h, launch_profile);
+    h = hash_opt_str(h, state.draft_terminal_profile().map(crate::protocol::TerminalProfile::label));
 
     // Tab order, groups, split layout, and multi-tab broadcast state
     h = hash_u64(h, state.tab_order.len() as u64);

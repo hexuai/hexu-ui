@@ -740,6 +740,7 @@ impl AppState {
                 colors,
                 quick: None,
                 install: None,
+                launch: crate::protocol::TerminalLaunch::Shell,
             });
         }
     }

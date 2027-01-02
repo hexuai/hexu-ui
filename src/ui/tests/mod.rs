@@ -16,6 +16,8 @@ mod restore_bar;
 mod sidebar_drop;
 mod split_panes;
 mod tab_actions;
+#[cfg(hexu_ui_ghostty)]
+mod terminal_workspace;
 mod themes;
 mod titles;
 mod update_toast;
