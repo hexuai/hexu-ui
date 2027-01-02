@@ -1,3 +1,17 @@
+pub mod engine;
+pub mod metrics;
+pub mod model;
+pub mod scheduler;
+pub mod store;
+#[cfg(test)]
+mod simulation;
+
+pub use engine::{AdaptivePrefetchEngine, ephemeral_target_hash};
+pub use metrics::PrefetchDiagnostics;
+pub use model::{
+    ActionId, AgentLifecycle, HoverIntent, IdleBucket, PrefetchContext, TransportTier, ViewBucket,
+};
+
 use std::collections::VecDeque;
 use std::time::Duration;
 

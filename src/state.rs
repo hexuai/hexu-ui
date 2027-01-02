@@ -421,6 +421,8 @@ pub struct AppState {
     /// The agent under the pointer in the sidebar, and since when.
     sidebar_prefetch: sidebar_prefetch::SidebarPrefetch,
     tab_prefetch: tab_prefetch::TabPrefetch,
+    /// Local probabilistic prefetch model, cost-aware scheduler, and outcome telemetry.
+    pub(crate) adaptive_prefetch: crate::prefetch::AdaptivePrefetchEngine,
     pub selected_agent_id: Option<String>,
     pub open_tabs: Vec<String>,
     /// User-arranged tab order per workspace ID.
@@ -763,6 +765,7 @@ impl AppState {
         let mut dictation = crate::dictation::DictationController::with_mute_output(config.mute_output_while_dictating);
         dictation.set_input_device(config.dictation_input_device.clone());
         let max_fps = config.max_fps;
+        let adaptive_prefetch_enabled = config.adaptive_prefetch;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -870,6 +873,13 @@ impl AppState {
             timeline_cache: None,
             sidebar_prefetch: Default::default(),
             tab_prefetch: Default::default(),
+            adaptive_prefetch: {
+                let mut engine = crate::prefetch::AdaptivePrefetchEngine::load_or_default(
+                    jiff::Timestamp::now().as_second().max(0) as u64,
+                );
+                engine.set_enabled(adaptive_prefetch_enabled);
+                engine
+            },
             selected_agent_id: None,
             open_tabs: Vec::new(),
             tab_order: BTreeMap::new(),
@@ -1743,6 +1753,7 @@ impl AppState {
         self.sync_timeline_cache_daemon(None);
         self.reset_sidebar_prefetch();
         self.tab_prefetch = Default::default();
+        self.adaptive_prefetch.cancel_inflight_on_context_change();
         self.projects.clear();
         self.project_by_root.clear();
         self.project_icons.clear();
@@ -1812,5 +1823,120 @@ impl AppState {
 
     pub fn supports_agent_message_queue(&self) -> bool {
         self.features().agent_message_queue
+    }
+
+    /// Classifies the active daemon connection into a transport tier for prefetch budgeting.
+    pub(crate) fn current_transport_tier(&self) -> crate::prefetch::TransportTier {
+        use crate::prefetch::TransportTier;
+        let url = self.daemon_url.trim();
+        if url.starts_with("tp3+shm://") {
+            return TransportTier::LocalShm;
+        }
+        if url.starts_with("tp3+unix://") {
+            return TransportTier::LocalUnix;
+        }
+        if crate::connection::Connection::parse(url)
+            .is_ok_and(|conn| conn.relay.is_some())
+        {
+            return TransportTier::RelayWs;
+        }
+        if crate::local_diff::is_local_daemon(url) {
+            return TransportTier::LocalUnix;
+        }
+        TransportTier::LanWs
+    }
+
+    /// Captures the current PII-free interaction context for probabilistic prefetching.
+    pub(crate) fn prefetch_context(&self) -> crate::prefetch::PrefetchContext {
+        use crate::prefetch::{
+            AgentLifecycle, HoverIntent, IdleBucket, PrefetchContext, ViewBucket,
+        };
+        let view = match self.active_view {
+            ActiveView::Conversation => ViewBucket::Conversation,
+            ActiveView::Terminal => ViewBucket::Terminal,
+            ActiveView::Tasks | ActiveView::Spydr => ViewBucket::TasksBoard,
+            ActiveView::Processes => ViewBucket::Resources,
+            ActiveView::Settings => ViewBucket::Settings,
+            ActiveView::NewWorkspace
+            | ActiveView::Schedules
+            | ActiveView::Skills
+            | ActiveView::Subscriptions
+            | ActiveView::Aliases
+            | ActiveView::Cleanup
+            | ActiveView::Yolo
+            | ActiveView::AotPlugin
+            | ActiveView::AgentGraph
+            | ActiveView::Arena
+            | ActiveView::Browser
+            | ActiveView::Cua
+            | ActiveView::Statistics
+            | ActiveView::Map
+            | ActiveView::Sweep
+            | ActiveView::ImportSessions
+            | ActiveView::BugReports
+            | ActiveView::VisualAsk => ViewBucket::Tools,
+        };
+        let lifecycle = self
+            .selected_agent_id
+            .as_deref()
+            .and_then(|id| self.agents.get(id))
+            .map_or(AgentLifecycle::None, |entry| {
+                if !self.pending_permissions_for_selected().is_empty() {
+                    AgentLifecycle::NeedsInput
+                } else {
+                    match entry.snapshot.agent_status() {
+                        AgentStatus::NeedsInput => AgentLifecycle::NeedsInput,
+                        AgentStatus::Running => AgentLifecycle::Running,
+                        AgentStatus::Failed | AgentStatus::RateLimited => AgentLifecycle::Errored,
+                        AgentStatus::Unread => AgentLifecycle::JustFinished,
+                        AgentStatus::Idle => AgentLifecycle::Idle,
+                    }
+                }
+            });
+        let has_unread = self.agents.values().any(|entry| {
+            Some(entry.snapshot.id.as_str()) != self.selected_agent_id.as_deref()
+                && entry.snapshot.requires_attention.unwrap_or(false)
+        });
+        let has_dirty_diff = self
+            .selected_directory()
+            .and_then(|dir| self.checkout_statuses.get(dir))
+            .is_some_and(|st| st.is_dirty.unwrap_or(false))
+            || !self.explorer.diff_files.is_empty();
+        PrefetchContext {
+            view,
+            lifecycle,
+            has_unread,
+            has_dirty_diff,
+            explorer_open: self.show_right_explorer && !self.focus_mode,
+            hover_intent: HoverIntent::None,
+            transport: self.current_transport_tier(),
+            idle: IdleBucket::Active,
+        }
+    }
+
+    pub(crate) fn prefetch_now_ms(&self) -> u64 {
+        self.start_instant.elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    /// Records a real user interaction for online prefetch learning and outcome attribution.
+    pub(crate) fn observe_prefetch_action(
+        &mut self,
+        action: crate::prefetch::ActionId,
+        target_key: Option<&str>,
+    ) {
+        let ctx = self.prefetch_context();
+        let now_ms = self.prefetch_now_ms();
+        let hash = target_key.map_or(0, crate::prefetch::ephemeral_target_hash);
+        let _ = self
+            .adaptive_prefetch
+            .observe_action(action, hash, ctx, now_ms, None);
+    }
+
+    pub(crate) fn reset_prefetch_model(&mut self) {
+        self.adaptive_prefetch.reset();
+    }
+
+    pub(crate) fn prefetch_diagnostics(&self) -> crate::prefetch::PrefetchDiagnostics {
+        self.adaptive_prefetch.diagnostics()
     }
 }

@@ -603,6 +603,8 @@ impl AppState {
                 }
                 DaemonEvent::Rtt(rtt) => {
                     self.rtt = Some(rtt);
+                    self.adaptive_prefetch
+                        .note_rtt_ms(rtt.as_secs_f64() * 1_000.0);
                     self.changes.pane(crate::pane::Pane::Sidebar);
                     if self.rtt_history.len() >= RTT_HISTORY {
                         self.rtt_history.pop_front();

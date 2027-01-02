@@ -482,6 +482,7 @@ pub struct SettingsAction {
     pub(super) remote_devices: Option<super::remote_devices::Action>,
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
+    pub reset_prefetch_model: bool,
     pub manager_name_changed: bool,
     pub sidebar_reset: bool,
     pub restart: bool,
@@ -753,6 +754,7 @@ pub(super) fn show_settings_screen(
     microvm_install: &super::microvm::InstallView,
     keybinding_recorder: &mut Option<ShortcutRecorder>,
     new_chat: &mut ModelChoice,
+    prefetch: &crate::prefetch::PrefetchDiagnostics,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -861,6 +863,7 @@ pub(super) fn show_settings_screen(
                 microvm_install,
                 keybinding_recorder,
                 new_chat,
+                prefetch,
                 &mut section,
                 &mut action,
             );
@@ -933,6 +936,7 @@ pub(super) fn show_settings_screen(
                 microvm_install,
                 keybinding_recorder,
                 new_chat,
+                prefetch,
                 &mut section,
                 &mut action,
             );
@@ -1108,6 +1112,7 @@ fn show_section_body(
     microvm_install: &super::microvm::InstallView,
     keybinding_recorder: &mut Option<ShortcutRecorder>,
     new_chat: &mut ModelChoice,
+    prefetch: &crate::prefetch::PrefetchDiagnostics,
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
@@ -1203,7 +1208,11 @@ fn show_section_body(
             let level = config.settings_level;
             daemon_control::show(ui, p, daemon_control_state, &mut hexu_updates.installer, local_agents, level, active_section);
         }
-        SettingsSection::Performance => action.config_changed |= performance::show(ui, config, p),
+        SettingsSection::Performance => {
+            let (cfg_changed, reset) = performance::show(ui, config, p, prefetch);
+            action.config_changed |= cfg_changed;
+            action.reset_prefetch_model |= reset;
+        }
         SettingsSection::Doctor => doctor::show(ui, config, p, active_section, action),
         SettingsSection::Experimental => {
             show_experimental_section(ui, config, p, microvm_install, plugins_view, action);
@@ -4530,7 +4539,10 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    action.config_changed |= performance::show(ui, config, &p);
+                    let prefetch = crate::prefetch::PrefetchDiagnostics::default();
+                    let (cfg_changed, reset) = performance::show(ui, config, &p, &prefetch);
+                    action.config_changed |= cfg_changed;
+                    action.reset_prefetch_model |= reset;
                 });
             });
             out.textures_delta.clear();

@@ -50,7 +50,7 @@ const SECTIONS: &[(&str, Option<SettingsLevel>, &str)] = {
         ),
         ("Updates", Some(Simple), "downloadUpdates restartOnUpdate"),
         ("Bug reports", Some(Standard), "bugReports.*"),
-        ("Performance", Some(Expert), "vsync maxFps showFpsHud"),
+        ("Performance", Some(Expert), "vsync maxFps showFpsHud adaptivePrefetch"),
         (
             "Experimental",
             Some(Experimental),
@@ -943,6 +943,8 @@ impl AppState {
             }
             self.sync_clipboard_subscription();
         }
+        self.adaptive_prefetch
+            .set_enabled(self.config.adaptive_prefetch);
         self.apply_live_preferences(ctx, &previous);
         self.changes.everything();
         Ok(())
