@@ -1,4 +1,9 @@
 {
+  "LOCAL_CONTROLS": {
+    "Composer local shell command": "Direct composer submission runs with the user's local permissions. Manager uses manager_terminal_action for its own terminal work.",
+    "Local command output disclosure": "Only the desktop transcript contains the output from the user's local shell.",
+    "Compaction notice disclosure": "Expands metadata for the displayed checkpoint in the desktop transcript."
+  },
   "reachable": {
     "ask::Ask": {
       "manager_agent_manage.rename": "Rename",

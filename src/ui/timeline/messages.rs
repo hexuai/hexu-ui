@@ -1143,8 +1143,8 @@ pub(super) fn show_message_footer(
     {
         *ctx.action.borrow_mut() = Some(TimelineAction::Quote(text));
     }
-    let measured = ctx.opts.rich_turn_footer && !metrics.is_empty();
-    if measured {
+    let measured = !metrics.is_empty();
+    if ctx.opts.rich_turn_footer && measured {
         show_metrics_button(&mut child, ctx, row_id, metrics, latest && !ctx.live);
     }
     child.add_space(4.0);
@@ -1154,14 +1154,25 @@ pub(super) fn show_message_footer(
     if !details && !ui.clip_rect().intersects(row.expand(160.0)) {
         return;
     }
-    let mut parts = vec![(None, time.to_owned())];
+    let mut parts = Vec::new();
     if let Some(secs) = worked_secs.filter(|secs| *secs > 0)
         && !(measured && metrics.iter().any(|metric| metric.label.eq_ignore_ascii_case("Elapsed")))
     {
-        parts.push((None, format!("Worked for {}", format_duration_secs(secs))));
+        parts.push((None, format_duration_secs(secs)));
     }
     if measured {
-        parts.extend(summary_metrics(ctx, metrics).filter(|(_, text)| !text.is_empty()));
+        parts.extend(summary_metrics(ctx, metrics));
+        if latest && !ctx.live
+            && !metrics.iter().any(|metric| matches!(metric.label.to_ascii_lowercase().as_str(), "context" | "context window"))
+            && let Some(usage) = ctx.usage
+            && let (Some(used), Some(max)) = (usage.context_window_used_tokens, usage.context_window_max_tokens)
+            && max > 0
+        {
+            parts.push((None, format!("ctx {:.0}%", 100.0 * used as f64 / max as f64)));
+        }
+    }
+    if !time.is_empty() {
+        parts.push((None, time.to_owned()));
     }
     if details && !measured && let Some(model) = &ctx.model {
         parts.push((ctx.provider.map(Icon::for_provider), model.clone()));
@@ -1221,12 +1232,21 @@ fn summary_metrics<'a>(
     ctx: &'a RowContext<'_>,
     metrics: &'a [AgentMetric],
 ) -> impl Iterator<Item = (Option<Icon>, String)> + 'a {
-    ["Elapsed", "Tokens", "Speed", "Cache", "Cost", "Model"]
+    ["Tokens", "Elapsed", "Speed", "Cache", "Context", "Context window", "Cost", "Model"]
         .into_iter()
         .filter_map(|label| {
             let metric = metrics.iter().find(|m| m.label.eq_ignore_ascii_case(label))?;
             let value = metric_value(ctx.providers, ctx.provider, metric);
-            Some((None, if label == "Cache" { format!("{value} cached") } else { value.into_owned() }))
+            let value = value.trim();
+            if value.is_empty() {
+                return None;
+            }
+            let text = match label {
+                "Cache" => format!("cache {value}"),
+                "Context" | "Context window" => format!("ctx {value}"),
+                _ => value.to_owned(),
+            };
+            Some((None, text))
         })
 }
 

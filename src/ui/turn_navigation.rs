@@ -215,19 +215,34 @@ pub(super) fn show_compaction(
     row_id: u64,
     status: &str,
     trigger: Option<&str>,
-    pre_tokens: Option<u64>,
+    tokens: (Option<u64>, Option<u64>),
     time: &str,
 ) -> bool {
     let key = ui.make_persistent_id(("compaction", row_id));
     let mut open = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-    let label = if open {
-        format!("Hide checkpoint · {}", compaction_label(status))
-    } else {
-        format!("Inspect checkpoint · {}", compaction_label(status))
+    let count = match tokens {
+        (Some(before), Some(after)) => format!("{before} → {after} tokens"),
+        (Some(before), None) => format!("{before} tokens before"),
+        (None, Some(after)) => format!("{after} tokens after"),
+        (None, None) => String::new(),
     };
-    let clicked = TextButton::new(ButtonKind::Secondary, &label)
-        .show(ui, palette)
-        .clicked();
+    let detail = compaction_label(status);
+    let tone = if matches!(status, "failed" | "error") {
+        crate::ui::widgets::Tone::Warning
+    } else {
+        crate::ui::widgets::Tone::Info
+    };
+    let clicked = egui::Frame::new()
+        .fill(tone.fill(palette).gamma_multiply(0.12))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(4, 3))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let clicked = TextButton::new(ButtonKind::Secondary, "Compaction notice").show(ui, palette).clicked();
+            let detail = if count.is_empty() { detail.to_owned() } else { format!("{detail} · {count}") };
+            ui.colored_label(palette.foreground_muted, egui::RichText::new(detail).small());
+            clicked
+        }).inner;
     if clicked {
         open = !open;
         ui.data_mut(|data| data.insert_temp(key, open));
@@ -244,12 +259,7 @@ pub(super) fn show_compaction(
             };
             ui.colored_label(palette.foreground, format!("Trigger: {trigger}"));
         }
-        if let Some(tokens) = pre_tokens {
-            ui.colored_label(
-                palette.foreground,
-                format!("{tokens} tokens before compaction"),
-            );
-        }
+
     }
     clicked
 }
@@ -479,7 +489,7 @@ mod tests {
                         42,
                         "completed",
                         Some("auto"),
-                        Some(120_000),
+                        (Some(120_000), Some(12_000)),
                         "12:00",
                     );
                     height = ui.cursor().top() - top.y;
@@ -512,6 +522,7 @@ mod tests {
                     status: status.into(),
                     trigger: trigger.map(str::to_owned),
                     pre_tokens,
+                    post_tokens: None,
                 },
                 "2026-01-01T00:00:00Z",
                 Some(seq),
@@ -524,7 +535,7 @@ mod tests {
         assert_eq!(timeline.rows.len(), 2);
         assert!(
             matches!(&timeline.rows[0].kind, TimelineRowKind::Compaction {
-            status, trigger: Some(trigger), pre_tokens: Some(120_000),
+            status, trigger: Some(trigger), pre_tokens: Some(120_000), ..
         } if status == "completed" && trigger == "auto")
         );
         assert_ne!(timeline.rows[0].id, timeline.rows[1].id);

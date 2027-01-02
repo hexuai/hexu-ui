@@ -694,3 +694,48 @@ fn timeline_keeps_stream_intact_when_a_sent_message_is_queued() {
     ));
     assert_eq!(texts(&state.timelines["a"]), ["zero-`node_modules` bundle", "FIX THIS"]);
 }
+
+#[test]
+#[cfg(unix)]
+fn local_shell_submit_skips_the_daemon_and_keeps_the_result_on_history_reload() {
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::HexuDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    let cwd = std::env::temp_dir().canonicalize().unwrap();
+    state.agents.insert("a1".into(), AgentEntry::from_snapshot(AgentSnapshot {
+        id: "a1".into(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        ..Default::default()
+    }, None));
+    state.selected_agent_id = Some("a1".into());
+    state.composer_text = "!".into();
+    state.submit_chat_composer(&egui::Context::default(), crate::config::SendBehavior::Steer);
+    assert!(state.toast_text().unwrap().contains("Type a command"));
+    assert!(sent.try_recv().is_err());
+
+    state.composer_text = "!printf '%s\\n' \"$PWD\"; test -z \"$OPENAI_API_KEY\" && test -z \"$ANTHROPIC_API_KEY\"".into();
+    state.submit_chat_composer(&egui::Context::default(), crate::config::SendBehavior::Steer);
+    assert!(state.composer_text.is_empty());
+    assert!(sent.try_recv().is_err());
+    assert!(state.unanswered.is_empty());
+    let timeline = state.timelines.get_mut("a1").unwrap();
+    timeline.load("a1", page(1, 1, false));
+    let crate::state::TimelineRowKind::LocalCommand(run) = &timeline.rows.last().unwrap().kind else {
+        panic!("the local command result should survive history reload");
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while run.result.get().is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (status, stdout) = run.result.get().expect("local child completed");
+    assert_eq!(status, "Completed");
+    assert_eq!(stdout.trim(), cwd.to_string_lossy());
+}

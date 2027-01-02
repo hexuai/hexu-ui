@@ -707,12 +707,69 @@ fn show_details(ui: &mut Ui, state: &AppState) {
             hairline(ui, p);
             show_wire_strip(ui, state, width, &seconds);
             hairline(ui, p);
+            show_daemon_health(ui, state);
+            hairline(ui, p);
             show_percentiles(ui, p, stats, width);
             if ui.ctx().viewport_rect().height() >= ui_px(FULL_HEIGHT) {
                 hairline(ui, p);
                 show_facts(ui, state, column);
             }
         });
+}
+
+fn show_daemon_health(ui: &mut Ui, state: &AppState) {
+    let p = &state.palette;
+    ui.label(egui::RichText::new("Daemon Health").strong().color(p.foreground));
+    let ConnectionState::Connected(info) = &state.connection else {
+        ui.colored_label(p.foreground_muted, "Disconnected");
+        return;
+    };
+    let target = is_local_daemon_connection(state, info).then(|| perf::DaemonTarget {
+        server_id: info.server_id.clone(),
+        daemon_url: state.daemon_url.clone(),
+    });
+    let usage = perf::popup_usage_snapshot(target, REFRESH, ui.ctx());
+    let mut load = Vec::new();
+    let mut pressure = Vec::new();
+    if let Some(health) = usage.health {
+        if let Some(rate) = health.requests_per_second {
+            let lower_bound = if health.request_rate_capped { "≥" } else { "" };
+            load.push(format!("{lower_bound}{rate:.1} req/s"));
+        }
+        let lower_bound = if health.counts_partial { "≥" } else { "" };
+        load.push(format!("{lower_bound}{} slow", health.slow));
+        load.push(format!("{lower_bound}{} wire errors", health.errors));
+        if let Some(sessions) = health.sessions {
+            load.push(format!("{sessions} sessions"));
+        }
+        if let Some(connections) = health.connections {
+            load.push(format!("{connections} sockets"));
+        }
+        for (name, delay) in [("p50", health.loop_p50_ms), ("p99", health.loop_p99_ms)] {
+            if let Some(delay) = delay {
+                pressure.push(format!("loop {name} {delay:.1} ms"));
+            }
+        }
+        if let (Some(used), Some(total)) = (health.heap_used, health.heap_total) {
+            pressure.push(format!("{} heap free", format_file_size(total.saturating_sub(used))));
+        }
+        if let Some(rss) = health.rss {
+            pressure.push(format!("{} RSS", format_file_size(rss)));
+        }
+        ui.colored_label(p.foreground_muted, load.join(" · "))
+            .on_hover_text(format!("Most recent {:.0} s daemon metrics window", health.window_ms as f64 / 1000.0));
+    } else {
+        ui.colored_label(p.foreground_muted, "Runtime metrics unavailable");
+        if let Some(daemon) = usage.daemon {
+            pressure.push(format!("{} RSS", format_file_size(daemon.memory)));
+        }
+    }
+    if let Some(rtt) = state.rtt {
+        pressure.push(format!("RTT {}", crate::display::format_latency(rtt)));
+    }
+    if !pressure.is_empty() {
+        ui.colored_label(p.foreground_muted, pressure.join(" · "));
+    }
 }
 
 fn show_wire_strip(ui: &mut Ui, state: &AppState, width: f32, span: &str) {
@@ -1150,7 +1207,7 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
     }
 }
 
-fn is_local_daemon_connection(state: &AppState, info: &crate::protocol::ServerInfo) -> bool {
+pub(crate) fn is_local_daemon_connection(state: &AppState, info: &crate::protocol::ServerInfo) -> bool {
     let url = state.daemon_url.trim();
     let local_url = crate::local_diff::is_local_daemon(url)
         || url.starts_with("tp3+unix://")
@@ -1494,6 +1551,7 @@ mod tests {
                 memory: 354_000 * 1024,
                 processes: 3,
             }),
+            health: None,
         };
         assert_eq!(
             format_hexu_ui_memory(&sampled_known),
@@ -1506,6 +1564,7 @@ mod tests {
             hexu_ui: None,
             daemon_sampled: true,
             daemon: None,
+            health: None,
         };
         assert_eq!(format_hexu_ui_memory(&sampled_missing), "Unknown");
         assert_eq!(format_hexu_ui_threads(&sampled_missing), "Unknown");
