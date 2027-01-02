@@ -1116,6 +1116,89 @@ pub(super) fn handle_inbound_session_value(
         "resources.snapshot.response" => {
             emit(tx, ctx, DaemonEvent::HostResourcesSnapshot(payload.clone()));
         }
+        "events.catalog.response" => {
+            if let Ok(catalog) = serde_json::from_value::<crate::protocol::EventCatalogSnapshot>(payload.clone()) {
+                emit(tx, ctx, DaemonEvent::EventsCatalog(catalog));
+            }
+        }
+        "events.list.response" => {
+            let events = payload
+                .get("events")
+                .and_then(readable::<crate::protocol::EventEnvelope>)
+                .unwrap_or_default();
+            let ring = payload
+                .get("ring")
+                .and_then(|v| serde_json::from_value::<crate::protocol::EventRingStats>(v.clone()).ok())
+                .unwrap_or_default();
+            let lagged = payload
+                .get("lagged")
+                .and_then(|v| serde_json::from_value::<crate::protocol::EventLaggedFrame>(v.clone()).ok());
+            emit(tx, ctx, DaemonEvent::EventsList { events, ring, lagged });
+        }
+        "events.subscribe.response" => {
+            if let Some(subscription_id) = payload.get("subscriptionId").and_then(Value::as_str) {
+                let bus_epoch = payload.get("busEpoch").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let scope_filter_fingerprint = payload
+                    .get("scopeFilterFingerprint")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let ring = payload
+                    .get("ring")
+                    .and_then(|v| serde_json::from_value::<crate::protocol::EventRingStats>(v.clone()).ok())
+                    .unwrap_or_default();
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::EventsSubscribed {
+                        subscription_id: subscription_id.to_owned(),
+                        bus_epoch,
+                        scope_filter_fingerprint,
+                        ring,
+                    },
+                );
+            }
+        }
+        "events.unsubscribe.response" => {
+            if let Some(subscription_id) = payload.get("subscriptionId").and_then(Value::as_str) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::EventsUnsubscribed {
+                        subscription_id: subscription_id.to_owned(),
+                    },
+                );
+            }
+        }
+        "events.event" => {
+            if let Some(subscription_id) = payload.get("subscriptionId").and_then(Value::as_str)
+                && let Some(event_val) = payload.get("event")
+                && let Ok(event) = serde_json::from_value::<crate::protocol::EventEnvelope>(event_val.clone())
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::EventsBusEvent {
+                        subscription_id: subscription_id.to_owned(),
+                        event,
+                    },
+                );
+            }
+        }
+        "events.control" => {
+            if let Some(subscription_id) = payload.get("subscriptionId").and_then(Value::as_str)
+                && let Ok(lagged) = serde_json::from_value::<crate::protocol::EventLaggedFrame>(payload.clone())
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::EventsBusLagged {
+                        subscription_id: subscription_id.to_owned(),
+                        lagged,
+                    },
+                );
+            }
+        }
         "get_providers_snapshot_response" | "providers_snapshot_update" => {
             if let Some(entries_val) = payload.get("entries")
                 && let Some(entries) = readable::<ProviderSnapshotEntry>(entries_val)

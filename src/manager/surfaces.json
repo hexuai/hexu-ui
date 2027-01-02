@@ -363,7 +363,11 @@
       "CuaDesktopWire": "Passes on the mouse and keyboard of the user.",
       "DownloadArtifact": "Saves a file on this computer.",
       "McpPreview": "Reads configuration files that can hold tokens.",
-      "McpProbe": "Runs the command of an MCP server on the host."
+      "McpProbe": "Runs the command of an MCP server on the host.",
+      "FetchEventsCatalog": "Drives the local Live Events inspector; Manager calls headless daemon RPC events.catalog directly.",
+      "FetchEventsList": "Drives the local Live Events inspector; Manager calls headless daemon RPC events.list directly.",
+      "SubscribeEventsBus": "Drives the local Live Events inspector stream; Manager subscribes via headless daemon RPCs directly.",
+      "UnsubscribeEventsBus": "Releases the local Live Events inspector stream."
     },
     "ui/settings::PluginAction": {
       "InstallManager": "Installs Manager, which cannot run before that."
@@ -456,6 +460,7 @@
   },
   "PAGE_CONTROLS": {
     "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed, profiler zoom, timeline jump and export stay in the local window.",
+    "ui/activity_inspector::EventsAction": "Live daemon event stream controls stay in the local window. Headless clients and Manager query events.catalog, events.list, and events.subscribe directly over the daemon RPC bus.",
     "ui/activity_inspector::JobAction": "manager_builtin_action lists and stops background jobs.",
     "ui/arena/blind::ViewAction": "manager_views_action arena_launch uses the Arena mode and selected models, arena_inspect masks blind responses, and arena_stop and arena_reset control rounds. The user chooses the mode, edits the model list, reveals identities, votes, requests synthesis and manages local ratings.",
     "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",

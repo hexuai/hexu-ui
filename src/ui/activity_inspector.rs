@@ -7,7 +7,10 @@ use egui::{RichText, ScrollArea, Ui};
 use crate::agent_profiler::ProfilerCache;
 use crate::client::LiveItem;
 use crate::icons::Icon;
-use crate::protocol::{BackgroundWorkItem, TimelineItem};
+use crate::protocol::{
+    BackgroundWorkItem, EventCatalogSnapshot, EventEnvelope, EventLaggedFrame, EventRingStats,
+    TimelineItem,
+};
 use crate::state::{AppState, ConnectionState};
 use crate::toast::Toast;
 use crate::theme::{Palette, ui_font, ui_row};
@@ -21,8 +24,10 @@ use fastframe_fonts::Weight;
 
 const SESSION_LIMIT: usize = 8;
 const ENTRY_LIMIT: usize = 128;
+const LIVE_EVENTS_LIMIT: usize = 512;
 const TEXT_LIMIT: usize = 8 * 1024;
 const LABEL_LIMIT: usize = 128;
+const EVENT_FILTER_CHIPS: [&str; 5] = ["*", "agent.*", "workspace.*", "plugin.*", "custom.*"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Feed {
@@ -31,6 +36,7 @@ enum Feed {
     Results,
     Metrics,
     Profile,
+    Events,
 }
 
 impl Feed {
@@ -40,6 +46,81 @@ impl Feed {
             Self::Results => "Tool results",
             Self::Metrics => "Metrics",
             Self::Profile => "Profile",
+            Self::Events => "Live events",
+        }
+    }
+}
+
+pub(crate) struct LiveEventsState {
+    pub(crate) filter: String,
+    pub(crate) subscribed_pattern: Option<String>,
+    pub(crate) subscription_id: Option<String>,
+    pub(crate) pending_subscribe: bool,
+    pub(crate) paused: bool,
+    pub(crate) events: VecDeque<EventEnvelope>,
+    pub(crate) paused_buffer: VecDeque<EventEnvelope>,
+    pub(crate) catalog: Option<EventCatalogSnapshot>,
+    pub(crate) ring: Option<EventRingStats>,
+    pub(crate) lagged: Option<EventLaggedFrame>,
+    pub(crate) selected_seq: Option<u64>,
+    pub(crate) bus_epoch: Option<String>,
+    pub(crate) scope_filter_fingerprint: Option<String>,
+}
+
+impl Default for LiveEventsState {
+    fn default() -> Self {
+        Self {
+            filter: "*".to_owned(),
+            subscribed_pattern: None,
+            subscription_id: None,
+            pending_subscribe: false,
+            paused: false,
+            events: VecDeque::new(),
+            paused_buffer: VecDeque::new(),
+            catalog: None,
+            ring: None,
+            lagged: None,
+            selected_seq: None,
+            bus_epoch: None,
+            scope_filter_fingerprint: None,
+        }
+    }
+}
+
+impl LiveEventsState {
+    fn reset_connection(&mut self) {
+        self.subscription_id = None;
+        self.subscribed_pattern = None;
+        self.pending_subscribe = false;
+        self.catalog = None;
+        self.ring = None;
+        self.lagged = None;
+        self.bus_epoch = None;
+        self.scope_filter_fingerprint = None;
+        self.events.clear();
+        self.paused_buffer.clear();
+        self.selected_seq = None;
+    }
+
+    fn clear_events(&mut self) {
+        self.events.clear();
+        self.paused_buffer.clear();
+        self.selected_seq = None;
+    }
+
+    fn push_event_into(queue: &mut VecDeque<EventEnvelope>, event: EventEnvelope) {
+        if queue.back().is_some_and(|last| last.seq == event.seq && last.event_id == event.event_id) {
+            return;
+        }
+        if queue.len() == LIVE_EVENTS_LIMIT {
+            queue.pop_front();
+        }
+        queue.push_back(event);
+    }
+
+    fn flush_paused_buffer(&mut self) {
+        while let Some(ev) = self.paused_buffer.pop_front() {
+            Self::push_event_into(&mut self.events, ev);
         }
     }
 }
@@ -63,7 +144,7 @@ struct Session {
 impl Session {
     fn entries(&mut self, feed: Feed) -> &mut VecDeque<Entry> {
         match feed {
-            Feed::Logs => &mut self.logs,
+            Feed::Logs | Feed::Events => &mut self.logs,
             Feed::Results => &mut self.results,
             Feed::Metrics | Feed::Profile => &mut self.metrics,
         }
@@ -71,7 +152,7 @@ impl Session {
 
     fn feed(&self, feed: Feed) -> &VecDeque<Entry> {
         match feed {
-            Feed::Logs => &self.logs,
+            Feed::Logs | Feed::Events => &self.logs,
             Feed::Results => &self.results,
             Feed::Metrics | Feed::Profile => &self.metrics,
         }
@@ -85,12 +166,88 @@ pub(crate) struct ActivityInspector {
     next_id: u64,
     /// Strictly lazy cache for the Agent Profiler tab; untouched unless Profile is open.
     pub(super) profiler_cache: ProfilerCache,
+    pub(crate) live_events: LiveEventsState,
 }
 
 impl ActivityInspector {
     pub(crate) fn clear(&mut self) {
         self.sessions.clear();
         self.profiler_cache.clear();
+        self.live_events.reset_connection();
+    }
+
+    pub(crate) fn apply_events_catalog(&mut self, catalog: EventCatalogSnapshot) {
+        self.live_events.ring = Some(catalog.ring.clone());
+        self.live_events.bus_epoch = Some(catalog.bus_epoch.clone());
+        self.live_events.catalog = Some(catalog);
+    }
+
+    pub(crate) fn apply_events_list(
+        &mut self,
+        events: Vec<EventEnvelope>,
+        ring: EventRingStats,
+        lagged: Option<EventLaggedFrame>,
+    ) {
+        self.live_events.ring = Some(ring);
+        if let Some(lag) = lagged {
+            self.live_events.lagged = Some(lag);
+        }
+        for ev in events {
+            LiveEventsState::push_event_into(&mut self.live_events.events, ev);
+        }
+    }
+
+    pub(crate) fn on_events_subscribed(
+        &mut self,
+        subscription_id: String,
+        bus_epoch: String,
+        scope_filter_fingerprint: String,
+        ring: EventRingStats,
+    ) {
+        self.live_events.subscription_id = Some(subscription_id);
+        self.live_events.pending_subscribe = false;
+        self.live_events.bus_epoch = Some(bus_epoch);
+        self.live_events.scope_filter_fingerprint = Some(scope_filter_fingerprint);
+        self.live_events.ring = Some(ring);
+    }
+
+    pub(crate) fn push_live_event(&mut self, subscription_id: &str, event: EventEnvelope) {
+        if self
+            .live_events
+            .subscription_id
+            .as_deref()
+            .is_some_and(|active| active != subscription_id)
+        {
+            return;
+        }
+        if let Some(ring) = self.live_events.ring.as_mut() {
+            ring.latest_seq = ring.latest_seq.max(event.seq);
+        }
+        if self.live_events.paused {
+            LiveEventsState::push_event_into(&mut self.live_events.paused_buffer, event);
+        } else {
+            LiveEventsState::push_event_into(&mut self.live_events.events, event);
+        }
+    }
+
+    pub(crate) fn on_events_lagged(&mut self, subscription_id: &str, lagged: EventLaggedFrame) {
+        if self
+            .live_events
+            .subscription_id
+            .as_deref()
+            .is_some_and(|active| active != subscription_id)
+        {
+            return;
+        }
+        self.live_events.lagged = Some(lagged);
+    }
+
+    pub(crate) fn on_events_unsubscribed(&mut self, subscription_id: &str) {
+        if self.live_events.subscription_id.as_deref() == Some(subscription_id) {
+            self.live_events.subscription_id = None;
+            self.live_events.subscribed_pattern = None;
+            self.live_events.pending_subscribe = false;
+        }
     }
 
     pub(crate) fn forget(&mut self, agent_id: &str) {
@@ -225,6 +382,15 @@ enum Action {
     StopAgent(String),
     JumpToRow(u64),
     Toast(Toast),
+    Events(EventsAction),
+}
+
+enum EventsAction {
+    RefreshCatalog,
+    Resubscribe { pattern: String, resync: bool },
+    Unsubscribe(String),
+    TogglePause,
+    Clear,
 }
 
 pub(super) enum JobAction {
@@ -476,58 +642,58 @@ pub(super) fn show(
 
                 let children = state.subagents.of(agent_id);
                 let provider_children = state.provider_subagents_of(agent_id);
-                metadata(
-                    ui,
-                    &p,
-                    "Subagents",
-                    &(children.len() + provider_children.len()).to_string(),
-                );
-                rows(
-                    ui,
-                    &p,
-                    "activity-subagents",
-                    children.len() + provider_children.len(),
-                    3.0,
-                    |ui, index| {
-                        if let Some(id) = children.get(index) {
-                            if let Some(child) = state.agents.get(id).map(|entry| &entry.snapshot) {
+                    metadata(
+                        ui,
+                        &p,
+                        "Subagents",
+                        &(children.len() + provider_children.len()).to_string(),
+                    );
+                    rows(
+                        ui,
+                        &p,
+                        "activity-subagents",
+                        children.len() + provider_children.len(),
+                        3.0,
+                        |ui, index| {
+                            if let Some(id) = children.get(index) {
+                                if let Some(child) =
+                                    state.agents.get(id).map(|entry| &entry.snapshot)
+                                {
+                                    let label = format!(
+                                        "{} · {}",
+                                        prefix(child.display_title(), LABEL_LIMIT),
+                                        child.status
+                                    );
+                                    if ui
+                                        .push_id(id, |ui| {
+                                            stop_row(
+                                                ui,
+                                                &p,
+                                                Icon::Bot,
+                                                &label,
+                                                connected && child.is_running(),
+                                                false,
+                                            )
+                                        })
+                                        .inner
+                                    {
+                                        action = Some(Action::StopAgent(id.clone()));
+                                    }
+                                }
+                            } else {
+                                let child = &provider_children[index - children.len()];
                                 let label = format!(
                                     "{} · {}",
                                     prefix(child.display_title(), LABEL_LIMIT),
                                     child.status
                                 );
-                                if ui
-                                    .push_id(id, |ui| {
-                                        stop_row(
-                                            ui,
-                                            &p,
-                                            Icon::Bot,
-                                            &label,
-                                            connected && child.is_running(),
-                                            false,
-                                        )
-                                    })
-                                    .inner
-                                {
-                                    action = Some(Action::StopAgent(id.clone()));
-                                }
+                                stop_row(ui, &p, Icon::Bot, &label, false, false);
                             }
-                        } else {
-                            let child = &provider_children[index - children.len()];
-                            let label = format!(
-                                "{} · {}",
-                                prefix(child.display_title(), LABEL_LIMIT),
-                                child.status
-                            );
-                            stop_row(ui, &p, Icon::Bot, &label, false, false);
-                        }
-                    },
-                );
+                        },
+                    );
 
                 hairline(ui, &p);
-                if let Some(jobs) =
-                    show_jobs(ui, state, &p, agent_id, agent_bg_tasks, 3.0)
-                {
+                if let Some(jobs) = show_jobs(ui, state, &p, agent_id, agent_bg_tasks, 3.0) {
                     action = Some(Action::Jobs(jobs));
                 }
             });
@@ -539,6 +705,11 @@ pub(super) fn show(
         .inner;
     if back {
         set_target(ui.ctx(), None);
+        if let Some(sub_id) = state.activity_inspector.live_events.subscription_id.take() {
+            state.activity_inspector.live_events.subscribed_pattern = None;
+            state.activity_inspector.live_events.pending_subscribe = false;
+            state.unsubscribe_events_bus(sub_id);
+        }
     }
     match action {
         Some(Action::Jobs(action)) => action.apply(state, agent_id),
@@ -548,9 +719,55 @@ pub(super) fn show(
             set_target(ui.ctx(), None);
         }
         Some(Action::Toast(toast)) => state.show_toast(toast),
+        Some(Action::Events(ev_action)) => apply_events_action(state, ev_action),
         None => {}
     }
     true
+}
+
+fn apply_events_action(state: &mut AppState, action: EventsAction) {
+    match action {
+        EventsAction::RefreshCatalog => {
+            state.fetch_events_catalog();
+        }
+        EventsAction::Resubscribe { pattern, resync } => {
+            let trimmed = pattern.trim();
+            let normalized = if trimmed.is_empty() {
+                "*".to_owned()
+            } else {
+                trimmed.to_owned()
+            };
+            if let Some(old_id) = state.activity_inspector.live_events.subscription_id.take() {
+                state.unsubscribe_events_bus(old_id);
+            }
+            state.activity_inspector.live_events.filter = normalized.clone();
+            state.activity_inspector.live_events.subscribed_pattern = Some(normalized.clone());
+            state.activity_inspector.live_events.pending_subscribe = true;
+            if resync {
+                state.activity_inspector.live_events.lagged = None;
+                state.activity_inspector.live_events.clear_events();
+            }
+            state.fetch_events_catalog();
+            state.fetch_events_list(Some(normalized.clone()), None, Some(100));
+            state.subscribe_events_bus(normalized, None);
+        }
+        EventsAction::Unsubscribe(sub_id) => {
+            state.activity_inspector.live_events.subscription_id = None;
+            state.activity_inspector.live_events.subscribed_pattern = None;
+            state.activity_inspector.live_events.pending_subscribe = false;
+            state.unsubscribe_events_bus(sub_id);
+        }
+        EventsAction::TogglePause => {
+            let live = &mut state.activity_inspector.live_events;
+            live.paused = !live.paused;
+            if !live.paused {
+                live.flush_paused_buffer();
+            }
+        }
+        EventsAction::Clear => {
+            state.activity_inspector.live_events.clear_events();
+        }
+    }
 }
 
 fn card(p: &Palette, padding: i8) -> egui::Frame {
@@ -783,10 +1000,17 @@ fn show_inspector(
     let mut feed = ui
         .data(|data| data.get_temp::<Feed>(feed_key))
         .unwrap_or_default();
+    let prev_feed = feed;
     card(&p, 4).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for choice in [Feed::Logs, Feed::Results, Feed::Metrics, Feed::Profile] {
+            for choice in [
+                Feed::Logs,
+                Feed::Results,
+                Feed::Metrics,
+                Feed::Profile,
+                Feed::Events,
+            ] {
                 let kind = if choice == feed {
                     ButtonKind::Secondary
                 } else {
@@ -800,6 +1024,12 @@ fn show_inspector(
     });
     ui.data_mut(|data| data.insert_temp(feed_key, feed));
 
+    if prev_feed == Feed::Events && feed != Feed::Events {
+        if let Some(sub_id) = state.activity_inspector.live_events.subscription_id.clone() {
+            return Some(Action::Events(EventsAction::Unsubscribe(sub_id)));
+        }
+    }
+
     if feed == Feed::Profile {
         let outcome = card(&p, 10)
             .show(ui, |ui| {
@@ -812,6 +1042,10 @@ fn show_inspector(
             profiler::ProfilerOutcome::JumpToRow(row_id) => Some(Action::JumpToRow(row_id)),
             profiler::ProfilerOutcome::Toast(toast) => Some(Action::Toast(toast)),
         };
+    }
+
+    if feed == Feed::Events {
+        return show_live_events_panel(ui, &p, state).map(Action::Events);
     }
 
     let session = state
@@ -907,6 +1141,273 @@ fn show_feed_card(
                 });
         }
     });
+}
+
+fn format_event_time_ms(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let millis = ms % 1000;
+    let secs = total_secs % 60;
+    let mins = (total_secs / 60) % 60;
+    let hours = (total_secs / 3600) % 24;
+    format!("{hours:02}:{mins:02}:{secs:02}.{millis:03}")
+}
+
+fn format_payload_preview(value: &serde_json::Value) -> String {
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
+    if raw.chars().count() > 96 {
+        format!("{}...", raw.chars().take(93).collect::<String>())
+    } else {
+        raw
+    }
+}
+
+fn show_live_events_panel(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut AppState,
+) -> Option<EventsAction> {
+    let connected = matches!(state.connection, ConnectionState::Connected(_));
+    let supported = connected && state.features().events_bus;
+    let mut action = None;
+
+    if !supported {
+        card(p, 10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let msg = if !connected {
+                "Connect to a daemon to inspect live pub/sub events."
+            } else {
+                "Live event bus requires a Hexu daemon supporting events.bus v1."
+            };
+            activity_label(ui, p, msg);
+        });
+        return None;
+    }
+
+    // Auto-subscribe once when opening Live Events tab on a capable daemon.
+    {
+        let live = &state.activity_inspector.live_events;
+        if live.subscription_id.is_none() && !live.pending_subscribe {
+            action = Some(EventsAction::Resubscribe {
+                pattern: live.filter.clone(),
+                resync: false,
+            });
+        }
+    }
+
+    card(p, 10).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+
+        // 1. Catalog summary bar
+        ui.horizontal_wrapped(|ui| {
+            let live = &state.activity_inspector.live_events;
+            let topics_count = live.catalog.as_ref().map_or(0, |c| c.topics.len());
+            let active_subs = live.catalog.as_ref().map_or(0, |c| c.active_subscriptions);
+            let ring_label = live.ring.as_ref().map_or_else(
+                || "ring: -".to_owned(),
+                |r| format!("ring: {}..{} ({}/{})", r.oldest_seq, r.latest_seq, r.buffered, r.capacity),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Topics: {topics_count} · Subscribers: {active_subs} · {ring_label}"
+                ))
+                .font(ui_font(Weight::Medium, 12.0))
+                .color(p.foreground_muted),
+            );
+            if IconButton::new(Icon::RefreshCw, "Refresh event catalog")
+                .small()
+                .show(ui, p)
+                .clicked()
+            {
+                action = Some(EventsAction::RefreshCatalog);
+            }
+        });
+
+        // 2. Filter input + Pause/Follow + Clear controls
+        ui.horizontal_wrapped(|ui| {
+            let live = &mut state.activity_inspector.live_events;
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut live.filter)
+                    .hint_text("Topic pattern (e.g. *, agent.*, workspace.*)")
+                    .desired_width(200.0),
+            );
+            let apply_clicked = TextButton::new(ButtonKind::Secondary, "Apply")
+                .show(ui, p)
+                .clicked();
+            if apply_clicked
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
+                action = Some(EventsAction::Resubscribe {
+                    pattern: live.filter.clone(),
+                    resync: false,
+                });
+            }
+
+            let pause_label = if live.paused {
+                let queued = live.paused_buffer.len();
+                if queued > 0 {
+                    format!("Follow tail (+{queued})")
+                } else {
+                    "Follow tail".to_owned()
+                }
+            } else {
+                "Pause".to_owned()
+            };
+            if TextButton::new(ButtonKind::Ghost, &pause_label)
+                .show(ui, p)
+                .clicked()
+            {
+                action = Some(EventsAction::TogglePause);
+            }
+            if TextButton::new(ButtonKind::Ghost, "Clear")
+                .show(ui, p)
+                .clicked()
+            {
+                action = Some(EventsAction::Clear);
+            }
+        });
+
+        // 3. Quick filter chips
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let current = state.activity_inspector.live_events.filter.trim().to_owned();
+            for chip in EVENT_FILTER_CHIPS {
+                let kind = if current == chip {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Ghost
+                };
+                if TextButton::new(kind, chip).show(ui, p).clicked() {
+                    action = Some(EventsAction::Resubscribe {
+                        pattern: chip.to_owned(),
+                        resync: false,
+                    });
+                }
+            }
+        });
+
+        // 4. Lagged resync banner
+        if let Some(lag) = state.activity_inspector.live_events.lagged.clone() {
+            egui::Frame::new()
+                .fill(p.surface2)
+                .stroke(egui::Stroke::new(1.0, p.status_warning))
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Stream lagged ({}) · dropped {} · next #{} · resync required",
+                                if lag.reason.is_empty() { "lagged" } else { &lag.reason },
+                                lag.dropped,
+                                lag.next_seq
+                            ))
+                            .font(ui_font(Weight::Medium, 12.0))
+                            .color(p.status_warning),
+                        );
+                        if TextButton::new(ButtonKind::Secondary, "Resync")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            action = Some(EventsAction::Resubscribe {
+                                pattern: state.activity_inspector.live_events.filter.clone(),
+                                resync: true,
+                            });
+                        }
+                    });
+                });
+        }
+
+        hairline(ui, p);
+
+        // 5. Monotonic live event stream rows + expandable JSON detail
+        let live = &mut state.activity_inspector.live_events;
+        if live.events.is_empty() {
+            activity_label(ui, p, "Waiting for matching events...");
+            return;
+        }
+
+        let len = live.events.len();
+        let mut selected_seq = live
+            .selected_seq
+            .filter(|seq| live.events.iter().any(|ev| ev.seq == *seq));
+
+        rows(ui, p, "live-events-stream", len, 7.0, |ui, index| {
+            let ev = &live.events[len - 1 - index];
+            let ts = format_event_time_ms(ev.occurred_at_ms);
+            let src = ev.source.label();
+            let preview = format_payload_preview(&ev.payload);
+            let label = format!("#{} {} [{}] [{}] {}", ev.seq, ts, ev.topic, src, preview);
+
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), ui_row(CONTROL_HEIGHT)),
+                egui::Sense::click(),
+            );
+            let active = selected_seq.map_or(index == 0, |seq| seq == ev.seq);
+            if active {
+                paint_selection(ui.painter(), p, rect, 5, selected_fill(p));
+            } else {
+                paint_hover(
+                    ui,
+                    p,
+                    resp.id,
+                    rect,
+                    egui::CornerRadius::same(5),
+                    resp.hovered() || resp.has_focus(),
+                );
+            }
+            paint_truncated_text(
+                ui.painter(),
+                rect.left() + 8.0,
+                rect.center().y,
+                (rect.width() - 16.0).max(0.0),
+                &label,
+                ui_font(Weight::Regular, 12.0),
+                p.foreground,
+            );
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            if resp.clicked() {
+                selected_seq = Some(ev.seq);
+            }
+        });
+
+        live.selected_seq = selected_seq;
+        let selected_event = selected_seq
+            .and_then(|seq| live.events.iter().find(|ev| ev.seq == seq))
+            .or_else(|| live.events.back());
+
+        if let Some(ev) = selected_event {
+            hairline(ui, p);
+            let header = format!(
+                "#{} · {} · {} · schema v{} · {}",
+                ev.seq,
+                ev.topic,
+                ev.source.label(),
+                ev.schema_version,
+                ev.redaction
+            );
+            ui.label(
+                RichText::new(header)
+                    .font(ui_font(Weight::Medium, 12.0))
+                    .color(p.foreground_muted),
+            );
+            let pretty = serde_json::to_string_pretty(&ev.payload)
+                .unwrap_or_else(|_| "{}".to_owned());
+            ScrollArea::horizontal()
+                .id_salt(("live-event-json", ev.seq))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(pretty).monospace().color(p.foreground),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend)
+                        .selectable(true),
+                    );
+                });
+        }
+    });
+
+    action
 }
 
 #[cfg(test)]
@@ -1081,8 +1582,15 @@ mod tests {
             }
         }
 
-        let mut inspector = ActivityInspector::default();
-        inspector.record("one", Feed::Logs, "", "Log", "sample log");
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::HexuDark,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        state.activity_inspector.record("one", Feed::Logs, "", "Log", "sample log");
         for dark in [false, true] {
             let ctx = egui::Context::default();
             let p = Palette::for_theme_resolved(ThemeKind::Auto, dark);
@@ -1105,7 +1613,7 @@ mod tests {
                         &p,
                         feed_storage_key(None, "one"),
                         Feed::Logs,
-                        inspector.sessions.front(),
+                        state.activity_inspector.sessions.front(),
                     );
                 },
             );
@@ -1495,5 +2003,96 @@ mod tests {
             "waterfall tool span missing"
         );
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn live_events_bounds_retention_handles_pause_and_lag_resync() {
+        use crate::protocol::{EventSource, build_events_catalog, build_events_subscribe};
+        use serde_json::json;
+
+        let mut inspector = ActivityInspector::default();
+        inspector.on_events_subscribed(
+            "sub-1".into(),
+            "epoch-1".into(),
+            "fp-1".into(),
+            EventRingStats {
+                bus_epoch: "epoch-1".into(),
+                oldest_seq: 1,
+                latest_seq: 1,
+                capacity: 2048,
+                buffered: 1,
+            },
+        );
+
+        for seq in 1..=(LIVE_EVENTS_LIMIT as u64 + 5) {
+            inspector.push_live_event(
+                "sub-1",
+                EventEnvelope {
+                    seq,
+                    event_id: format!("evt_{seq}"),
+                    topic: "agent.turn.started".into(),
+                    source: EventSource {
+                        kind: "daemon".into(),
+                        plugin_id: None,
+                    },
+                    occurred_at_ms: 1_700_000_000_000 + seq,
+                    schema_version: 1,
+                    redaction: "metadata_only".into(),
+                    payload: json!({ "turn": seq }),
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(inspector.live_events.events.len(), LIVE_EVENTS_LIMIT);
+        assert_eq!(inspector.live_events.events.front().unwrap().seq, 6);
+
+        // Pause buffers incoming events until resumed.
+        inspector.live_events.paused = true;
+        inspector.push_live_event(
+            "sub-1",
+            EventEnvelope {
+                seq: LIVE_EVENTS_LIMIT as u64 + 6,
+                event_id: "evt_paused".into(),
+                topic: "workspace.updated".into(),
+                source: EventSource {
+                    kind: "plugin".into(),
+                    plugin_id: Some("demo".into()),
+                },
+                payload: json!({ "ok": true }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(inspector.live_events.paused_buffer.len(), 1);
+        inspector.live_events.paused = false;
+        inspector.live_events.flush_paused_buffer();
+        assert!(inspector.live_events.paused_buffer.is_empty());
+        assert_eq!(
+            inspector.live_events.events.back().unwrap().source.label(),
+            "plugin:demo"
+        );
+
+        // Lagged control frame sets lag banner state.
+        inspector.on_events_lagged(
+            "sub-1",
+            EventLaggedFrame {
+                reason: "ring_evicted".into(),
+                bus_epoch: "epoch-1".into(),
+                dropped: 12,
+                next_seq: 520,
+                resync_required: true,
+                lag_counter: Some(1),
+                resync_token: Some("tok-1".into()),
+            },
+        );
+        assert!(inspector.live_events.lagged.as_ref().is_some_and(|l| l.resync_required));
+
+        // Verify wire builders match events.bus v1 contract.
+        let cat: serde_json::Value = serde_json::from_str(&build_events_catalog("r1")).unwrap();
+        assert_eq!(cat["message"]["type"], "events.catalog.request");
+        let sub: serde_json::Value =
+            serde_json::from_str(&build_events_subscribe("r2", "agent.*", Some(10))).unwrap();
+        assert_eq!(sub["message"]["type"], "events.subscribe.request");
+        assert_eq!(sub["message"]["pattern"], "agent.*");
+        assert_eq!(sub["message"]["sinceSeq"], 10);
     }
 }
