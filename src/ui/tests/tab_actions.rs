@@ -11,13 +11,15 @@ fn rename_workspace_from_the_sidebar() {
     use crate::ask::RenameTarget;
 
     let (ctx, mut state) = state_with_workspaces();
-    let top = tops_until_rest(&ctx, &mut state, "Project 1")[0];
+    state.workspaces.get_mut("w1").unwrap().name = "Docs".into();
+    state.sidebar_tree.mark_dirty();
+    let top = tops_until_rest(&ctx, &mut state, "Docs")[0];
     click_button(&ctx, &mut state, Pos2::new(80.0, top + 6.0), egui::PointerButton::Secondary);
     run_pass(&ctx, &mut state, vec![]);
     run_pass(&ctx, &mut state, vec![egui::Event::Text("Planning".into())]);
     run_pass(&ctx, &mut state, key_press(Key::Enter));
     assert_eq!(state.rename_drafts[&RenameTarget::Workspace("w1".into())], "Planning");
-    assert_eq!(state.workspaces["w1"].display_name(), "Main");
+    assert_eq!(state.workspaces["w1"].display_name(), "Docs");
 }
 
 #[test]

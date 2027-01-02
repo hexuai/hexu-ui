@@ -4,7 +4,7 @@ use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState};
 use crate::theme::Palette;
 use crate::ui::settings_view::show_settings;
-use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::sidebar::{BAR_HEIGHT, footer};
 use crate::ui::tab_rail::{chrome_rail_key, is_menu_open, show_tab_rail};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
@@ -271,6 +271,7 @@ fn page_key(state: &AppState) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut h = widgets::FxHasher::default();
     (state.active_view as u8).hash(&mut h);
+    footer::page_host(state).hash(&mut h);
     state.selected_workspace_id.hash(&mut h);
     state.selected_agent_id.hash(&mut h);
     state.workspaces_version.hash(&mut h);
@@ -383,6 +384,7 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
     }
     arena::release_inactive(ui.ctx(), state);
     super::restore_bar::show(ui, state, p);
+    widgets::PageHost::set(ui.ctx(), footer::page_host(state));
     match state.active_view {
         ActiveView::Office => super::office::show(ui, state, p),
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),

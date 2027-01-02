@@ -5,8 +5,8 @@ use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::widgets::{
-    ScrollKey, message_box_height, message_editor_for_chat, paint_icon, paint_truncated_text,
-    text_tooltip,
+    ScrollKey, message_box_height, message_editor_for_chat, message_editor_rows, paint_icon,
+    paint_truncated_text, text_tooltip,
 };
 use egui::{Align, Key, Modifiers, Pos2, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -106,23 +106,15 @@ pub fn set_cursor(ctx: &egui::Context, id: egui::Id, chars: usize) {
     edit_state.store(ctx, id);
 }
 
-fn cursor_on_first_line(text: &str, cursor: Option<usize>) -> bool {
-    match (text.find('\n'), cursor) {
-        (None, _) => true,
-        (Some(nl_byte), Some(char_idx)) => char_idx <= text[..nl_byte].chars().count(),
-        (Some(_), None) => text.is_empty(),
-    }
+/// Whether Up (`older`) or Down steps through the sent messages. Otherwise it moves the cursor.
+/// Down needs the cursor at the end of a recalled message. Up also steps from the start of any
+/// text, and from the end of a draft of one row.
+fn steps_history(older: bool, recalled: bool, cursor: usize, len: usize, rows: usize) -> bool {
+    let at_end = cursor >= len;
+    if older { cursor == 0 || at_end && (recalled || rows <= 1) } else { recalled && at_end }
 }
 
-fn cursor_on_last_line(text: &str, cursor: Option<usize>) -> bool {
-    match (text.rfind('\n'), cursor) {
-        (None, _) => true,
-        (Some(nl_byte), Some(char_idx)) => char_idx > text[..nl_byte].chars().count(),
-        (Some(_), None) => true,
-    }
-}
-
-/// Steps through sent message history when ArrowUp/ArrowDown is pressed at the edge of the editor.
+/// Steps through sent message history on ArrowUp/ArrowDown where [`steps_history`] allows it.
 /// Returns `true` if the composer text was replaced from history.
 fn handle_history_keys(
     ui: &mut Ui,
@@ -150,12 +142,10 @@ fn handle_history_keys(
         return false;
     }
     let plain = |m: Modifiers| !(m.shift || m.command || m.alt || m.ctrl);
-    let cursor = cursor_char_index(ui.ctx(), id);
-    let can_up = state.composer_text.is_empty()
-        || state.history_cursor.is_some()
-        || cursor_on_first_line(&state.composer_text, cursor);
-    let can_down = state.history_cursor.is_some()
-        && (state.composer_text.is_empty() || cursor_on_last_line(&state.composer_text, cursor));
+    let len = state.composer_text.chars().count();
+    let cursor = cursor_char_index(ui.ctx(), id).unwrap_or(len);
+    let rows = message_editor_rows(ui.ctx(), id);
+    let steps = |older| steps_history(older, state.history_cursor.is_some(), cursor, len, rows);
 
     let pressed = |key| {
         ui.input(|input| {
@@ -166,8 +156,8 @@ fn handle_history_keys(
             })
         })
     };
-    let up = can_up && pressed(Key::ArrowUp);
-    let down = !up && can_down && pressed(Key::ArrowDown);
+    let up = steps(true) && pressed(Key::ArrowUp);
+    let down = !up && steps(false) && pressed(Key::ArrowDown);
     if !(up || down) || !state.recall_prompt(agent_id, up) {
         return false;
     }
@@ -306,15 +296,5 @@ mod tests {
         config.send_shortcut = SendShortcut::ModEnter;
         assert_eq!(press(Modifiers::CTRL | Modifiers::COMMAND, &config), Some(SendBehavior::Queue));
         assert_eq!(press(Modifiers::NONE, &config), None);
-    }
-
-    #[test]
-    fn history_edge_detection_respects_multiline_cursor() {
-        assert!(cursor_on_first_line("single line", Some(5)));
-        assert!(cursor_on_last_line("single line", Some(5)));
-        assert!(cursor_on_first_line("first\nsecond", Some(3)));
-        assert!(!cursor_on_first_line("first\nsecond", Some(7)));
-        assert!(!cursor_on_last_line("first\nsecond", Some(3)));
-        assert!(cursor_on_last_line("first\nsecond", Some(7)));
     }
 }
