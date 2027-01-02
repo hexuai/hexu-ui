@@ -59,6 +59,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub agent_detach: bool,
     #[serde(default)]
+    pub agent_workspace_move: bool,
+    #[serde(default)]
     pub agent_background_work: bool,
     #[serde(default)]
     pub agent_background_work_stop: bool,

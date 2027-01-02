@@ -348,6 +348,7 @@
       "ChangeFile": "Changes files directly. Manager asks an agent instead.",
       "HandoffLiveSession": "Can end a program that hexu did not start.",
       "TerminalHandoff": "Decides whether the user or an agent types in a terminal.",
+      "MoveToOwnWorkspace": "Rearranges the tabs of the user and takes them to another workspace.",
       "AgentIsolation": "Reads the local per-agent isolation and egress audit view in the desktop Activity Inspector."
     },
     "client/commands::UiCommand": {
@@ -415,7 +416,8 @@
       "CopyResumeCommand": "Copies to the clipboard. Manager reads the value itself.",
       "CopyDirectory": "Copies to the clipboard. Manager reads the value itself.",
       "CopyId": "Copies to the clipboard. Manager reads the value itself.",
-      "ExportTranscript": "Saves a file on this computer."
+      "ExportTranscript": "Saves a file on this computer.",
+      "MoveToOwnWorkspace": "Rearranges the tabs of the user and takes them to another workspace."
     },
     "ui/file_menu::FileAction": {
       "Name": "Changes files directly. Manager asks an agent instead.",

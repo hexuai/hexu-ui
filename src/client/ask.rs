@@ -142,6 +142,10 @@ impl Ask {
                 "title": name,
             }),
             Self::ReloadAgent { agent_id } => return crate::protocol::build_reload_agent(request_id, agent_id),
+            Self::MoveToOwnWorkspace { agent_id } => json!({
+                "type": "agent.workspace.move.request",
+                "agentId": agent_id,
+            }),
             Self::MarkWorkspaceRead { workspace_id } => json!({
                 "type": "workspace.clear_attention.request",
                 "workspaceId": workspace_id,
@@ -415,6 +419,10 @@ mod tests {
         assert_eq!(
             sent(&Ask::ReloadAgent { agent_id: "a".into() }),
             json!({ "type": "refresh_agent_request", "requestId": "r1", "agentId": "a" })
+        );
+        assert_eq!(
+            sent(&Ask::MoveToOwnWorkspace { agent_id: "a".into() }),
+            json!({ "type": "agent.workspace.move.request", "requestId": "r1", "agentId": "a" })
         );
         assert_eq!(
             sent(&Ask::MarkWorkspaceRead { workspace_id: "w".into() }),
