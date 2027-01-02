@@ -16,6 +16,12 @@ pub const CONFIG_STORAGE_KEY: &str = "hexu.ui.config.v1";
 /// Maximum file size accepted from browser file pickers or clipboard image paste (32 MiB).
 pub const MAX_BROWSER_FILE_BYTES: usize = 32 * 1024 * 1024;
 
+/// What to tell the user about a file that is too large to read into the page.
+pub fn size_refusal(name: &str, bytes: f64) -> Option<String> {
+    (bytes > MAX_BROWSER_FILE_BYTES as f64)
+        .then(|| format!("{name} is larger than {} MiB", MAX_BROWSER_FILE_BYTES / (1024 * 1024)))
+}
+
 /// Sanitizes a filename before passing it to `<a download="...">`.
 pub fn sanitize_download_name(raw: &str, fallback: &str) -> String {
     let base = raw
@@ -55,7 +61,8 @@ pub fn is_browser_image(name: &str, mime: &str) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use super::{CONFIG_STORAGE_KEY, MAX_BROWSER_FILE_BYTES, PickedBrowserFile, sanitize_download_name};
+    use super::{CONFIG_STORAGE_KEY, PickedBrowserFile, sanitize_download_name, size_refusal};
+    use crate::toast::Toast;
     use std::cell::RefCell;
     use std::rc::Rc;
     use wasm_bindgen::JsCast;
@@ -81,6 +88,34 @@ mod imp {
     /// Drains all queued incoming browser files.
     pub fn drain_incoming_files() -> Vec<PickedBrowserFile> {
         INCOMING_FILES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+    }
+
+    /// Reads files that the user chose, and says which ones it could not take.
+    pub async fn read_files(
+        files: Vec<web_sys::File>,
+        unnamed: &str,
+        ctx: &egui::Context,
+    ) -> Vec<PickedBrowserFile> {
+        let mut read = Vec::with_capacity(files.len());
+        for file in files {
+            let name = match file.name() {
+                name if name.trim().is_empty() => unnamed.to_owned(),
+                name => name,
+            };
+            if let Some(reason) = size_refusal(&name, file.size()) {
+                crate::browser::request_toast(ctx, Toast::warning("File not added").detail(reason));
+                continue;
+            }
+            let buffer = JsFuture::from(file.array_buffer()).await;
+            let Some(buffer) = buffer.ok().and_then(|value| value.dyn_into::<js_sys::ArrayBuffer>().ok()) else {
+                let reason = format!("The browser could not read {name}");
+                crate::browser::request_toast(ctx, Toast::warning("File not added").detail(reason));
+                continue;
+            };
+            let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+            read.push(PickedBrowserFile { name, mime: file.type_(), bytes });
+        }
+        read
     }
 
     /// Triggers a real browser file download using a `Blob` and `<a download>`.
@@ -150,6 +185,7 @@ mod imp {
     pub fn pick_files(
         multiple: bool,
         accept: Option<&str>,
+        ctx: egui::Context,
         on_files: impl FnOnce(Vec<PickedBrowserFile>) + 'static,
     ) {
         let Some(window) = web_sys::window() else { return };
@@ -185,23 +221,7 @@ mod imp {
                     handles.push(file);
                 }
             }
-            spawn_local(async move {
-                let mut picked = Vec::with_capacity(handles.len());
-                for file in handles {
-                    if file.size() as usize > MAX_BROWSER_FILE_BYTES {
-                        continue;
-                    }
-                    let name = file.name();
-                    let mime = file.type_();
-                    if let Ok(val) = JsFuture::from(file.array_buffer()).await
-                        && let Ok(buf) = val.dyn_into::<js_sys::ArrayBuffer>()
-                    {
-                        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                        picked.push(PickedBrowserFile { name, mime, bytes });
-                    }
-                }
-                callback(picked);
-            });
+            spawn_local(async move { callback(read_files(handles, "file", &ctx).await) });
         });
 
         let _ = input.add_event_listener_with_callback(
@@ -229,6 +249,7 @@ mod imp {
 
     /// Listens for browser `paste` events containing files/images (complementing eframe's text paste).
     pub fn install_clipboard_paste_listener(
+        ctx: egui::Context,
         on_files: impl Fn(Vec<PickedBrowserFile>) + 'static,
     ) -> Option<PasteListenerGuard> {
         let document = web_sys::window()?.document()?;
@@ -257,26 +278,9 @@ mod imp {
             if !has_text {
                 event.prevent_default();
             }
-            let cb = Rc::clone(&on_files);
+            let (cb, ctx) = (Rc::clone(&on_files), ctx.clone());
             spawn_local(async move {
-                let mut picked = Vec::with_capacity(handles.len());
-                for file in handles {
-                    if file.size() as usize > MAX_BROWSER_FILE_BYTES {
-                        continue;
-                    }
-                    let name = if file.name().trim().is_empty() {
-                        "clipboard-image.png".to_owned()
-                    } else {
-                        file.name()
-                    };
-                    let mime = file.type_();
-                    if let Ok(val) = JsFuture::from(file.array_buffer()).await
-                        && let Ok(buf) = val.dyn_into::<js_sys::ArrayBuffer>()
-                    {
-                        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                        picked.push(PickedBrowserFile { name, mime, bytes });
-                    }
-                }
+                let picked = read_files(handles, "clipboard-image.png", &ctx).await;
                 if !picked.is_empty() {
                     cb(picked);
                 }
@@ -354,8 +358,8 @@ mod imp {
             };
             let Ok(blob_val) = JsFuture::from(blob_promise).await else { continue };
             let Ok(blob) = blob_val.dyn_into::<Blob>() else { continue };
-            if blob.size() as usize > MAX_BROWSER_FILE_BYTES {
-                continue;
+            if let Some(reason) = size_refusal("The image", blob.size()) {
+                return Err(reason);
             }
             if let Ok(buf_val) = JsFuture::from(blob.array_buffer()).await
                 && let Ok(buf) = buf_val.dyn_into::<js_sys::ArrayBuffer>()
@@ -465,6 +469,13 @@ mod tests {
             sanitize_download_name("hexu-profile.folded", "fallback.folded"),
             "hexu-profile.folded"
         );
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_is_refused_with_its_name() {
+        let limit = MAX_BROWSER_FILE_BYTES as f64;
+        assert_eq!(size_refusal("a.bin", limit), None);
+        assert_eq!(size_refusal("a.bin", limit + 1.0).as_deref(), Some("a.bin is larger than 32 MiB"));
     }
 
     #[test]

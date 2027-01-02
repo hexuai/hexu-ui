@@ -144,7 +144,7 @@ impl HexuUiWebApp {
         state.frame_stats.gpu = Some(graphics.detail_text());
 
         let paste_ctx = cc.egui_ctx.clone();
-        let paste_guard = crate::web::browser_api::install_clipboard_paste_listener(move |files| {
+        let paste_guard = crate::web::browser_api::install_clipboard_paste_listener(paste_ctx.clone(), move |files| {
             crate::web::browser_api::enqueue_incoming_files(files);
             paste_ctx.request_repaint();
         });

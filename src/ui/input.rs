@@ -673,9 +673,6 @@ pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        use wasm_bindgen::JsCast;
-        use wasm_bindgen_futures::{JsFuture, spawn_local};
-
         let web_files: Vec<web_sys::File> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -685,28 +682,8 @@ pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
         });
         if !web_files.is_empty() {
             let wake = ctx.clone();
-            spawn_local(async move {
-                let mut picked = Vec::with_capacity(web_files.len());
-                for file in web_files {
-                    if file.size() as usize > crate::web::browser_api::MAX_BROWSER_FILE_BYTES {
-                        continue;
-                    }
-                    let name = if file.name().trim().is_empty() {
-                        "dropped-file".to_owned()
-                    } else {
-                        file.name()
-                    };
-                    let mime = file.type_();
-                    if let Ok(val) = JsFuture::from(file.array_buffer()).await
-                        && let Ok(buf) = val.dyn_into::<js_sys::ArrayBuffer>()
-                    {
-                        picked.push(crate::web::browser_api::PickedBrowserFile {
-                            name,
-                            mime,
-                            bytes: js_sys::Uint8Array::new(&buf).to_vec(),
-                        });
-                    }
-                }
+            wasm_bindgen_futures::spawn_local(async move {
+                let picked = crate::web::browser_api::read_files(web_files, "dropped-file", &wake).await;
                 if !picked.is_empty() {
                     crate::web::browser_api::enqueue_incoming_files(picked);
                     wake.request_repaint();

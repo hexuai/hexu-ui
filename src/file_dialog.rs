@@ -25,7 +25,7 @@ pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
 pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let tx = tx.clone();
     let ctx = ctx.clone();
-    crate::web::browser_api::pick_files(true, None, move |files| {
+    crate::web::browser_api::pick_files(true, None, ctx.clone(), move |files| {
         if !files.is_empty() {
             let _ = tx.send(DaemonEvent::BrowserFilesPicked(files));
             ctx.request_repaint();
@@ -66,7 +66,7 @@ pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
 pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let tx = tx.clone();
     let ctx = ctx.clone();
-    crate::web::browser_api::pick_files(false, Some("image/*"), move |files| {
+    crate::web::browser_api::pick_files(false, Some("image/*"), ctx.clone(), move |files| {
         let result = match files.into_iter().next() {
             None => Ok(None),
             Some(file) => crate::jrpg_avatar::encode_custom_avatar_png(&file.bytes).map(Some),
