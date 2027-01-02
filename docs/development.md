@@ -11,11 +11,14 @@
 
 See [Testing](testing.md) for the backend compatibility suite.
 
-Run the unit tests:
+Run the unit tests and documentation checks:
 
 ```sh
 cargo test --locked
+python3 scripts/check-docs.py
 ```
+
+Follow the canonical [Hexu documentation standard](https://github.com/hexuai/hexu/blob/main/docs/documentation-standard.md) when editing Markdown files.
 
 The iOS and Android apps are separate repositories, checked out beside this one as `../ios` and `../android`. After a change to `src/ios.rs` or to a file that the Android app compiles (see [Targets](architecture.md#targets)), build them too: the CI of this repository does not.
 
@@ -40,7 +43,7 @@ make web
 
 1. Bump `version` in `Cargo.toml`.
 2. Tag `hexu-ui-vX.Y.Z` (or `hexu-ui-vX.Y.Z-N`) and push.
-3. The release workflow publishes Linux x64, Windows x64 and both macOS binaries with checksums. The [distribution repository](https://github.com/hexuai/hexu/tree/main/packaging) packages those binaries under the matching `hexu-packages-v` tag.
+3. The release workflow publishes Linux x64, Windows x64, and both macOS binaries with checksums. The [umbrella repository](https://github.com/hexuai/hexu/tree/main/packaging) publishes unified desktop packages (Linux static musl GUI installer, Windows GUI installer, AppImage, Flatpak, and universal macOS DMG) under the matching `hexu-packages-v*` tag. Follow the [Hexu release notes standard](https://github.com/hexuai/hexu/blob/main/docs/release-notes-standard.md) for release notes.
 
 Linux retries check the exact revision first. Other builds can reuse a successful release tag's training profile when the toolchain, build rules, training workload and dependencies match. A point release keeps the Rust symbol identifiers recorded for the UI library and binary. Cargo still builds the current source with the current version. The linker verifies the grouping of startup code. If the profile is damaged, the optimized build fails or `.text.start` loses more than 1% of its reference size, the build trains again.
 
