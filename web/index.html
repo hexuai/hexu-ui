@@ -316,7 +316,7 @@
     }
 
     function redactSecrets(text) {
-      return String(text).replace(/(#[^\s"']*offer=)[^\s"'&]+/gi, "$1[redacted]");
+      return String(text).replace(/((?:offer|key|token|ticket|password)=)[^\s"'&#]+/gi, "$1[redacted]");
     }
 
     function showError(message) {
