@@ -456,6 +456,20 @@ impl PluginUiNode {
                 text.clone_into(value);
                 true
             }
+            Self::ControlForm { spec, .. } => {
+                for field in &mut spec.fields {
+                    if matches!(
+                        field.kind,
+                        el_model::FormFieldKind::Text | el_model::FormFieldKind::Password
+                    ) && (field.action_id == id || field.id == id)
+                    {
+                        text.clone_into(&mut field.text);
+                        field.value = None;
+                        return true;
+                    }
+                }
+                false
+            }
             _ => false,
         }
     }
@@ -760,6 +774,76 @@ pub enum PluginUiNode {
         #[serde(default)]
         style: Option<PluginStyle>,
     },
+    #[serde(rename = "segmented_progress", alias = "segmentedProgress")]
+    SegmentedProgress {
+        #[serde(flatten)]
+        spec: el_model::SegmentedProgressSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "status_grid", alias = "statusGrid")]
+    StatusGrid {
+        #[serde(flatten)]
+        spec: el_model::StatusGridSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "stream_feed", alias = "streamFeed")]
+    StreamFeed {
+        #[serde(flatten)]
+        spec: el_model::StreamFeedSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "checklist_tree", alias = "checklistTree")]
+    ChecklistTree {
+        #[serde(flatten)]
+        spec: el_model::ChecklistTreeSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "action_bar", alias = "actionBar")]
+    ActionBar {
+        #[serde(flatten)]
+        spec: el_model::ActionBarSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "control_form", alias = "controlForm")]
+    ControlForm {
+        #[serde(flatten)]
+        spec: el_model::ControlFormSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "command_preview", alias = "commandPreview")]
+    CommandPreview {
+        #[serde(flatten)]
+        spec: el_model::CommandPreviewSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "secret_field", alias = "secretField")]
+    SecretField {
+        #[serde(flatten)]
+        spec: el_model::SecretFieldSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "countdown_code", alias = "countdownCode")]
+    CountdownCode {
+        #[serde(flatten)]
+        spec: el_model::CountdownCodeSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "badge_row", alias = "badgeRow")]
+    BadgeRow {
+        #[serde(flatten)]
+        spec: el_model::BadgeRowSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
     #[serde(rename = "split")]
     Split {
         #[serde(default = "default_split_ratio")]
@@ -885,6 +969,16 @@ impl PluginUiNode {
             | Self::KeyValueGrid { style, .. }
             | Self::Stepper { style, .. }
             | Self::DiffStrip { style, .. }
+            | Self::SegmentedProgress { style, .. }
+            | Self::StatusGrid { style, .. }
+            | Self::StreamFeed { style, .. }
+            | Self::ChecklistTree { style, .. }
+            | Self::ActionBar { style, .. }
+            | Self::ControlForm { style, .. }
+            | Self::CommandPreview { style, .. }
+            | Self::SecretField { style, .. }
+            | Self::CountdownCode { style, .. }
+            | Self::BadgeRow { style, .. }
             | Self::Split { style, .. }
             | Self::Tabs { style, .. } => style.as_ref(),
             Self::Dialog { .. }
@@ -1675,6 +1769,89 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
         }
         PluginUiNode::Stepper { .. } => Vec2::new(avail, 40.0),
         PluginUiNode::DiffStrip { .. } => Vec2::new(avail, 38.0),
+        PluginUiNode::SegmentedProgress { spec, .. } => {
+            let hdr = if spec.title.is_empty() && spec.subtitle.is_empty() && spec.caption.is_empty()
+            {
+                0.0
+            } else {
+                22.0
+            };
+            let legend = if spec.show_legend && !spec.segments.is_empty() { 24.0 } else { 0.0 };
+            Vec2::new(avail, hdr + spec.bar_height.clamp(4.0, 28.0) + legend + 8.0)
+        }
+        PluginUiNode::StatusGrid { spec, .. } => {
+            let hdr = if spec.title.is_empty() && spec.subtitle.is_empty() { 0.0 } else { 24.0 };
+            let filters = if spec.filters.is_empty() { 0.0 } else { 32.0 };
+            let cols = if spec.columns > 0 {
+                spec.columns.min(12)
+            } else {
+                ((avail / 142.0).floor() as usize).clamp(1, 8)
+            };
+            let rows = spec.items.len().div_ceil(cols.max(1)).max(1);
+            Vec2::new(avail, hdr + filters + 20.0 + rows as f32 * 34.0)
+        }
+        PluginUiNode::StreamFeed { spec, .. } => {
+            let hdr = if spec.title.is_empty()
+                && spec.banner.is_empty()
+                && !spec.searchable
+                && !spec.show_pause_toggle
+            {
+                0.0
+            } else {
+                34.0
+            };
+            let max_h = if spec.max_height.is_finite() && spec.max_height > 0.0 {
+                spec.max_height.clamp(100.0, 960.0)
+            } else {
+                300.0
+            };
+            Vec2::new(avail, hdr + max_h + 12.0)
+        }
+        PluginUiNode::ChecklistTree { spec, .. } => {
+            let hdr = if spec.title.is_empty() && spec.subtitle.is_empty() && !spec.searchable {
+                0.0
+            } else {
+                34.0
+            };
+            let max_h = if spec.max_height.is_finite() && spec.max_height > 0.0 {
+                spec.max_height.clamp(100.0, 960.0)
+            } else {
+                320.0
+            };
+            Vec2::new(avail, hdr + max_h + 16.0)
+        }
+        PluginUiNode::ActionBar { spec, .. } => {
+            let hdr = if spec.title.is_empty() { 0.0 } else { 22.0 };
+            Vec2::new(avail, hdr + ui_row(CONTROL_HEIGHT) + 8.0)
+        }
+        PluginUiNode::ControlForm { spec, .. } => {
+            let hdr = if spec.title.is_empty() && spec.subtitle.is_empty() { 0.0 } else { 24.0 };
+            let cols = spec.columns.clamp(1, 3);
+            let rows = spec.fields.len().div_ceil(cols).max(1);
+            Vec2::new(avail, hdr + 24.0 + rows as f32 * 44.0)
+        }
+        PluginUiNode::CommandPreview { spec, .. } => {
+            let mut h = 58.0;
+            if !spec.title.is_empty() {
+                h += 22.0;
+            }
+            if !spec.blocked_reason.is_empty() {
+                h += 58.0;
+            }
+            if !spec.summary.is_empty() || !spec.actions.is_empty() {
+                h += 42.0;
+            }
+            Vec2::new(avail, h)
+        }
+        PluginUiNode::SecretField { spec, .. } => {
+            let h = if spec.hint.is_some() { 94.0 } else { 76.0 };
+            Vec2::new(avail, h)
+        }
+        PluginUiNode::CountdownCode { .. } => Vec2::new(avail, 76.0),
+        PluginUiNode::BadgeRow { spec, .. } => {
+            let hdr = if spec.title.is_empty() { 0.0 } else { 20.0 };
+            Vec2::new(avail, hdr + 26.0)
+        }
         PluginUiNode::Split { ratio, left, right, .. } => {
             if avail < 540.0 {
                 let a = node_size(ui, p, left, avail, 0.0);
@@ -2418,6 +2595,36 @@ fn render_opaque_node(
         PluginUiNode::DiffStrip { spec, .. } => {
             elements::structural::show_diff_strip(ui, p, spec);
         }
+        PluginUiNode::SegmentedProgress { spec, .. } => {
+            event = element_event(elements::segmented_progress::show(ui, p, spec));
+        }
+        PluginUiNode::StatusGrid { spec, .. } => {
+            event = element_event(elements::status_grid::show(ui, p, spec));
+        }
+        PluginUiNode::StreamFeed { spec, .. } => {
+            event = element_event(elements::stream_feed::show(ui, p, spec));
+        }
+        PluginUiNode::ChecklistTree { spec, .. } => {
+            event = element_event(elements::checklist_tree::show(ui, p, spec));
+        }
+        PluginUiNode::ActionBar { spec, .. } => {
+            event = element_event(elements::action_bar::show(ui, p, spec));
+        }
+        PluginUiNode::ControlForm { spec, .. } => {
+            event = element_event(elements::control_form::show(ui, p, spec));
+        }
+        PluginUiNode::CommandPreview { spec, .. } => {
+            event = element_event(elements::command_preview::show(ui, p, spec));
+        }
+        PluginUiNode::SecretField { spec, .. } => {
+            event = element_event(elements::vault::show_secret_field(ui, p, spec));
+        }
+        PluginUiNode::CountdownCode { spec, .. } => {
+            event = element_event(elements::vault::show_countdown_code(ui, p, spec));
+        }
+        PluginUiNode::BadgeRow { spec, .. } => {
+            event = element_event(elements::vault::show_badge_row(ui, p, spec));
+        }
         PluginUiNode::Split { ratio, left, right, .. } => {
             let mut left_ev = None;
             let mut right_ev = None;
@@ -2467,6 +2674,31 @@ fn render_opaque_node(
 
 fn press_event(action_id: &str) -> Option<PluginUiEvent> {
     (!action_id.is_empty()).then(|| PluginUiEvent::Press(action_id.to_owned()))
+}
+
+fn element_event(ev: el_model::ElementEvent) -> Option<PluginUiEvent> {
+    match ev {
+        el_model::ElementEvent::FieldChanged {
+            element_id,
+            field_id,
+            value,
+            action_id,
+            ..
+        } => {
+            let id = if !action_id.is_empty() {
+                action_id
+            } else if !field_id.is_empty() {
+                field_id
+            } else {
+                element_id
+            };
+            (!id.is_empty()).then(|| PluginUiEvent::InputChanged {
+                id,
+                value: value.to_wire_string(),
+            })
+        }
+        other => other.action_id().and_then(press_event),
+    }
 }
 
 /// Renders composer strip item and its popover.

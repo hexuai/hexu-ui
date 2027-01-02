@@ -186,7 +186,7 @@ pub fn show_card(ui: &mut Ui, p: &Palette, raw_spec: &MetricCardSpec) -> Element
             );
         }
         if resp.clicked() {
-            return ElementEvent::Action(spec.action_id);
+            return ElementEvent::action(spec.action_id);
         }
     }
 

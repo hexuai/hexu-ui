@@ -208,7 +208,7 @@ pub fn show_stepper(ui: &mut Ui, p: &Palette, raw: &StepperSpec) -> ElementEvent
             if !step.action_id.is_empty() {
                 let click = resp.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 if click.clicked() {
-                    event = ElementEvent::Action(step.action_id.clone());
+                    event = ElementEvent::action(step.action_id.clone());
                 }
             }
 

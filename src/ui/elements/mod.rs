@@ -4,11 +4,17 @@
 //! - [`model`] and [`math`] are strictly decoupled from `egui` so they can move cleanly into
 //!   `hexu-core` (`crates/hexu-ui-elements-api` and `plugins/ui-elements-math`).
 //! - Theme-native `egui::Painter` components ([`line_plot`], [`scatter_plot`], [`bar_chart`],
-//!   [`histogram`], [`heatmap`], [`metric_card`], [`data_table`], [`structural`]) are reused across
-//!   Plugin AOT (`src/plugin_aot.rs`), Visual Ask (`src/ui/visual_ask/`), and native screens.
+//!   [`histogram`], [`heatmap`], [`metric_card`], [`data_table`], [`structural`],
+//!   [`segmented_progress`], [`status_grid`], [`stream_feed`], [`checklist_tree`], [`action_bar`],
+//!   [`control_form`], [`command_preview`]) are reused across Plugin AOT (`src/plugin_aot.rs`),
+//!   Visual Ask (`src/ui/visual_ask/`), and native screens.
 
+pub mod action_bar;
 pub mod axes;
 pub mod bar_chart;
+pub mod checklist_tree;
+pub mod command_preview;
+pub mod control_form;
 pub mod data_table;
 pub mod heatmap;
 pub mod histogram;
@@ -18,7 +24,11 @@ pub mod metric_card;
 pub mod model;
 pub mod palette;
 pub mod scatter_plot;
+pub mod segmented_progress;
+pub mod status_grid;
+pub mod stream_feed;
 pub mod structural;
+pub mod vault;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +36,21 @@ mod tests;
 use crate::theme::Palette;
 use egui::Ui;
 use model::{ElementEvent, ElementSpec, TabMeta, limits};
+
+/// Allocates a monotonically increasing client mutation identifier scoped to an element.
+pub(crate) fn next_mutation_id(ui: &Ui, scope: &str) -> String {
+    let counter_id = ui.make_persistent_id(("el_client_mutation_seq", scope));
+    let seq = ui.ctx().data_mut(|d| {
+        let next = d.get_temp::<u64>(counter_id).unwrap_or(0).saturating_add(1);
+        d.insert_temp(counter_id, next);
+        next
+    });
+    if scope.is_empty() {
+        format!("mut-{seq}")
+    } else {
+        format!("mut-{scope}-{seq}")
+    }
+}
 
 /// Renders any unified [`ElementSpec`] with a strict maximum recursion depth cap.
 pub fn render_element(ui: &mut Ui, p: &Palette, spec: &ElementSpec) -> ElementEvent {
@@ -79,6 +104,16 @@ fn render_element_depth(
             structural::show_diff_strip(ui, p, s);
             ElementEvent::None
         }
+        ElementSpec::SegmentedProgress(s) => segmented_progress::show(ui, p, s),
+        ElementSpec::StatusGrid(s) => status_grid::show(ui, p, s),
+        ElementSpec::StreamFeed(s) => stream_feed::show(ui, p, s),
+        ElementSpec::ChecklistTree(s) => checklist_tree::show(ui, p, s),
+        ElementSpec::ActionBar(s) => action_bar::show(ui, p, s),
+        ElementSpec::ControlForm(s) => control_form::show(ui, p, s),
+        ElementSpec::CommandPreview(s) => command_preview::show(ui, p, s),
+        ElementSpec::SecretField(s) => vault::show_secret_field(ui, p, s),
+        ElementSpec::CountdownCode(s) => vault::show_countdown_code(ui, p, s),
+        ElementSpec::BadgeRow(s) => vault::show_badge_row(ui, p, s),
         ElementSpec::Split { ratio, left, right } => structural::show_split(
             ui,
             *ratio,
