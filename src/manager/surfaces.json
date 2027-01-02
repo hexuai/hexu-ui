@@ -433,6 +433,7 @@
       "copy_id": "Copies to the clipboard. Manager reads the value itself.",
       "copy_branch": "Copies to the clipboard. Manager reads the value itself.",
       "open_dir": "Starts another program on this computer.",
+      "open_host_workspace": "The user chooses which computer the window is at.",
       "hovered": "Changes only what this list or menu shows."
     },
     "ui/sidebar::ToolMenuAction": {

@@ -14,7 +14,7 @@ mod explorer;
 pub(crate) mod files;
 mod forwarding;
 mod history;
-mod index;
+pub(crate) mod index;
 mod permissions;
 mod plugins;
 pub(crate) mod plugin_storage;
@@ -35,7 +35,7 @@ mod file_tabs;
 pub(crate) use file_tabs::{FileTab, FileTabs};
 mod timeline;
 mod voice;
-mod workspaces;
+pub(crate) mod workspaces;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -1416,6 +1416,7 @@ impl AppState {
                 if self.agents.contains_key(&agent_id) {
                     self.pending_deep_link = None;
                     self.command_center.open = false;
+                    self.finish_host_switch();
                     self.select_agent(agent_id);
                 } else if agents_listed {
                     self.pending_deep_link = None;
@@ -1426,6 +1427,7 @@ impl AppState {
                 if self.workspaces.contains_key(&workspace_id) {
                     self.pending_deep_link = None;
                     self.command_center.open = false;
+                    self.finish_host_switch();
                     self.select_workspace(workspace_id);
                 } else if workspaces_listed {
                     self.pending_deep_link = None;
@@ -1434,6 +1436,11 @@ impl AppState {
             }
             _ => {}
         }
+    }
+
+    /// Takes away the toast of a switch once the page that it was for opens.
+    fn finish_host_switch(&mut self) {
+        self.toast.take_if(|toast| toast.kind == crate::toast::Kind::Working && toast.title.starts_with("Switching to "));
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
@@ -1469,6 +1476,9 @@ impl AppState {
             }
             self.directories.prompt = None;
             self.directories.password.clear();
+        }
+        if url != self.daemon_url {
+            self.keep_directory();
         }
         self.keep_layout();
         let shown = self.selected_agent_id.clone();

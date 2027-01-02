@@ -1417,6 +1417,8 @@ esac
         const EXCLUDED_APP_CONFIG_KEYS: &[(&str, &str)] = &[
             ("hosts", "Contains saved host passwords/endpoints; use manager_system_action hosts/switch_host"),
             ("daemonUrl", "Active transport endpoint; switch via saved hosts"),
+            ("sidebar.allHosts", "The user chooses which computers the sidebar lists"),
+            ("sidebar.hiddenHosts", "The user chooses which computers the sidebar lists"),
             ("interfacePresetCustom", "Internal state of the Interface preset selector"),
             ("setupPending", "Internal first-run wizard state"),
             ("setupCalm", "Internal first-run wizard choice"),
