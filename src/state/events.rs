@@ -1054,6 +1054,7 @@ impl AppState {
                     if let Some(pid) = removed_project_id {
                         self.empty_projects.retain(|p| p.project_id != pid);
                         self.projects.remove(&pid);
+                        self.project_order.forget(&pid);
                     }
                     if self.selected_workspace_id.as_deref() == Some(id.as_str()) {
                         self.selected_workspace_id = None;
@@ -2523,6 +2524,7 @@ impl AppState {
                 }
                 DaemonEvent::ProjectRemoved(project_id) => {
                     self.projects.remove(&project_id);
+                    self.project_order.forget(&project_id);
                     self.project_by_root.retain(|_, existing| existing != &project_id);
                     if let Some((old_uri, _)) = self.project_icons.remove(&project_id) {
                         ctx.forget_image(&old_uri);

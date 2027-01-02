@@ -65,6 +65,14 @@ All 28 `ShortcutAction` bindings are customizable in **Settings > Keyboard short
 
 ## Core UI subsystems
 
+### Sidebar project order
+
+Choose **Group and sort > Project** in the Workspaces sidebar. Drag a project header or a single-workspace project row to move the whole project. You can also focus the row and press `Alt+Up` or `Alt+Down`, or right-click it and choose **Move project up** or **Move project down**.
+
+- **Pin project** puts the project above unpinned projects. Individually pinned workspaces keep their separate section and order.
+- With **Nest projects** enabled, moves stay among siblings. Pinning a nested project brings it to the top level until you unpin it.
+- Hexu saves the layout locally for each host. **Group and sort > Reset project order** restores alphabetical order within each group and keeps your pins.
+
 ### Reusable UI Element & Scientific Visualization Library (`hexu.ui.elements@1`)
 
 `src/ui/elements/` provides a shared declarative widget and scientific visualization layer reused by Plugin AOT (`src/plugin_aot.rs`), Visual Ask (`src/ui/visual_ask/`), and native screens:

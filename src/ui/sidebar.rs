@@ -1,6 +1,7 @@
 mod footer;
 #[cfg(not(target_arch = "wasm32"))]
 mod hosts;
+mod reorder;
 mod themes;
 pub(super) mod tools;
 
@@ -102,6 +103,8 @@ struct ListActions {
     archive_agent: Option<String>,
     toggle_pin_workspace: Option<String>,
     reorder_pin: Option<(String, String, bool)>,
+    toggle_pin_project: Option<String>,
+    reorder_project: Option<(String, String, bool)>,
     toggle_pin_agent: Option<String>,
     toggle_group: Option<String>,
     copy_dir: Option<String>,
@@ -2712,6 +2715,13 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 }
             }
             menu_separator(ui, p);
+            if state.sidebar_grouping == SidebarGrouping::ByProject && !state.project_order.manual.is_empty() {
+                let reset = MenuRow { label: "Reset project order", ..Default::default() };
+                if menu_row(ui, p, reset).clicked() {
+                    state.project_order.manual.clear();
+                    project_order_changed(ui.ctx(), state, tree);
+                }
+            }
             let nested_row = MenuRow {
                 label: "Nest projects",
                 selected: state.use_builtin_nested_workspaces(),
@@ -2956,34 +2966,39 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
-struct PinnedPress {
-    id: egui::Id,
-    row: usize,
-    start_y: f32,
-    dragging: bool,
+fn project_order_changed(ctx: &egui::Context, state: &mut AppState, tree: &mut SidebarTree) {
+    tree.mark_dirty();
+    state.workspaces_version = state.workspaces_version.wrapping_add(1);
+    state.changes.pane(Pane::Sidebar);
+    ctx.request_repaint();
 }
 
-struct PinnedRow<'a> {
-    press_id: egui::Id,
-    row: usize,
-    dragging: bool,
-    suppress_click: bool,
-    previous: Option<&'a str>,
-    next: Option<&'a str>,
-}
-
-fn workspace_row_id(row: &SidebarRow) -> Option<&str> {
-    match &row.kind {
-        SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id),
-        _ => None,
+fn project_order_menu(ui: &mut Ui, p: &Palette, project: &reorder::Row<'_>, actions: &mut ListActions) {
+    let Some(key) = project.project() else { return };
+    let pinned = project.pinned_project();
+    let pin = MenuRow {
+        icon: Some(if pinned { Icon::PinOff } else { Icon::Pin }),
+        label: if pinned { "Unpin project" } else { "Pin project" },
+        ..Default::default()
+    };
+    if menu_row(ui, p, pin).clicked() {
+        actions.toggle_pin_project = Some(key.to_owned());
+    }
+    for (anchor, after, icon, label) in [
+        (project.previous, false, Icon::ArrowUp, "Move project up"),
+        (project.next, true, Icon::ArrowDown, "Move project down"),
+    ] {
+        if let Some(anchor) = anchor
+            && menu_row(ui, p, MenuRow { icon: Some(icon), label, ..Default::default() }).clicked()
+        {
+            actions.reorder_project = Some((key.to_owned(), anchor.to_owned(), after));
+        }
     }
 }
 
-fn pinned_drop_gap(layout: &crate::sidebar_tree::SidebarLayout, y: f32) -> usize {
-    layout.pinned_workspace_rows.partition_point(|&row| {
-        y >= (layout.row_tops[row] + layout.row_bottoms[row]) * 0.5
-    })
+fn paint_project_pin(ui: &Ui, p: &Palette, right: &mut f32, y: f32) {
+    paint_icon(ui, Icon::Pin, Pos2::new(*right - 7.0, y), 13.0, p.accent_bright);
+    *right -= 18.0;
 }
 
 /// Renders visible rows (variable heights due to group gaps).
@@ -3069,7 +3084,7 @@ fn show_list(
     } else {
         Vec::new()
     };
-    let (rows, layout) = tree.rows_and_layout(row_h, header_h, row_spacing, group_gap, tail_pad);
+    let (rows, layout, order) = tree.rows_and_layout(row_h, header_h, row_spacing, group_gap, tail_pad);
     let total = layout.total;
 
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -3089,55 +3104,7 @@ fn show_list(
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();
-            let pins = &layout.pinned_workspace_rows;
-            let press_id = ui.scope_id().with(("pinned_workspace_press", &state.daemon_url));
-            let mut dragged_row = None;
-            let mut drop_line = None;
-            // Pointer input already wakes the retained pane while a button is down.
-            if pins.len() > 1
-                && let Some(press) = ui.data(|d| d.get_temp::<PinnedPress>(press_id))
-            {
-                let (position, down, released, cancel) = ui.input(|input| (
-                    input.pointer.interact_pos(),
-                    input.pointer.primary_down(),
-                    input.pointer.primary_released(),
-                    !input.focused || input.key_pressed(egui::Key::Escape),
-                ));
-                if !cancel
-                    && let Some(position) = position
-                    && let Ok(source) = pins.binary_search(&press.row)
-                    && let Some(id) = workspace_row_id(&rows[press.row])
-                    && press.id == ui.scope_id().with(("ws", id))
-                {
-                    let dragging = press.dragging || (position.y - press.start_y).abs() >= 5.0;
-                    if dragging {
-                        let gap = pinned_drop_gap(layout, position.y - origin.y);
-                        let after = gap == pins.len();
-                        let anchor = pins[gap.min(pins.len() - 1)];
-                        if released && gap != source && gap != source + 1
-                            && let Some(anchor) = workspace_row_id(&rows[anchor])
-                        {
-                            actions.reorder_pin = Some((id.to_owned(), anchor.to_owned(), after));
-                        } else if down {
-                            let y = if after {
-                                layout.pinned_section_bottom
-                            } else {
-                                layout.row_tops[anchor]
-                            };
-                            drop_line = Some(origin.y + y);
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                        }
-                        dragged_row = Some((press.row, down));
-                    }
-                    if down && dragging && !press.dragging {
-                        ui.data_mut(|d| d.insert_temp(press_id, PinnedPress { dragging, ..press }));
-                    }
-                }
-                if !down || cancel {
-                    ui.data_mut(|d| d.remove::<PinnedPress>(press_id));
-                }
-            }
-            let mut pin = pins.partition_point(|&row| row < first);
+            let drag = reorder::Drag::read(ui, &state.daemon_url, rows, layout, order, origin.y, actions);
             for i in first..rows.len() {
                 let y = layout.row_tops[i];
                 if y > viewport.bottom() {
@@ -3149,20 +3116,7 @@ fn show_list(
                     Pos2::new(origin.x, origin.y + y),
                     Vec2::new(width, h),
                 );
-                let pinned = if pins.get(pin) == Some(&i) && pins.len() > 1 {
-                    let pinned = PinnedRow {
-                        press_id,
-                        row: i,
-                        dragging: dragged_row == Some((i, true)),
-                        suppress_click: dragged_row == Some((i, false)),
-                        previous: pin.checked_sub(1).and_then(|j| workspace_row_id(&rows[pins[j]])),
-                        next: pins.get(pin + 1).and_then(|&j| workspace_row_id(&rows[j])),
-                    };
-                    pin += 1;
-                    Some(pinned)
-                } else {
-                    None
-                };
+                let reorder = drag.row(rows, order, i);
                 let before = pill.place();
                 let key = row_key(row);
                 // The selected row carries the pill, and what is under the pointer is loaded.
@@ -3183,9 +3137,11 @@ fn show_list(
                     row.kind.hash(&mut look);
                     jump.hash(&mut look);
                     lines.hash(&mut look);
-                    if let Some(pinned) = &pinned {
-                        true.hash(&mut look);
-                        pinned.dragging.hash(&mut look);
+                    if let Some(row) = &reorder {
+                        row.project().hash(&mut look);
+                        row.pinned_project().hash(&mut look);
+                        row.movable().hash(&mut look);
+                        row.dragging.hash(&mut look);
                     }
                     let is_changed = match &row.kind {
                         SidebarRowKind::GroupHeader { collapse_key, .. } => {
@@ -3213,7 +3169,7 @@ fn show_list(
                         ..Part::new(Pane::Sidebar, key)
                     };
                     pane::slot(ui, part, || {
-                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, pinned, actions);
+                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, reorder, actions);
                     });
                 });
                 if pill.place() != before {
@@ -3221,7 +3177,7 @@ fn show_list(
                     lit = pill.place();
                 }
             }
-            if let Some(y) = drop_line {
+            if let Some(y) = drag.line {
                 let scale = ui.pixels_per_point();
                 let y = (y * scale).round() / scale;
                 ui.painter().rect_filled(
@@ -3318,6 +3274,17 @@ fn apply_actions(
         state.ask_to_archive_agent(id);
         tree.mark_dirty();
     }
+    if let Some(key) = actions.toggle_pin_project {
+        if !state.project_order.pinned.remove(&key) {
+            state.project_order.pinned.insert(key);
+        }
+        project_order_changed(ctx, state, tree);
+    }
+    if let Some((key, anchor, after)) = actions.reorder_project
+        && SidebarTree::move_project(state, &key, &anchor, after)
+    {
+        project_order_changed(ctx, state, tree);
+    }
     if let Some((id, anchor, after)) = actions.reorder_pin
         && state.reorder_pinned_workspace(&id, &anchor, after)
     {
@@ -3395,7 +3362,7 @@ fn draw_row(
     p: &Palette,
     pill: &Pill,
     lines: u32,
-    reorder: Option<PinnedRow<'_>>,
+    reorder: Option<reorder::Row<'_>>,
     actions: &mut ListActions,
 ) {
     match &row.kind {
@@ -3413,11 +3380,18 @@ fn draw_row(
             let compact = density == DensityPreset::Compact;
             let row_spacing = density.sidebar_row_spacing();
             let id = ui.scope_id().with(("group", collapse_key));
-            let resp = ui.interact(slot, id, Sense::click());
+            let movable = reorder.as_ref().is_some_and(reorder::Row::movable);
+            let resp = ui.interact(slot, id, reorder.as_ref().map_or(Sense::click(), |row| row.sense(ui)));
+            if let Some(row) = &reorder {
+                row.interact(ui, &resp, collapse_key, actions);
+            }
             crate::render_cache::record_widget(&resp);
             let hot = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
             paint_row_fill(ui, p, pill, id, slot, false, hot, compact);
             let cy = slot.center().y;
+            if let Some(row) = &reorder {
+                row.paint(ui, &resp, p, compact);
+            }
             paint_tree_guides(ui, slot, cy, *depth, row_spacing, lines, p);
 
             let indent = f32::from(*depth) * INDENT_STEP;
@@ -3435,6 +3409,7 @@ fn draw_row(
                 left = slot.left() + TEXT_COLUMN_X + indent;
             }
             let mut right = slot.right() - TRAILING_X - 8.0;
+            let pinned = reorder.as_ref().is_some_and(reorder::Row::pinned_project);
             if hot && let Some(dir) = project_root {
                 let plus_at = Pos2::new(
                     slot.right() - ROW_INSET_X - if compact { 11.0 } else { 14.0 },
@@ -3445,6 +3420,15 @@ fn draw_row(
                     actions.new_workspace_in_dir = Some(dir.clone());
                 }
                 right = slot.right() - ROW_INSET_X - if compact { 22.0 } else { 28.0 };
+                if reorder.is_some() {
+                    let (icon, tip) = if pinned { (Icon::PinOff, "Unpin project") } else { (Icon::Pin, "Pin project") };
+                    let step = if compact { 22.0 } else { 28.0 };
+                    let pin_at = plus_at - Vec2::new(step, 0.0);
+                    if row_action_button(icon, tip, compact).show_at(ui, p, pin_at, id.with("pin_project")).clicked() {
+                        actions.toggle_pin_project = Some(collapse_key.clone());
+                    }
+                    right -= step;
+                }
             } else {
                 right -= paint_trailing_text(ui, p, slot, cy, count_label);
                 let busy_sum: f32 = group_busy
@@ -3455,6 +3439,9 @@ fn draw_row(
                     let cores = state.processes.snapshot.cores;
                     right -= paint_cpu_use(ui, p, right, cy, busy_sum, cores) + 6.0;
                 }
+            }
+            if pinned && !(hot && project_root.is_some()) {
+                paint_project_pin(ui, p, &mut right, cy);
             }
             let tint = if hot { p.foreground } else { p.foreground_muted };
             let label_w = fit::paint_text(
@@ -3481,11 +3468,16 @@ fn draw_row(
                 egui::WidgetInfo::labeled(
                     egui::Role::DisclosureTriangle,
                     ui.is_enabled(),
-                    label,
+                    format!("{label}{}{}", if pinned { ", pinned project" } else { "" },
+                        if movable { ". Alt Up or Alt Down to reorder" } else { "" }),
                 )
             });
-            if let Some(dir) = project_root {
+            if project_root.is_some() || reorder.is_some() {
                 context_menu(&resp, |ui| {
+                    if let Some(project) = &reorder {
+                        project_order_menu(ui, p, project, actions);
+                    }
+                    let Some(dir) = project_root else { return };
                     let new_row = MenuRow { icon: Some(Icon::Plus), label: "New workspace", ..Default::default() };
                     if menu_row(ui, p, new_row).clicked() {
                         actions.new_workspace_in_dir = Some(dir.clone());
@@ -3510,10 +3502,13 @@ fn draw_row(
                     }
                 });
             }
-            if actions.new_workspace_in_dir.is_none() {
+            if actions.new_workspace_in_dir.is_none() && actions.toggle_pin_project.is_none() {
                 flow::opens(&resp);
             }
-            if resp.clicked() && actions.new_workspace_in_dir.is_none() {
+            if resp.clicked() && actions.new_workspace_in_dir.is_none()
+                && actions.toggle_pin_project.is_none()
+                && !reorder.as_ref().is_some_and(|row| row.suppress_click)
+            {
                 actions.toggle_group = Some(collapse_key.clone());
             }
         }
@@ -3641,7 +3636,7 @@ fn draw_workspace_row(
     p: &Palette,
     pill: &Pill,
     lines: u32,
-    reorder: Option<PinnedRow<'_>>,
+    reorder: Option<reorder::Row<'_>>,
     actions: &mut ListActions,
 ) {
     let SidebarRowKind::Workspace {
@@ -3667,38 +3662,11 @@ fn draw_workspace_row(
         return;
     };
     let id = ui.scope_id().with(("ws", workspace_id));
-    let sense = if reorder.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let movable = reorder.as_ref().is_some_and(reorder::Row::movable);
+    let sense = reorder.as_ref().map_or(Sense::click(), |row| row.sense(ui));
     let resp = ui.interact(slot, id, sense);
-    if let Some(reorder) = &reorder {
-        if resp.is_pointer_button_down_on()
-            && let Some(start) = ui.input(|input| {
-                if input.pointer.button_pressed(egui::PointerButton::Primary) {
-                    input.pointer.press_origin()
-                } else {
-                    None
-                }
-            })
-        {
-            resp.request_focus();
-            ui.data_mut(|d| d.insert_temp(reorder.press_id, PinnedPress {
-                id, row: reorder.row, start_y: start.y, dragging: false,
-            }));
-        }
-        if resp.has_focus() {
-            let alt = egui::Modifiers::ALT;
-            let target = ui.input_mut(|input| {
-                if input.consume_key(alt, egui::Key::ArrowUp) {
-                    reorder.previous.map(|id| (id, false))
-                } else if input.consume_key(alt, egui::Key::ArrowDown) {
-                    reorder.next.map(|id| (id, true))
-                } else {
-                    None
-                }
-            });
-            if let Some((target, after)) = target {
-                actions.reorder_pin = Some((workspace_id.clone(), target.to_owned(), after));
-            }
-        }
+    if let Some(row) = &reorder {
+        row.interact(ui, &resp, row.project().unwrap_or(workspace_id), actions);
     }
     crate::render_cache::record_widget(&resp);
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
@@ -3730,20 +3698,8 @@ fn draw_workspace_row(
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
 
-    if reorder.as_ref().is_some_and(|row| row.dragging) {
-        ui.painter().rect_filled(
-            slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
-            CornerRadius::same(if compact { 5 } else { 6 }),
-            p.accent_bright.gamma_multiply(0.16),
-        );
-    }
-    if reorder.is_some() && resp.has_focus() {
-        ui.painter().rect_stroke(
-            slot.shrink2(Vec2::new(ROW_INSET_X, 1.0)),
-            CornerRadius::same(if compact { 5 } else { 6 }),
-            Stroke::new(1.0, p.accent_bright),
-            egui::StrokeKind::Inside,
-        );
+    if let Some(row) = &reorder {
+        row.paint(ui, &resp, p, compact);
     }
 
     let two_line = density.is_two_line_sidebar() && !meta.is_empty();
@@ -3901,6 +3857,10 @@ fn draw_workspace_row(
         }
     }
 
+    let pinned_project = reorder.as_ref().is_some_and(reorder::Row::pinned_project);
+    if pinned_project {
+        paint_project_pin(ui, p, &mut right, title_y);
+    }
     let left = slot.left() + TEXT_COLUMN_X + indent;
     let unread = matches!(status, AgentStatus::NeedsInput | AgentStatus::Unread);
     let weight = if unread || is_active_ws {
@@ -3942,8 +3902,13 @@ fn draw_workspace_row(
         if waiting_on > 0 {
             label.push_str(&format!(", waiting for {waiting_on}"));
         }
-        if reorder.is_some() {
-            label.push_str(", pinned workspace. Alt Up or Alt Down to reorder");
+        if pinned_project {
+            label.push_str(", pinned project");
+        } else if *pinned {
+            label.push_str(", pinned workspace");
+        }
+        if movable {
+            label.push_str(". Alt Up or Alt Down to reorder");
         }
         egui::WidgetInfo::selected(role, ui.is_enabled(), selected, label)
     });
@@ -3983,6 +3948,9 @@ fn draw_workspace_row(
             _ => {}
         }
         // Without a header, the project's own actions are here.
+        if let Some(row) = &reorder {
+            project_order_menu(ui, p, row, actions);
+        }
         let project = project_root.as_ref().zip(ws.project_id.as_ref());
         match project {
             Some((dir, project_id)) => {
@@ -5280,6 +5248,67 @@ mod tests {
         assert_host_row(&state, &host, "relay · Online", state.palette.status_success);
         state.host_presence.insert("remote".into(), HostStatus::Offline);
         assert_host_row(&state, &host, "relay · Offline", state.palette.status_danger);
+    }
+
+    #[test]
+    fn project_rows_drag_move_by_keyboard_and_pin_from_either_menu() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.sidebar_grouping = SidebarGrouping::ByProject;
+        state.config.animate_interface = false;
+        state.config.sidebar_show_agents = false;
+        for (project, name) in [("Alpine", "Main"), ("Alpine", "Dev"), ("Birch", "Main"), ("Cedar", "Main")] {
+            let ws = crate::protocol::WorkspaceDescriptor {
+                id: format!("{project}/{name}"),
+                name: name.into(),
+                project_id: Some(project.into()),
+                project_display_name: Some(project.into()),
+                project_root_path: Some(format!("/tmp/{project}")),
+                ..Default::default()
+            };
+            state.workspaces.insert(ws.id.clone(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        let mut time = 0.0;
+        let mut frame = |state: &mut AppState, events| sidebar_menu_frame(&ctx, state, &mut time, 1200.0, events);
+        let at = |texts: &[(String, Rect)], title: &str| {
+            texts.iter().rev().find(|(text, _)| text == title)
+                .unwrap_or_else(|| panic!("missing {title} in {texts:?}")).1.center()
+        };
+        frame(&mut state, vec![]);
+        let before = frame(&mut state, vec![]);
+        let [over, down, _] = pointer_click(at(&before, "Alpine"), egui::PointerButton::Primary);
+        let below = at(&before, "Cedar") + Vec2::new(0.0, 12.0);
+        let [moved, _, up] = pointer_click(below, egui::PointerButton::Primary);
+        frame(&mut state, vec![over, down]);
+        frame(&mut state, vec![moved]);
+        frame(&mut state, vec![up]);
+        assert_eq!(state.project_order.manual, ["prj:Birch", "prj:Cedar", "prj:Alpine"]);
+        assert!(!state.collapsed_groups.contains("prj:Alpine"));
+        frame(&mut state, vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        }]);
+        assert_eq!(state.project_order.manual, ["prj:Birch", "prj:Alpine", "prj:Cedar"]);
+        for (name, action) in [("Cedar", "Pin project"), ("Cedar", "Unpin project"), ("Alpine", "Pin project")] {
+            frame(&mut state, vec![]);
+            let rows = frame(&mut state, vec![]);
+            for event in pointer_click(at(&rows, name), egui::PointerButton::Secondary) {
+                frame(&mut state, vec![event]);
+            }
+            let menu = frame(&mut state, vec![]);
+            if name == "Cedar" {
+                assert!(menu.iter().any(|(title, _)| title == "Pin workspace"));
+            }
+            for event in pointer_click(at(&menu, action), egui::PointerButton::Primary) {
+                frame(&mut state, vec![event]);
+            }
+            let rows = frame(&mut state, vec![]);
+            assert_eq!(at(&rows, name).y < at(&rows, "Birch").y, action == "Pin project");
+            assert!(state.pinned_workspace_ids().is_empty());
+        }
     }
 
     #[test]
