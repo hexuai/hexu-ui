@@ -5,7 +5,7 @@ use super::daybreak::{
 use super::plugins::{aot_select_tooltip, parse_max_percent, parse_trailing_percent};
 use super::usage::{account_gauge, account_tooltip, api_session_metrics, show_api_session_summary};
 use super::{
-    Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_pills,
+    Pill, USAGE_PANEL_WIDTH, account_detail, current_usage, daybreak_pill, fit_account_pill,
     model_usage_row_height, options_menu_pill, permission_mode_menu_rows,
     permission_mode_menu_width, permission_mode_pill, picker_summary, quota_gauge,
     show_model_usage_submenu, show_options_menu, show_subscription_usage_card, usage_tone,
@@ -49,6 +49,7 @@ pub(super) struct AgentSettings<'a> {
     pub(super) subscriptions: &'a crate::plugins::SubscriptionsStateView,
     pub(super) route: Option<&'a crate::plugins::AgentRoute>,
     pub(super) refreshing_usage: bool,
+    pub(super) show_all_limits: bool,
     pub(super) session_metrics: &'a [crate::protocol::AgentMetric],
     pub(super) follows_default: bool,
     pub(super) daybreak: Option<DaybreakState<'a>>,
@@ -274,12 +275,12 @@ pub(super) fn show_agent_settings(
     let active_api = account.filter(|a| a.is_api() && agent.account == Some(a.id.as_str()));
     let active_sub = account.copied().filter(|a| !a.is_api());
     let used = active_sub.and_then(current_usage);
+    let running = agent
+        .route
+        .and_then(|r| r.pending_account_id.as_deref())
+        .and_then(|id| agent.accounts.iter().find(|a| a.id == id));
     let account_at = (!agent.accounts.is_empty()).then(|| {
         let base = account.map_or("Account", |a| a.label.as_str());
-        let running = agent
-            .route
-            .and_then(|r| r.pending_account_id.as_deref())
-            .and_then(|id| agent.accounts.iter().find(|a| a.id == id));
         let text = match used {
             _ if running.is_some() => std::borrow::Cow::Owned(format!("{} → {base}", running.unwrap().label)),
             Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}% used")),
@@ -352,7 +353,8 @@ pub(super) fn show_agent_settings(
         pills.len() - 1
     });
 
-    let widths = fit_pills(ui, &pills);
+    let limits_of = active_sub.filter(|_| agent.show_all_limits && running.is_none());
+    let (widths, account_colors) = fit_account_pill(ui, p, &mut pills, account_at, limits_of);
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,
@@ -452,6 +454,7 @@ pub(super) fn show_agent_settings(
     }
     if let Some(i) = account_at {
         let mut account_style = style(i);
+        account_style.colors = &account_colors;
         let account_popup_id = ui.make_persistent_id("composer_account");
         let movable = agent.route.is_none_or(|r| r.movable);
         let stays = !movable && account.is_some_and(|a| matches!(a.family.as_str(), "grok" | "muse"));
@@ -782,6 +785,7 @@ mod tests {
                 subscriptions: &Default::default(),
                 route: None,
                 refreshing_usage: false,
+                show_all_limits: false,
                 session_metrics: &[],
                 follows_default: true,
                 daybreak,
@@ -860,6 +864,7 @@ mod tests {
                 subscriptions: &Default::default(),
                 route: None,
                 refreshing_usage: false,
+                show_all_limits: false,
                 session_metrics: &[],
                 follows_default: true,
                 daybreak: Some(db),
@@ -992,6 +997,7 @@ mod tests {
                 subscriptions: &Default::default(),
                 route: None,
                 refreshing_usage: false,
+                show_all_limits: false,
                 session_metrics: &[],
                 follows_default: true,
                 daybreak: Some(db),
@@ -1116,6 +1122,7 @@ mod tests {
                 subscriptions: &Default::default(),
                 route: None,
                 refreshing_usage: false,
+                show_all_limits: false,
                 session_metrics: &[],
                 follows_default: true,
                 daybreak,
@@ -1226,6 +1233,7 @@ mod tests {
             subscriptions: &Default::default(),
             route: None,
             refreshing_usage: false,
+            show_all_limits: false,
             session_metrics: &[],
             follows_default: false,
             daybreak: None,
@@ -1249,5 +1257,77 @@ mod tests {
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let rows: Vec<_> = rows.into_iter().map(|(_, text)| text).collect();
         assert_eq!(rows, ["Claude", "Grok Build", "-", "Antigravity Cloud", "Grok Build Cloud"]);
+    }
+
+    #[test]
+    fn account_pill_lists_all_limits_then_the_highest_then_only_its_ring() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let p = &state.palette;
+        let account: SubscriptionAccount = serde_json::from_value(serde_json::json!({
+            "id": "a", "family": "codex", "label": "Work", "status": "ready", "isDefault": true,
+            "usage": {"windows": [{"id": "five_hour", "usedPercent": 12}, {"id": "seven_day", "usedPercent": 40}]}
+        })).unwrap();
+        let other = SubscriptionAccount { id: "b".into(), label: "Home".into(), ..account.clone() };
+        let switching = crate::plugins::AgentRoute { pending_account_id: Some("b".into()), ..Default::default() };
+        let modes = vec![AgentMode { id: "default".into(), label: "Ask first".into(), ..Default::default() }];
+        let render = |width: f32, show_all_limits, route| {
+            let settings = AgentSettings {
+                provider: "codex",
+                live_provider: "codex",
+                providers: &[],
+                can_switch: false,
+                staged: false,
+                entry: None,
+                model: Some("gpt-5.3-codex"),
+                thinking: None,
+                modes: &modes,
+                mode: Some("default"),
+                option_controls: &[],
+                option_values: &serde_json::Map::new(),
+                accounts: &[&account, &other],
+                account: Some("a"),
+                subscriptions: &Default::default(),
+                route,
+                refreshing_usage: false,
+                show_all_limits,
+                session_metrics: &[],
+                follows_default: true,
+                daybreak: None,
+                model_slot: &[],
+                aot_selects: &[],
+                microvm: None,
+            };
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_max_width(width);
+                    show_agent_settings(
+                        ui, p, &settings, None, &mut None, &mut None, &mut None, &mut None, &mut None, &mut None,
+                        &mut None, &mut false, &mut None,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            let texts: Vec<String> = output.shapes.iter().filter_map(|item| match &item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()).filter(|text| !text.is_empty()),
+                _ => None,
+            }).collect();
+            texts
+        };
+        let wide = render(720.0, false, None);
+        assert_eq!(wide[1..], ["Ask first", "Work · 40% used"]);
+        assert_eq!(render(720.0, true, None)[1..], ["Ask first", "Work 5h 12% | 7d 40%"]);
+        assert_eq!(render(720.0, true, Some(&switching))[1..], ["Ask first", "Home → Work"]);
+
+        // Narrower and narrower, the account gives way first, and no figure is ever cut.
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        for width in (200..720).rev().step_by(4) {
+            let texts = render(width as f32, true, None);
+            if seen.last() != Some(&texts) {
+                seen.push(texts);
+            }
+        }
+        assert_eq!(seen[0][1..], ["Ask first", "Work 5h 12% | 7d 40%"]);
+        assert_eq!(seen[1][1..], ["Ask first", "Work 7d 40%"]);
+        assert_eq!(seen[2][1..], ["Ask first"]);
     }
 }

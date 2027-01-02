@@ -452,6 +452,9 @@ impl AppState {
                 match output {
                     Ok(reply) if reply[success] == true => {
                         self.rename_drafts.remove(&target);
+                        if let RenameTarget::Project(id) = &target {
+                            self.take_project_name(id, &name);
+                        }
                     }
                     Ok(_) => self.show_toast(Toast::failed(title).detail("The daemon refused the name")),
                     Err(reason) => self.show_toast(Toast::failed(title).detail(reason)),
@@ -470,6 +473,12 @@ impl AppState {
                     });
                 }
                 Err(reason) => self.show_toast(Toast::failed("Agent not reloaded").detail(reason)),
+            },
+            Ask::MoveAgent { agent_id, .. } => match output {
+                // A split shows it next to the tabs it left.
+                Ok(_) if self.agents.contains_key(&agent_id) => self.unsplit_all(Some(agent_id)),
+                Ok(_) => {}
+                Err(reason) => self.show_toast(Toast::failed("Agent not moved").detail(reason)),
             },
             // The daemon sends the new status of the workspace by itself.
             Ask::MarkWorkspaceRead { .. } => {
@@ -534,24 +543,7 @@ impl AppState {
             Ask::BugTriageRenameProject { project_id, name } => {
                 let result = match output {
                     Ok(reply) if reply.get("accepted") == Some(&Value::Bool(true)) => {
-                        if let Some(project) = self.projects.get_mut(&project_id) {
-                            project.project_custom_name = Some(name.clone());
-                        }
-                        if let Some(project) = self
-                            .empty_projects
-                            .iter_mut()
-                            .find(|project| project.project_id == project_id)
-                        {
-                            project.project_custom_name = Some(name.clone());
-                        }
-                        for workspace in self
-                            .workspaces
-                            .values_mut()
-                            .filter(|ws| ws.project_id.as_deref() == Some(project_id.as_str()))
-                        {
-                            workspace.project_custom_name = Some(name.clone());
-                        }
-                        self.sidebar_tree.mark_dirty();
+                        self.take_project_name(&project_id, &name);
                         Ok(())
                     }
                     Ok(reply) => Err(reply
@@ -644,6 +636,18 @@ impl AppState {
         self.daemon_db_compact.mode = Some(mode);
         self.daemon_db_compact.last_result = None;
         self.ask(Ask::CompactDaemonDatabase { mode });
+    }
+
+    /// Shows the new name of a project in all places that hold it.
+    fn take_project_name(&mut self, project_id: &str, name: &str) {
+        let listed = self.empty_projects.iter_mut().find(|project| project.project_id == project_id);
+        for project in self.projects.get_mut(project_id).into_iter().chain(listed) {
+            project.project_custom_name = Some(name.to_owned());
+        }
+        for workspace in self.workspaces.values_mut().filter(|ws| ws.project_id.as_deref() == Some(project_id)) {
+            workspace.project_custom_name = Some(name.to_owned());
+        }
+        self.sidebar_tree.mark_dirty();
     }
 
     pub fn rename(&mut self, target: RenameTarget, name: String) {
@@ -772,6 +776,7 @@ impl AppState {
                     mode_id: setting("modeId"),
                     thinking_option_id: setting("thinkingOptionId"),
                     provider_options,
+                    own_options: true,
                 },
             );
         }

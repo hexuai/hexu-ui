@@ -2,7 +2,7 @@ use super::MAX_CLOSED_TABS;
 use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
 use crate::config::AppConfig;
 use crate::protocol::{AgentSnapshot, ServerInfo, WorkspaceDescriptor};
-use crate::state::{AgentEntry, AppState, ConnectionState, OnAgents};
+use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState, OnAgents};
 use crate::tabs_layout::{SplitAxis, SplitDropZone};
 use crate::theme::ThemeKind;
 use std::collections::HashSet;
@@ -639,4 +639,120 @@ fn a_dropped_tab_is_on_screen_once() {
     let here = state.split_layout.as_ref().and_then(|layout| layout.pane_for_agent("a1")).unwrap_or(first);
     state.drop_tab_into_split("a1".into(), Some(here), SplitDropZone::Right);
     assert_eq!(shown(&state), ["a1", "a2", "a3"]);
+}
+
+/// Agents `a` and `b` side by side in the workspace `old`, in one tab group, with a message typed for `a`.
+fn two_agents_in_a_split() -> (AppState, crossbeam_channel::Sender<DaemonEvent>) {
+    let (cmd_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::HexuDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    for id in ["a", "b"] {
+        events.send(DaemonEvent::AgentUpsert(agent_in(id, "old"), None)).unwrap();
+    }
+    state.drain_daemon_events(&egui::Context::default());
+    state.select_agent("a".into());
+    state.set_workspace_tab_order(vec!["b".into(), "a".into()]);
+    let group = state.create_tab_group(Some("a".into()), None);
+    state.tab_groups.add_tab("b", &group);
+    state.split_active(SplitAxis::Horizontal, Some("b".into()));
+    state.select_agent("a".into());
+    state.composer_text = "not sent yet".into();
+    (state, events)
+}
+
+fn agent_in(id: &str, workspace: &str) -> AgentSnapshot {
+    AgentSnapshot { id: id.into(), workspace_id: Some(workspace.into()), ..Default::default() }
+}
+
+fn move_answer(output: Result<serde_json::Value, String>) -> DaemonEvent {
+    DaemonEvent::Answered { ask: crate::ask::Ask::MoveAgent { agent_id: "a".into(), workspace_id: None }, output }
+}
+
+#[test]
+fn a_moved_agent_stays_open_and_leaves_nothing_in_its_old_workspace() {
+    let moved = || DaemonEvent::AgentUpsert(agent_in("a", "new"), None);
+    let answered = || move_answer(Ok(serde_json::json!({ "workspace": { "id": "new" } })));
+    for answers in [[moved(), answered()], [answered(), moved()]] {
+        let (mut state, events) = two_agents_in_a_split();
+        for event in answers {
+            events.send(event).unwrap();
+        }
+        state.drain_daemon_events(&egui::Context::default());
+
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("new"));
+        assert_eq!(state.composer_text, "not sent yet");
+        assert_eq!(state.workspace_tabs(), ["a"]);
+        assert!(!state.is_split());
+        assert!(state.toast.is_none());
+        assert_eq!(state.tab_order["old"], ["b"]);
+        assert_eq!(state.tab_groups.groups[0].members, ["b"]);
+
+        state.select_workspace("old".into());
+        assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
+        assert_eq!(state.workspace_tabs(), ["b"]);
+        state.select_workspace("new".into());
+        assert_eq!(state.composer_text, "not sent yet");
+    }
+}
+
+#[test]
+fn an_agent_that_moves_to_an_open_workspace_joins_its_tabs() {
+    let (mut state, events) = two_agents_in_a_split();
+    events.send(DaemonEvent::AgentUpsert(agent_in("c", "other"), None)).unwrap();
+    state.drain_daemon_events(&egui::Context::default());
+    let ask = crate::ask::Ask::MoveAgent { agent_id: "a".into(), workspace_id: Some("other".into()) };
+    events.send(DaemonEvent::AgentUpsert(agent_in("a", "other"), None)).unwrap();
+    events.send(DaemonEvent::Answered { ask, output: Ok(serde_json::json!({ "workspace": { "id": "other" } })) }).unwrap();
+    state.drain_daemon_events(&egui::Context::default());
+
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("other"));
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a"));
+    let mut tabs = state.workspace_tabs();
+    tabs.sort();
+    assert_eq!(tabs, ["a", "c"]);
+    assert_eq!(state.composer_text, "not sent yet");
+    state.select_workspace("old".into());
+    assert_eq!(state.workspace_tabs(), ["b"]);
+}
+
+#[test]
+fn an_agent_another_window_moved_is_not_selected_in_its_old_workspace() {
+    let (mut state, events) = two_agents_in_a_split();
+    state.select_agent("b".into());
+    state.active_view = ActiveView::Settings;
+    state.active_agent_by_workspace.insert("old".into(), "a".into());
+    events.send(DaemonEvent::AgentUpsert(agent_in("a", "new"), None)).unwrap();
+    state.drain_daemon_events(&egui::Context::default());
+
+    assert_eq!(state.selected_agent_id.as_deref(), Some("b"), "the user stays where they are");
+    assert_eq!(state.active_view, ActiveView::Settings);
+    assert!(!state.is_split(), "the moved agent keeps no pane next to b");
+    assert_eq!(state.tab_groups.groups[0].members, ["b"]);
+    assert_eq!(state.agent_for_workspace("old").as_deref(), Some("b"));
+    assert!(!state.active_agent_by_workspace.contains_key("old"), "the switcher would show its last message");
+    assert_eq!(state.agent_for_workspace("new").as_deref(), Some("a"));
+}
+
+#[test]
+fn a_refused_move_changes_nothing() {
+    let (mut state, events) = two_agents_in_a_split();
+    events.send(move_answer(Err("disk full".into()))).unwrap();
+    state.drain_daemon_events(&egui::Context::default());
+
+    let toast = state.toast.as_ref().expect("the user is told");
+    assert_eq!((toast.title.as_str(), toast.detail.as_str()), ("Agent not moved", "Disk full"));
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("old"));
+    assert_eq!(state.workspace_tabs(), ["b", "a"]);
+    assert_eq!(state.split_visible_agents(), ["a", "b"]);
+    assert_eq!(state.tab_groups.groups[0].members, ["a", "b"]);
+    assert_eq!(state.composer_text, "not sent yet");
 }

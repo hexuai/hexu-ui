@@ -684,6 +684,75 @@ mod tests {
         assert!(state.settings_url_draft.is_empty(), "the key does not stay in the field");
     }
 
+    fn studio() -> SavedHost {
+        SavedHost { id: "srv_b".into(), label: "Studio".into(), ws_url: link(), is_relay: true, ..Default::default() }
+    }
+
+    fn has_button(ctx: &egui::Context, state: &mut AppState, name: &str) -> bool {
+        show_screen(ctx, state, 1100.0).nodes.iter().any(|(role, label, _)| *role == egui::accesskit::Role::Button && label == name)
+    }
+
+    #[test]
+    fn a_saved_remote_offers_what_its_connection_needs() {
+        let (ctx, mut state) = connection_page();
+        assert!(shows(&screen(&ctx, &mut state), "No saved remotes yet."));
+        state.config.hosts.push(studio());
+        assert!(has_button(&ctx, &mut state, "Connect"));
+        for (status, button) in [("Connecting", "Connect"), ("Offline", "Connect"), ("Sign in", "Sign in"), ("Online", "Switch")] {
+            state.directories.feeds.entry("srv_b".into()).or_default().status = status;
+            assert!(shows(&screen(&ctx, &mut state), &format!("{status} · Encrypted relay")), "{status}");
+            for name in ["Connect", "Sign in", "Switch"] {
+                assert_eq!(has_button(&ctx, &mut state, name), name == button, "{status}: {name}");
+            }
+        }
+        click(&ctx, &mut state, "Switch");
+        assert_eq!(state.daemon_url, link());
+    }
+
+    #[test]
+    fn the_local_daemon_is_no_remote_and_stays_in_reach() {
+        let (ctx, mut state) = connection_page();
+        let local = state.daemon_url.clone();
+        assert!(!shows(&screen(&ctx, &mut state), "In use"));
+        assert!(!has_button(&ctx, &mut state, "Use local daemon"));
+        state.config.hosts.push(studio());
+        state.daemon_url = link();
+        let texts = screen(&ctx, &mut state);
+        assert!(shows(&texts, "In use") && !shows(&texts, "Display name"));
+        click(&ctx, &mut state, "Use local daemon");
+        assert_eq!(state.daemon_url, local);
+    }
+
+    #[test]
+    fn the_local_daemon_takes_the_name_typed_for_it() {
+        let (ctx, mut state) = connection_page();
+        let p = state.palette;
+        let mut send = |state: &mut AppState, events: Vec<egui::Event>| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 9000.0)));
+            let output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::ui::settings_view::show_settings(ui, state, &p));
+            });
+            output.drop_without_applying_deltas();
+        };
+        let nodes = show_screen(&ctx, &mut state, 1100.0).nodes;
+        let pos = nodes.iter().find(|(_, label, _)| label == "Display name").expect("the name field").2.center();
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            let press = egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            send(&mut state, vec![egui::Event::PointerMoved(pos), press]);
+        }
+        let select_all = egui::Event::Key {
+            key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND,
+        };
+        send(&mut state, vec![select_all.clone(), egui::Event::Text("Yard ".into())]);
+        assert_eq!(state.config.hosts[0].label, "Yard");
+        send(&mut state, vec![egui::Event::Text("PC".into())]);
+        assert_eq!(state.config.hosts[0].label, "Yard PC", "a space between words is kept while typing");
+        send(&mut state, vec![select_all]);
+        send(&mut state, crate::ui::tests::key_press(egui::Key::Backspace));
+        assert_eq!(state.config.hosts[0].label, crate::config::LOCAL_HOST_NAME);
+    }
+
     #[test]
     fn a_host_without_its_key_is_labelled_and_repaired() {
         let (ctx, mut state) = connection_page();

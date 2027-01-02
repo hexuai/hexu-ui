@@ -8,12 +8,14 @@ pub(crate) mod attachments;
 mod browser;
 mod cleanup;
 mod composer;
+pub(crate) mod directories;
 mod events;
 mod explorer;
 pub(crate) mod files;
 mod forwarding;
 mod history;
-mod index;
+mod last_picks;
+pub(crate) mod index;
 mod permissions;
 mod plugins;
 pub(crate) mod plugin_storage;
@@ -30,11 +32,12 @@ mod tab_prefetch;
 pub(crate) use sidebar_prefetch::SidebarHoverTarget;
 mod microvm_install;
 mod terminal;
+mod terminal_launch;
 mod file_tabs;
 pub(crate) use file_tabs::{FileTab, FileTabs};
 mod timeline;
 mod voice;
-mod workspaces;
+pub(crate) mod workspaces;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -73,6 +76,8 @@ pub(crate) use timeline::{
 };
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
+pub(crate) use last_picks::{LastPick, starting_model, starting_mode, starting_thinking};
+pub use terminal_launch::Launch;
 pub(crate) use workspaces::{
     AddProjectState, AddProjectTab, NewWorkspaceDraft, WorkspaceArchiveSnapshot, WorkspacePlacement,
 };
@@ -266,6 +271,8 @@ pub struct LanPairingState {
     pub adding_relay_hosts: HashSet<String>,
     pub relay_errors: HashMap<String, String>,
     pub manual_label: String,
+    /// The display name of the local daemon as typed, while its field has the focus.
+    pub name_draft: Option<String>,
     /// The saved host that the pasted pairing link repairs.
     pub repair_host: Option<String>,
     pub confirm_remove_host: Option<(String, String)>,
@@ -287,6 +294,7 @@ impl Default for LanPairingState {
             adding_relay_hosts: HashSet::new(),
             relay_errors: HashMap::new(),
             manual_label: String::new(),
+            name_draft: None,
             repair_host: None,
             confirm_remove_host: None,
         }
@@ -312,6 +320,7 @@ pub struct AppState {
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
     pub(crate) reconnecting: bool,
+    pub(crate) directories: directories::Directories,
     pub(crate) host_presence: HashMap<String, crate::protocol::HostStatus>,
     pub rtt: Option<Duration>,
     subscriptions_asked: Option<Instant>,
@@ -398,6 +407,7 @@ pub struct AppState {
     pub viewing_provider_subagent: Option<(String, String)>,
     pub pinned_ids: HashSet<String>,
     pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
+    pub(crate) project_order: crate::host_layout::ProjectOrder,
     pub sidebar_grouping: SidebarGrouping,
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
@@ -472,6 +482,8 @@ pub struct AppState {
     pub new_workspace_images: Vec<PastedImage>,
     /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request, and its message id.
     new_workspace_sent_prompt: Option<(String, String)>,
+    /// The workspace whose first terminal is starting, and the message it was made with.
+    starting_terminal: Option<(String, String)>,
     /// Uploaded image bytes fetched from a remote daemon, keyed by daemon path.
     pub remote_images: HashMap<String, RemoteImageState>,
     /// Monotonic ID for remote file uploads triggered by drag-and-drop or paste.
@@ -801,6 +813,7 @@ impl AppState {
             steer_queue: Default::default(),
             last_connected_hostname: None,
             reconnecting: false,
+            directories: Default::default(),
             host_presence: HashMap::new(),
             daemon_url,
             daemon_password,
@@ -867,6 +880,7 @@ impl AppState {
             viewing_provider_subagent: None,
             pinned_ids: HashSet::new(),
             pinned_workspace_order: Default::default(),
+            project_order: Default::default(),
             sidebar_grouping: SidebarGrouping::ByProject,
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
@@ -932,6 +946,7 @@ impl AppState {
             },
             new_workspace_images: Vec::new(),
             new_workspace_sent_prompt: None,
+            starting_terminal: None,
             remote_images: HashMap::new(),
             next_upload_id: 1,
             active_uploads: HashMap::new(),
@@ -1221,12 +1236,15 @@ impl AppState {
 
     /// Connects to a saved host, falling back to its configured relay URL if direct LAN is unreachable.
     pub fn connect_to_saved_host(&mut self, host: &crate::config::SavedHost) {
+        // A page that an earlier switch was for is not on this host.
+        self.pending_deep_link = None;
         self.pending_relay_fallback = host
             .relay_url
             .clone()
             .filter(|relay| !relay.is_empty() && relay != &host.ws_url)
             .map(|relay| (relay, host.password.clone()));
-        self.connect_to_inner(host.ws_url.clone(), host.password.clone());
+        let password = self.directories.signed_in.get(&host.ws_url).or(host.password.as_ref());
+        self.connect_to_inner(host.ws_url.clone(), password.cloned());
     }
 
     fn find_saved_host(&self, query: &str) -> Option<crate::config::SavedHost> {
@@ -1290,12 +1308,12 @@ impl AppState {
                 if let Some(host_query) = host {
                     match self.find_saved_host(&host_query) {
                         Some(saved) if !self.is_connected_to_host(&saved) => {
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
                             self.pending_deep_link = Some(DeepLink::Agent {
                                 host: None,
                                 agent_id,
                             });
-                            let label = saved.label.clone();
-                            self.connect_to_saved_host(&saved);
                             self.show_toast(Toast::working(format!("Switching to {label}")));
                             return;
                         }
@@ -1327,12 +1345,12 @@ impl AppState {
                 if let Some(host_query) = host {
                     match self.find_saved_host(&host_query) {
                         Some(saved) if !self.is_connected_to_host(&saved) => {
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
                             self.pending_deep_link = Some(DeepLink::Workspace {
                                 host: None,
                                 workspace_id,
                             });
-                            let label = saved.label.clone();
-                            self.connect_to_saved_host(&saved);
                             self.show_toast(Toast::working(format!("Switching to {label}")));
                             return;
                         }
@@ -1412,6 +1430,7 @@ impl AppState {
                 if self.agents.contains_key(&agent_id) {
                     self.pending_deep_link = None;
                     self.command_center.open = false;
+                    self.finish_host_switch();
                     self.select_agent(agent_id);
                 } else if agents_listed {
                     self.pending_deep_link = None;
@@ -1422,6 +1441,7 @@ impl AppState {
                 if self.workspaces.contains_key(&workspace_id) {
                     self.pending_deep_link = None;
                     self.command_center.open = false;
+                    self.finish_host_switch();
                     self.select_workspace(workspace_id);
                 } else if workspaces_listed {
                     self.pending_deep_link = None;
@@ -1430,6 +1450,11 @@ impl AppState {
             }
             _ => {}
         }
+    }
+
+    /// Takes away the toast of a switch once the page that it was for opens.
+    fn finish_host_switch(&mut self) {
+        self.toast.take_if(|toast| toast.kind == crate::toast::Kind::Working && toast.title.starts_with("Switching to "));
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
@@ -1457,6 +1482,18 @@ impl AppState {
     }
 
     fn reconnect_with_layout(&mut self, url: String, password: Option<String>) {
+        if url != self.daemon_url {
+            if matches!(self.connection, ConnectionState::Connected(_))
+                && let Some(host) = self.config.hosts.iter().find(|h| directories::current(h, &self.daemon_url))
+            {
+                self.directories.visited.insert(host.id.clone());
+            }
+            self.directories.prompt = None;
+            self.directories.password.clear();
+        }
+        if url != self.daemon_url {
+            self.keep_directory();
+        }
         self.keep_layout();
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);
@@ -1839,6 +1876,7 @@ impl AppState {
         self.in_flight_switches.clear();
         self.pinned_ids.clear();
         self.pinned_workspace_order.clear();
+        self.project_order = Default::default();
         self.toast_undo = None;
         self.queue = Default::default();
         self.stopping_work.clear();
@@ -1863,6 +1901,7 @@ impl AppState {
         self.add_project = AddProjectState::default();
         self.creating = false;
         self.new_workspace_sent_prompt = None;
+        self.starting_terminal = None;
         self.remote_images.clear();
         self.active_uploads.clear();
         self.new_workspace.workspace_id = None;

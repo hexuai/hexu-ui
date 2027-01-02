@@ -439,6 +439,7 @@ export const viewsAction = defineRpc({
         "import_sessions",
         "bug_reports",
         "visual_ask",
+        "office",
       ])
       .optional(),
     section: id.optional(),

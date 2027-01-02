@@ -24,6 +24,7 @@ pub enum WorkspacePlacement {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewWorkspaceDraft {
+    pub launch: super::Launch,
     #[serde(skip)]
     pub profile: Option<super::profiles::LaunchProfile>,
     pub provider: String,
@@ -40,6 +41,11 @@ pub struct NewWorkspaceDraft {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
+    /// The user made these choices, or chose the default, for this agent in this draft.
+    pub model_picked: bool,
+    pub thinking_picked: bool,
+    pub mode_picked: bool,
+    pub options_picked: bool,
     #[serde(default)]
     pub provider_options: serde_json::Map<String, serde_json::Value>,
     pub subscription_account_id: Option<String>,
@@ -155,7 +161,7 @@ fn merge_workspace_tabs<'a, T: Eq + std::hash::Hash + 'a>(
 }
 
 /// ManagerStore.agentDirectory is the plugin data directory with a final "manager" component.
-fn is_manager_directory(path: &str) -> bool {
+pub(crate) fn is_manager_directory(path: &str) -> bool {
     let mut components = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
     components.next() == Some("manager")
         && matches!(components.next(), Some("manager" | "paseo-manager"))
@@ -300,7 +306,9 @@ impl AppState {
     pub(super) fn indexed_agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
         self.active_agent_by_workspace
             .get(workspace_id)
-            .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
+            .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && !self.closed_tabs.contains(*id))
+            // It may have moved to another workspace.
+            .filter(|id| self.agents.get(*id).is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(workspace_id)))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))
     }
@@ -338,6 +346,7 @@ impl AppState {
             self.swap_draft(prev.as_deref(), None);
             self.selected_agent_id = None;
             self.history_cursor = None;
+            self.show_terminal_without_chat();
             if self.show_right_explorer {
                 self.sync_explorer_for_selected();
             }
@@ -704,7 +713,7 @@ impl AppState {
         let draft = &self.new_workspace;
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             Some("Not connected to the daemon")
-        } else if draft.profile.is_some() && !self.supports_profiles() {
+        } else if !self.launches_terminal() && draft.profile.is_some() && !self.supports_profiles() {
             Some("Agent profiles are unavailable on this daemon")
         } else if self.new_agent_folder().is_empty()
             && (draft.workspace_id.is_some() || draft.placement == WorkspacePlacement::Project)
@@ -715,6 +724,8 @@ impl AppState {
             && draft.ref_name.is_none()
         {
             Some("Choose the branch to check out first")
+        } else if self.launches_terminal() {
+            self.draft_terminal().err()
         } else {
             None
         }

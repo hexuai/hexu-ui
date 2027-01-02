@@ -11,10 +11,11 @@ use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
 use crate::ui::widgets::{
-    IconButton, MenuRow, context_menu, menu_row, menu_scroll, menu_separator, menu_width, wrapped_galley,
+    IconButton, MenuRow, SelectStyle, context_menu, menu_caption, menu_row, menu_scroll, menu_separator, menu_width, select,
+    wrapped_galley,
 };
 use crate::ui::{help, settings};
-use egui::{Pos2, Response, RichText, Sense, Ui, Vec2};
+use egui::{Pos2, Rect, Response, RichText, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 fn row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str) -> bool {
@@ -117,8 +118,8 @@ fn host_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, bottom: f32) {
         // The other rows take up to this much.
         let room = (bottom - screen.top() - ui_row(356.0)).max(ui_row(84.0));
         menu_scroll(ui, p, room, |ui| {
-            for host in &state.config.hosts {
-                if show_host_row(ui, state, p, host) {
+            for (host, detail) in state.config.hosts.iter().zip(&details) {
+                if show_host_row(ui, state, p, host, detail) {
                     switch_to = Some(host.clone());
                 }
             }
@@ -159,14 +160,93 @@ fn host_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, bottom: f32) {
     if row(ui, p, Icon::Plug, "Connection settings") {
         open_connections(&ctx, state);
     }
-    if let Some(host) = switch_to.take_if(|host| settings::connect::needs_pairing_link(host)) {
-        settings::open_host_repair(&ctx, state, &host.id);
-        show_settings(&ctx, state);
+    if let Some(host) = switch_to {
+        switch_to_host(&ctx, state, &host);
+    }
+}
+
+fn switch_to_host(ctx: &egui::Context, state: &mut AppState, host: &SavedHost) {
+    if settings::connect::needs_pairing_link(host) {
+        settings::open_host_repair(ctx, state, &host.id);
+        show_settings(ctx, state);
+        return;
+    }
+    state.connect_to_saved_host(host);
+    state.show_toast(Toast::working(format!("Switching to {}", host.label)));
+}
+
+/// Whether the open page is a tool that shows data of the host, with another host to switch to.
+/// The pages of a workspace have its row in the sidebar for that.
+pub(in crate::ui) fn has_tool_host(state: &AppState) -> bool {
+    use ActiveView::{Browser, Conversation, FilePreview, NewWorkspace, Terminal};
+    !matches!(state.active_view, Conversation | NewWorkspace | Terminal | Browser | FilePreview)
+        && state.config.hosts.len() > usize::from(state.current_host().is_some())
+}
+
+/// The name that the menu marks as selected, and the state of its connection.
+pub(in crate::ui) fn tool_host(state: &AppState) -> (&str, &'static str) {
+    let name = state.current_host().map_or_else(|| host_name(state), |(_, host)| &host.label);
+    (name, connection_status(state))
+}
+
+pub(in crate::ui) fn tool_host_popup_id(id: egui::Id) -> egui::Id {
+    id.with("menu")
+}
+
+/// Why the open tool cannot do its work on this host. The agents of bug reports need this computer.
+pub(super) fn tool_obstacle(state: &AppState) -> Option<String> {
+    let is_on = matches!(state.connection, ConnectionState::Connected(_));
+    (is_on && state.active_view == ActiveView::BugReports).then(|| crate::bug_reports::obstacle(state)).flatten()
+}
+
+/// Names the host that the open tool shows, and switches the window to another one.
+pub(in crate::ui) fn show_tool_host(ui: &mut Ui, state: &mut AppState, p: &Palette, area: Rect, id: egui::Id) -> Response {
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let ui = &mut ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(area).layout(layout));
+    let (name, status) = tool_host(state);
+    let obstacle = tool_obstacle(state);
+    let tip = match &obstacle {
+        Some(obstacle) => format!("{name} · {status}. {obstacle}."),
+        None => format!("This window is on {name} · {status}"),
+    };
+    let is_on = matches!(state.connection, ConnectionState::Connected(_));
+    let latency = state.rtt.filter(|_| is_on).map(crate::display::format_latency);
+    let detail = |host| match (host_status(state, p, host), &latency) {
+        ((true, _, detail), Some(latency)) => format!("{detail} · {latency}"),
+        ((_, _, detail), _) => detail,
+    };
+    let rows: Vec<String> = state.config.hosts.iter().map(detail).collect();
+    let texts = state.config.hosts.iter().zip(&rows).map(|(host, detail)| (&*host.label, &**detail));
+    let style = SelectStyle {
+        icon: Some(if obstacle.is_some() { Icon::TriangleAlert } else { Icon::Monitor }),
+        tooltip: &tip,
+        tint: Some(if obstacle.is_some() { p.status_warning } else { p.foreground }),
+        max_text_width: (area.width() * 0.2).clamp(48.0, 160.0),
+        // With the room of the dots.
+        menu_width: menu_width(ui, texts) + 22.0,
+        ..Default::default()
+    };
+    let mut switch_to = None;
+    let button = select(ui, p, "menu", name, style, |ui| {
+        menu_caption(ui, p, "Switch this window to");
+        for (host, detail) in state.config.hosts.iter().zip(&rows) {
+            if show_host_row(ui, state, p, host, detail) {
+                switch_to = Some(host.clone());
+            }
+        }
+    });
+    if obstacle.is_none() {
+        let dot = Pos2::new(button.rect.left() + 21.0, button.rect.center().y + 5.0);
+        if p.glass.is_none() {
+            ui.painter().circle_filled(dot, 4.5, p.surface_sidebar);
+        }
+        ui.painter().circle_filled(dot, 3.0, connection_color(state, p));
     }
     if let Some(host) = switch_to {
-        state.connect_to_saved_host(&host);
-        state.show_toast(Toast::working(format!("Switching to {}", host.label)));
+        let ctx = ui.ctx().clone();
+        switch_to_host(&ctx, state, &host);
     }
+    button
 }
 
 fn show_host_summary(ui: &mut Ui, state: &AppState, p: &Palette) {

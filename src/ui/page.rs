@@ -5,7 +5,7 @@ use crate::state::{ActiveView, AppState};
 use crate::theme::Palette;
 use crate::ui::settings_view::show_settings;
 use crate::ui::sidebar::BAR_HEIGHT;
-use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
+use crate::ui::tab_rail::{chrome_rail_key, is_menu_open, show_tab_rail};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
     CARD_RADIUS, across, agent_graph, arena, timeline_tasks, browser, bug_reports, composer, cua,
@@ -37,7 +37,7 @@ pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on
         && !state.zen_panels.flying()
         && !(state.yolo_mode && sidebar_hidden)
         && !(state.vibe.shows_dock_orb() && sidebar_hidden)
-        && !egui::Popup::is_id_open(ui.ctx(), bar_id.with("new_tab_menu"));
+        && !is_menu_open(ui.ctx(), bar_id);
     if retain_rail {
         let bar = Rect::from_min_size(
             ui.cursor().min,
@@ -255,7 +255,7 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
             SidebarRowKind::ProviderSubagent { parent_agent_id, .. } => {
                 Some(parent_agent_id.as_str()) == agent
             }
-            SidebarRowKind::GroupHeader { .. } => false,
+            SidebarRowKind::GroupHeader { .. } | SidebarRowKind::HostWorkspace { .. } => false,
             SidebarRowKind::Bundle { members, collapsed, .. } => {
                 *collapsed && workspace.is_some_and(|id| members.iter().any(|member| member == id))
             }

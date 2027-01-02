@@ -17,6 +17,8 @@ fn connect(state: &mut AppState) -> UnboundedReceiver<UiCommand> {
         fs_entry_duplicate: true,
         checkout_discard_changes: true,
         workspace_mark_unread: true,
+        agent_workspace_move: true,
+        agent_workspace_move_target: true,
         ..Default::default()
     };
     state.connection = ConnectionState::Connected(ServerInfo { features, ..Default::default() });
@@ -28,6 +30,7 @@ fn asks(sent: &mut UnboundedReceiver<UiCommand>) -> Vec<Ask> {
         .filter_map(|cmd| match cmd {
             UiCommand::Ask(
                 ask @ (Ask::ReloadAgent { .. }
+                | Ask::MoveAgent { .. }
                 | Ask::MarkWorkspaceRead { .. }
                 | Ask::MarkWorkspaceUnread { .. }
                 | Ask::ChangeFile { .. }),
@@ -117,6 +120,78 @@ fn an_agent_tab_offers_its_resume_command_and_a_reload() {
 }
 
 #[test]
+fn an_agent_tab_offers_a_workspace_of_its_own_only_when_it_can_move() {
+    const MOVE: &str = "Move to own workspace";
+    let (ctx, mut state) = state_with_tabs(2);
+    state.config.animate_interface = false;
+    state.show_left_sidebar = false;
+    let mut sent = connect(&mut state);
+    let ids = state.workspace_tabs();
+    for (id, title) in ids.iter().zip(["First", "Second"]) {
+        let snapshot = &mut state.agents.get_mut(id).unwrap().snapshot;
+        snapshot.title = Some(title.into());
+        snapshot.workspace_id = Some("w".into());
+    }
+    state.rebuild_sorted_agents();
+    state.select_agent(ids[0].clone());
+    let at = place(&ctx, &mut state, "Second");
+    assert!(has(&open_menu(&ctx, &mut state, at), MOVE));
+    pick(&ctx, &mut state, MOVE);
+    assert_eq!(asks(&mut sent), [Ask::MoveAgent { agent_id: ids[1].clone(), workspace_id: None }]);
+
+    let ConnectionState::Connected(info) = &mut state.connection else { unreachable!() };
+    info.features.agent_workspace_move = false;
+    let labels = open_menu(&ctx, &mut state, at);
+    assert!(has(&labels, "Copy ID") && !has(&labels, MOVE), "an older daemon: {labels:?}");
+
+    connect(&mut state);
+    assert!(state.can_move_to_own_workspace(&ids[1]));
+    let parent = [("paseo.parent-agent-id".to_owned(), ids[0].clone())];
+    state.agents.get_mut(&ids[1]).unwrap().snapshot.labels = Some(parent.into());
+    state.rebuild_sorted_agents();
+    assert!(!state.can_move_to_own_workspace(&ids[1]), "a subagent stays with its parent");
+    assert!(!state.can_move_to_own_workspace(&ids[0]), "only its own subagent is left with it");
+}
+
+#[test]
+fn an_agent_tab_offers_the_workspaces_with_its_project_and_folder() {
+    const MOVE: &str = "Move to workspace";
+    let (ctx, mut state) = state_with_tabs(1);
+    state.config.animate_interface = false;
+    state.show_left_sidebar = false;
+    let mut sent = connect(&mut state);
+    let id = state.workspace_tabs().remove(0);
+    for (workspace, project, folder) in
+        [("here", "p", "/app"), ("Beside", "p", "/app"), ("Worktree", "p", "/app-fix"), ("Foreign", "q", "/app")]
+    {
+        let ws = crate::protocol::WorkspaceDescriptor {
+            id: workspace.into(), name: workspace.into(), project_id: Some(project.into()),
+            workspace_directory: Some(folder.into()), ..Default::default()
+        };
+        state.workspaces.insert(workspace.into(), ws);
+    }
+    let snapshot = &mut state.agents.get_mut(&id).unwrap().snapshot;
+    snapshot.title = Some("Mover".into());
+    snapshot.workspace_id = Some("here".into());
+    state.rebuild_sorted_agents();
+    state.select_agent(id.clone());
+    let at = place(&ctx, &mut state, "Mover");
+    let labels = open_menu(&ctx, &mut state, at);
+    assert!(has(&labels, MOVE) && !has(&labels, "Move to own workspace"), "{labels:?}");
+    pick(&ctx, &mut state, MOVE);
+    let labels: Vec<_> = texts(&ctx, &mut state).into_iter().map(|(text, _)| text).collect();
+    assert!(has(&labels, "Beside") && !has(&labels, "Worktree") && !has(&labels, "Foreign"), "{labels:?}");
+    assert!(labels.iter().any(|text| text.starts_with("Workspaces with another folder")), "{labels:?}");
+    pick(&ctx, &mut state, "Beside");
+    assert_eq!(asks(&mut sent), [Ask::MoveAgent { agent_id: id.clone(), workspace_id: Some("Beside".into()) }]);
+
+    let ConnectionState::Connected(info) = &mut state.connection else { unreachable!() };
+    info.features.agent_workspace_move_target = false;
+    let labels = open_menu(&ctx, &mut state, at);
+    assert!(has(&labels, "Copy ID") && !has(&labels, MOVE), "this daemon would create a workspace: {labels:?}");
+}
+
+#[test]
 fn a_workspace_row_copies_its_branch_and_changes_its_read_mark() {
     let (ctx, mut state) = state_with_workspaces();
     let mut sent = connect(&mut state);
@@ -142,6 +217,53 @@ fn a_workspace_row_copies_its_branch_and_changes_its_read_mark() {
         Ask::MarkWorkspaceUnread { workspace_id: "w1".into() },
         Ask::MarkWorkspaceRead { workspace_id: "w1".into() },
     ]);
+}
+
+#[test]
+fn a_project_header_offers_what_applies_to_the_project() {
+    use crate::ask::RenameTarget;
+
+    let (ctx, mut state) = state_with_workspaces();
+    let mut sent = connect(&mut state);
+    for (id, name) in [("w0", "Main"), ("w1", "Docs")] {
+        let ws = state.workspaces.get_mut(id).unwrap();
+        ws.project_id = Some("shared".into());
+        ws.project_display_name = Some("Shared".into());
+        ws.project_root_path = Some("/w/shared".into());
+        ws.name = name.into();
+    }
+    state.project_by_root.insert("/w/shared".into(), "shared".into());
+    state.collapsed_groups.insert("prj:shared".into());
+    state.sidebar_tree.mark_dirty();
+    run_pass(&ctx, &mut state, Vec::new());
+
+    let at = place(&ctx, &mut state, "Shared");
+    let labels = open_menu(&ctx, &mut state, at);
+    for label in ["Rename", "New workspace", "Copy path", "Copy ID", "Focus sets", "Remove project"] {
+        assert!(has(&labels, label), "missing {label:?} in {labels:?}");
+    }
+    assert_eq!(pick(&ctx, &mut state, "Copy ID"), ["shared"]);
+
+    open_menu(&ctx, &mut state, at);
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("Renamed".into())]);
+    run_pass(&ctx, &mut state, key_press(Key::Enter));
+    let ask = std::iter::from_fn(|| sent.try_recv().ok())
+        .find_map(|cmd| match cmd {
+            UiCommand::Ask(ask @ Ask::Rename { .. }) => Some(ask),
+            _ => None,
+        })
+        .expect("a rename");
+    assert_eq!(ask, Ask::Rename { target: RenameTarget::Project("shared".into()), name: "Renamed".into() });
+    state.take_answer(ask, Ok(serde_json::json!({ "accepted": true })));
+    place(&ctx, &mut state, "Renamed");
+
+    // The main workspace is below the folded header, with the whole menu of a workspace.
+    let at = place(&ctx, &mut state, "Main");
+    let labels = open_menu(&ctx, &mut state, at);
+    for label in ["New agent in workspace", "Pin workspace", "Copy ID", "Archive workspace"] {
+        assert!(has(&labels, label), "missing {label:?} in {labels:?}");
+    }
+    assert!(!has(&labels, "Docs"), "{labels:?}");
 }
 
 fn with_files() -> (egui::Context, AppState, UnboundedReceiver<UiCommand>) {

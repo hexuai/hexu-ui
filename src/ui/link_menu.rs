@@ -395,7 +395,7 @@ pub(crate) fn show_inline_link_context_menu(
         ctx.data_mut(|d| d.remove::<ActiveInlineLinkMenu>(active_inline_menu_id()));
         return false;
     }
-    let Some(InlineSpan::Link { url, .. }) = spans.get(active.span_idx) else {
+    let Some(url) = spans.get(active.span_idx).and_then(|span| span.target(cwd)) else {
         egui::Popup::close_id(ctx, active.popup_id);
         ctx.data_mut(|d| d.remove::<ActiveInlineLinkMenu>(active_inline_menu_id()));
         return true;
@@ -412,7 +412,7 @@ pub(crate) fn show_inline_link_context_menu(
         .show(|ui| {
             ui.set_min_width(LINK_MENU_MIN_WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_link_menu_rows(ui, p, url, cwd);
+            show_link_menu_rows(ui, p, &url, cwd);
         });
     if !egui::Popup::is_id_open(ctx, active.popup_id) {
         ctx.data_mut(|d| d.remove::<ActiveInlineLinkMenu>(active_inline_menu_id()));
@@ -860,6 +860,51 @@ mod tests {
             md.render(ui, &p, style, None);
         });
         assert_eq!(copied_texts(&out), vec!["javascript:alert(1)".to_owned()]);
+    }
+
+    #[test]
+    fn code_that_names_a_file_opens_like_a_link_to_it() {
+        let target = |code: &str| InlineSpan::Code(code.into()).target(Some("/repo")).map(|url| url.into_owned());
+        for (code, file) in [
+            ("/tmp/hexu-mockups/per-project-hosts.png", "/tmp/hexu-mockups/per-project-hosts.png"),
+            ("/home/ana/code", "/home/ana/code"),
+            ("~/.config/fish", "~/.config/fish"),
+            ("src/ui/sidebar.rs:45:3", "/repo/src/ui/sidebar.rs:45:3"),
+            ("src/main.rs#L12", "/repo/src/main.rs#L12"),
+            ("./docs/testing.md", "/repo/docs/testing.md"),
+            (".github/workflows/ci.yml", "/repo/.github/workflows/ci.yml"),
+            ("C:\\work\\notes.txt", "C:\\work\\notes.txt"),
+        ] {
+            assert_eq!(target(code).as_deref(), Some(file));
+            let position = crate::browser::parse_line_anchor(file).map(|anchor| anchor.start);
+            assert_eq!(position, match code { "src/ui/sidebar.rs:45:3" => Some(45), "src/main.rs#L12" => Some(12), _ => None });
+        }
+        for code in [
+            "origin/main", "hexuai/hexu-ui", "text/html", "/v1/messages", "/help", "and/or", "a / b.rs", "src/**/*.rs", "cat /tmp/a.txt",
+            "https://hexu.ai/a.png", "hexu.ai/a.png", "$HOME/a.txt", "README", "crate::ui", "12:30", "/", "~/", "", "é/ü",
+        ] {
+            assert_eq!(target(code), None, "{code}");
+        }
+        assert_eq!(InlineSpan::Code("src/main.rs".into()).target(None), None, "no folder to look in");
+
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let style = MdStyle { font_size: 14.0, code_font_size: 12.0, muted: false };
+        let mut md = CachedMarkdown::from_text("See `/tmp/shots/board.png` on `origin/main`.".into());
+        let mut time = 0.0;
+        let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, Some("/repo")));
+        let path = find_text_containing(&out, "board.png").unwrap();
+        let branch = find_text_containing(&out, "origin").unwrap();
+        pointer_click(&ctx, &mut time, branch, PointerButton::Primary, |ui| md.render(ui, &p, style, Some("/repo")));
+        assert!(crate::markdown::take_file_preview_requests(&ctx).is_empty());
+        pointer_click(&ctx, &mut time, path, PointerButton::Primary, |ui| md.render(ui, &p, style, Some("/repo")));
+        assert_eq!(crate::markdown::take_file_preview_requests(&ctx), [(PathBuf::from("/tmp/shots/board.png"), None)]);
+
+        pointer_click(&ctx, &mut time, path, PointerButton::Secondary, |ui| md.render(ui, &p, style, Some("/repo")));
+        let out = run_frame(&ctx, &mut time, vec![], |ui| md.render(ui, &p, style, Some("/repo")));
+        for row in ["Open in app", "Open externally", "Open folder", "Copy path"] {
+            assert!(find_painted_text(&out, row).is_some(), "{row}");
+        }
     }
 
     #[test]

@@ -2685,6 +2685,9 @@ pub struct SelectStyle<'a> {
     /// height there is, and scrolls only its own list.
     pub opens_up: bool,
     pub tint: Option<Color32>,
+    /// Byte offsets in the text from which on it has another color. Assistive technology then reads
+    /// `tooltip` in place of the text.
+    pub colors: &'a [(usize, Color32)],
 }
 
 /// Select control displaying `text` with popup `content`.
@@ -2715,13 +2718,19 @@ pub fn select(
     let max_text = style.width.map_or(style.max_text_width, |w| {
         w - 2.0 * pad - icon_w - chevron_w
     });
-    let galley = truncated_galley(
-        ui.painter(),
-        text,
-        ui_font(Weight::Regular, 13.0),
-        Color32::PLACEHOLDER,
-        max_text,
-    );
+    let font = ui_font(Weight::Regular, 13.0);
+    let galley = if icon_only || style.colors.is_empty() {
+        truncated_galley(ui.painter(), text, font, Color32::PLACEHOLDER, max_text)
+    } else {
+        let mut job = egui::text::LayoutJob::default();
+        let (mut at, mut color) = (0, Color32::PLACEHOLDER);
+        for &(next, next_color) in style.colors.iter().chain([&(text.len(), color)]) {
+            job.append(&text[at..next], 0.0, egui::TextFormat::simple(font.clone(), color));
+            (at, color) = (next, next_color);
+        }
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_text.max(0.0));
+        elided_galley(ui.painter(), job)
+    };
     let width = style.width.unwrap_or_else(|| {
         if icon_only {
             2.0 * pad + 14.0
@@ -2800,7 +2809,8 @@ pub fn select(
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
         paint_hover(ui, p, resp.id, rect, radius, hot);
     }
-    let color = if p.macos9 && resp.is_pointer_button_down_on() && resp.hovered() {
+    let inverted = p.macos9 && resp.is_pointer_button_down_on() && resp.hovered();
+    let color = if inverted {
         macos9::PAPER
     } else if hot || framed || p.win2k || p.nextstep {
         style.tint.unwrap_or(p.foreground)
@@ -2825,8 +2835,11 @@ pub fn select(
         paint_icon(ui, icon, Pos2::new(x - 13.0, cy), 14.0, color);
     }
     let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
-    ui.painter()
-        .galley_with_override_text_color(pos, galley, color);
+    if style.colors.is_empty() || inverted {
+        ui.painter().galley_with_override_text_color(pos, galley, color);
+    } else {
+        ui.painter().galley(pos, galley, color);
+    }
     if p.nextstep && !icon_only {
         let at = if framed { drop_button(ui, rect).center() } else { Pos2::new(rect.right() - pad - 5.0, cy) };
         nextstep::pop_up_mark(ui.painter(), at);
@@ -2847,7 +2860,7 @@ pub fn select(
             if p.win2k { p.foreground } else { p.foreground_muted },
         );
     }
-    let name = if icon_only { style.tooltip } else { text };
+    let name = if icon_only || !style.colors.is_empty() { style.tooltip } else { text };
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), name));
 
     let screen = ui.ctx().viewport_rect();
