@@ -499,11 +499,9 @@ fn external_mcp_startup(value: &serde_json::Value, message: &str) -> bool {
     else {
         return false;
     };
-    let bundled = matches!(name, "hexu" | "paseo")
-        || ["hexu-", "hexu_", "paseo-", "paseo_"]
-            .iter()
-            .any(|prefix| name.starts_with(prefix));
-    !bundled && matches!(message, "Codex MCP server startup failed" | "MCP handshake failed")
+    // Runtime-injected MCP servers use reserved names.
+    !matches!(name, "hexu" | "paseo")
+        && matches!(message, "Codex MCP server startup failed" | "MCP handshake failed")
 }
 
 fn log_pid(value: &serde_json::Value) -> Option<u32> {
@@ -997,7 +995,8 @@ mod tests {
             ("node_repl", "Codex MCP server startup failed", 50),
             ("third_party", "MCP handshake failed", 40),
             ("hexu", "Codex MCP server startup failed", 40),
-            ("paseo-tools", "MCP handshake failed", 50),
+            ("paseo", "MCP handshake failed", 50),
+            ("paseo-tools", "MCP handshake failed", 40),
             ("figcraft", "Session error", 50),
             ("", "Codex MCP server startup failed", 40),
         ] {
@@ -1062,12 +1061,16 @@ mod tests {
         assert_eq!(scan.findings.len(), 3);
 
         let mut scan: Scan = serde_json::from_slice(&serde_json::to_vec(&scan).unwrap()).unwrap();
-        scan.set_daemon(DaemonRun {
-            pid: Some(10),
-            worker_pid: Some(21),
-            started: Some(NOW - 100),
-            worker_started: Some(NOW),
-        });
+        let started_at = jiff::Timestamp::from_second(NOW - 100).unwrap().to_string();
+        let worker_started_at = jiff::Timestamp::from_second(NOW).unwrap().to_string();
+        let status: crate::hexu_cli::DaemonStatus = serde_json::from_value(serde_json::json!({
+            "running": true,
+            "pid": 10,
+            "worker_pid": 21,
+            "started_at": started_at,
+            "worker": { "started_at": worker_started_at },
+        })).unwrap();
+        scan.set_daemon(DaemonRun::from_status(&status).unwrap());
         record(&mut scan, 20, NOW + 1);
         record(&mut scan, 21, NOW - 1);
         record(&mut scan, 21, NOW);
