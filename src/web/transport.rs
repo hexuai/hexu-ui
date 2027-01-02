@@ -584,24 +584,17 @@ impl LiveWsBackend {
             }
             UiCommand::ListInterruptedAgents if self.connected && self.interrupted_sessions => {
                 let request = self.next_req_id("intrlist");
-                self.send_raw(&crate::protocol::build_list_interrupted_agents(&request));
+                if let Some(payload) = crate::client::encode_command(UiCommand::ListInterruptedAgents, &request) {
+                    self.send_raw(&payload);
+                }
             }
-            UiCommand::ResolveInterruptedAgents {
-                batch_id,
-                restore_ids,
-                dismiss_ids,
-                dismiss_all,
-                prompt,
-            } if self.connected && self.interrupted_sessions => {
+            command @ UiCommand::ResolveInterruptedAgents { .. }
+                if self.connected && self.interrupted_sessions =>
+            {
                 let request = self.next_req_id("intrres");
-                self.send_raw(&crate::protocol::build_resolve_interrupted_agents(
-                    &request,
-                    batch_id.as_deref(),
-                    &restore_ids,
-                    &dismiss_ids,
-                    dismiss_all,
-                    prompt.as_deref(),
-                ));
+                if let Some(payload) = crate::client::encode_command(command, &request) {
+                    self.send_raw(&payload);
+                }
             }
             _ => {}
         }
@@ -750,14 +743,13 @@ impl LiveWsBackend {
                     self.send_raw(&build_get_daemon_config(&request));
                     if self.interrupted_sessions {
                         let sub_req = self.next_req_id("subev");
-                        self.send_raw(&crate::protocol::build_set_event_subscriptions_with_options(
-                            &sub_req,
-                            true,
-                            false,
-                            true,
-                        ));
+                        self.send_raw(&crate::client::encode_interrupted_events_subscription(&sub_req));
                         let intr_req = self.next_req_id("intrlist");
-                        self.send_raw(&crate::protocol::build_list_interrupted_agents(&intr_req));
+                        if let Some(payload) =
+                            crate::client::encode_command(UiCommand::ListInterruptedAgents, &intr_req)
+                        {
+                            self.send_raw(&payload);
+                        }
                     }
                 }
             }

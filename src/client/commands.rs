@@ -721,6 +721,10 @@ pub(crate) fn encode_plugin_storage(
     }))
 }
 
+pub(crate) fn encode_interrupted_events_subscription(request_id: &str) -> String {
+    crate::protocol::build_set_event_subscriptions_with_options(request_id, true, false, true)
+}
+
 pub(crate) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     match cmd {
         UiCommand::SteerQueue(request) => Some(request.encode()),

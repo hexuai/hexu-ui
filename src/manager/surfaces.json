@@ -367,7 +367,9 @@
       "FetchEventsCatalog": "Drives the local Live Events inspector; Manager calls headless daemon RPC events.catalog directly.",
       "FetchEventsList": "Drives the local Live Events inspector; Manager calls headless daemon RPC events.list directly.",
       "SubscribeEventsBus": "Drives the local Live Events inspector stream; Manager subscribes via headless daemon RPCs directly.",
-      "UnsubscribeEventsBus": "Releases the local Live Events inspector stream."
+      "UnsubscribeEventsBus": "Releases the local Live Events inspector stream.",
+      "ListInterruptedAgents": "Fetches interrupted sessions for the desktop Restore Bar; headless callers use the agents.listInterrupted daemon RPC directly.",
+      "ResolveInterruptedAgents": "Restoring or dismissing interrupted agent sessions requires explicit user selection in the Restore Bar or a direct authorized daemon RPC."
     },
     "ui/settings::PluginAction": {
       "InstallManager": "Installs Manager, which cannot run before that."

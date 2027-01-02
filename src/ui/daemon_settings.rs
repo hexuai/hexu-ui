@@ -1487,16 +1487,20 @@ mod tests {
     #[test]
     fn resume_on_startup_segmented_modes_when_interrupted_sessions_supported() {
         let mut page = Page::new(Some(DaemonConfig {
-            resume_on_startup: Some(ResumeOnStartupMode::Prompt),
+            resume_on_startup: Some(ResumeOnStartupMode::Off),
             resume_prompt: Some(RESUME_PROMPT.into()),
             ..Default::default()
         }));
         page.features.interrupted_sessions = true;
         page.pass(Vec::new());
         assert!(page.shows("Off") && page.shows("Prompt") && page.shows("Auto"));
+        assert!(!page.shows("Resume prompt"), "Off mode hides the resume prompt field");
+        page.click("Prompt");
+        assert_eq!(page.patches, [json!({ "resumeOnStartup": "prompt" })]);
+        assert_eq!(page.config.as_ref().unwrap().resume_on_startup, Some(ResumeOnStartupMode::Prompt));
         assert!(page.shows("Resume prompt"), "Prompt mode shows the resume prompt field");
         page.click("Auto");
-        assert_eq!(page.patches, [json!({ "resumeOnStartup": "auto" })]);
+        assert_eq!(page.patches.last(), Some(&json!({ "resumeOnStartup": "auto" })));
         assert_eq!(page.config.as_ref().unwrap().resume_on_startup, Some(ResumeOnStartupMode::Auto));
         page.click("Off");
         assert_eq!(page.patches.last(), Some(&json!({ "resumeOnStartup": "off" })));

@@ -143,108 +143,113 @@ pub(crate) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                     ui.add_space(6.0);
 
                     let now_secs = state.frame_now_secs;
-                    ScrollArea::vertical()
-                        .id_salt("hexu_restore_bar_list")
-                        .max_height(180.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            for entry in &state.interrupted_restore.sessions {
-                                let agent_id = entry.canonical_id().to_owned();
-                                let mut checked = state.interrupted_restore.is_selected(&agent_id);
-                                let title = entry
-                                    .title
-                                    .as_deref()
-                                    .filter(|t| !t.trim().is_empty())
-                                    .map(str::to_owned)
-                                    .or_else(|| {
-                                        state
-                                            .agents
-                                            .get(&agent_id)
-                                            .and_then(|a| a.snapshot.title.clone())
-                                            .filter(|t| !t.trim().is_empty())
-                                    })
-                                    .unwrap_or_else(|| {
-                                        let short: String = agent_id.chars().take(12).collect();
-                                        format!("Session {short}")
-                                    });
-                                let workspace_name = entry
-                                    .workspace_id
-                                    .as_deref()
-                                    .and_then(|wid| state.workspaces.get(wid))
-                                    .map(|ws| ws.display_name().to_owned());
-                                let ago = parse_iso_secs(&entry.interrupted_at)
-                                    .map(|secs| relative_time(secs, now_secs));
-
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    let check_key = format!("restore_chk_{agent_id}");
-                                    let check_resp = ui
-                                        .push_id(&check_key, |ui| ui.checkbox(&mut checked, ""))
-                                        .inner;
-                                    record_rect(ui.ctx(), &check_key, check_resp.rect);
-                                    if check_resp.changed() {
-                                        toggle_select = Some(agent_id.clone());
-                                    }
-
-                                    let open_key = format!("restore_open_{agent_id}");
-                                    let title_btn = ui
-                                        .push_id(&open_key, |ui| {
-                                            let resp = ui.add(
-                                                egui::Button::new(
-                                                    RichText::new(&title)
-                                                        .font(ui_font(Weight::Medium, 12.0))
-                                                        .color(p.foreground),
-                                                )
-                                                .frame(false),
-                                            );
-                                            if resp.hovered() {
-                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            resp
-                                        })
-                                        .inner;
-                                    record_rect(ui.ctx(), &open_key, title_btn.rect);
-                                    let title_btn =
-                                        if let Some(summary) = entry.last_turn_summary.as_deref() {
-                                            title_btn.on_hover_text(summary)
-                                        } else {
-                                            title_btn
-                                        };
-                                    if title_btn.clicked() {
-                                        open_agent = Some(agent_id.clone());
-                                    }
-
-                                    if let Some(ws) = workspace_name {
-                                        ui.label(
-                                            RichText::new(ws)
-                                                .font(ui_font(Weight::Regular, 11.5))
-                                                .color(p.foreground_muted),
-                                        );
-                                    }
-
-                                    if entry.had_active_goal {
-                                        badge(ui, p, Tone::Info, "goal");
-                                    }
-                                    if entry.status == InterruptedSessionStatus::Failed {
-                                        badge(ui, p, Tone::Warning, "retry");
-                                    }
-
-                                    if let Some(ago_text) = ago {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(ago_text)
-                                                        .font(ui_font(Weight::Regular, 11.0))
-                                                        .color(p.foreground_muted),
-                                                );
-                                            },
-                                        );
-                                    }
+                    let mut render_rows = |ui: &mut Ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for entry in &state.interrupted_restore.sessions {
+                            let agent_id = entry.canonical_id().to_owned();
+                            let mut checked = state.interrupted_restore.is_selected(&agent_id);
+                            let title = entry
+                                .title
+                                .as_deref()
+                                .filter(|t| !t.trim().is_empty())
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    state
+                                        .agents
+                                        .get(&agent_id)
+                                        .and_then(|a| a.snapshot.title.clone())
+                                        .filter(|t| !t.trim().is_empty())
+                                })
+                                .unwrap_or_else(|| {
+                                    let short: String = agent_id.chars().take(12).collect();
+                                    format!("Session {short}")
                                 });
-                            }
-                        });
+                            let workspace_name = entry
+                                .workspace_id
+                                .as_deref()
+                                .and_then(|wid| state.workspaces.get(wid))
+                                .map(|ws| ws.display_name().to_owned());
+                            let ago = parse_iso_secs(&entry.interrupted_at)
+                                .map(|secs| relative_time(secs, now_secs));
+
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let check_key = format!("restore_chk_{agent_id}");
+                                let check_resp = ui
+                                    .push_id(&check_key, |ui| ui.checkbox(&mut checked, ""))
+                                    .inner;
+                                record_rect(ui.ctx(), &check_key, check_resp.rect);
+                                if check_resp.changed() {
+                                    toggle_select = Some(agent_id.clone());
+                                }
+
+                                let open_key = format!("restore_open_{agent_id}");
+                                let title_btn = ui
+                                    .push_id(&open_key, |ui| {
+                                        let resp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(&title)
+                                                    .font(ui_font(Weight::Medium, 12.0))
+                                                    .color(p.foreground),
+                                            )
+                                            .frame(false),
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        resp
+                                    })
+                                    .inner;
+                                record_rect(ui.ctx(), &open_key, title_btn.rect);
+                                let title_btn =
+                                    if let Some(summary) = entry.last_turn_summary.as_deref() {
+                                        title_btn.on_hover_text(summary)
+                                    } else {
+                                        title_btn
+                                    };
+                                if title_btn.clicked() {
+                                    open_agent = Some(agent_id.clone());
+                                }
+
+                                if let Some(ws) = workspace_name {
+                                    ui.label(
+                                        RichText::new(ws)
+                                            .font(ui_font(Weight::Regular, 11.5))
+                                            .color(p.foreground_muted),
+                                    );
+                                }
+
+                                if entry.had_active_goal {
+                                    badge(ui, p, Tone::Info, "goal");
+                                }
+                                if entry.status == InterruptedSessionStatus::Failed {
+                                    badge(ui, p, Tone::Warning, "retry");
+                                }
+
+                                if let Some(ago_text) = ago {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(ago_text)
+                                                    .font(ui_font(Weight::Regular, 11.0))
+                                                    .color(p.foreground_muted),
+                                            );
+                                        },
+                                    );
+                                }
+                            });
+                        }
+                    };
+                    if state.interrupted_restore.sessions.len() > 6 {
+                        ScrollArea::vertical()
+                            .id_salt("hexu_restore_bar_list")
+                            .max_height(180.0)
+                            .auto_shrink([false, true])
+                            .show(ui, render_rows);
+                    } else {
+                        render_rows(ui);
+                    }
                 }
             });
             record_rect(ui.ctx(), BAR_ID, frame_resp.response.rect);

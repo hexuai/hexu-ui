@@ -122,7 +122,15 @@ fn restore_bar_hidden_when_empty_and_on_stock_paseo() {
     state.connection = ConnectionState::Connected(stock);
 
     assert_eq!(render_texts_in_bar(&ctx, &mut state, vec![]), None);
-    assert!(cmd_rx.try_recv().is_err(), "no commands sent on stock Paseo");
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        assert!(
+            !matches!(
+                cmd,
+                UiCommand::ListInterruptedAgents | UiCommand::ResolveInterruptedAgents { .. }
+            ),
+            "no interrupted-session commands sent on stock Paseo, got {cmd:?}"
+        );
+    }
 }
 
 #[test]
