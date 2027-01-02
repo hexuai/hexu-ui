@@ -2,6 +2,7 @@
 
 pub mod ab_picker;
 pub mod annotator;
+pub mod chart;
 pub mod model;
 pub mod motion_curve;
 pub mod nudger;
@@ -206,6 +207,7 @@ impl VisualAskState {
             ),
             WidgetState::PriorityBoard(s) => format!("{} columns", s.columns.len()),
             WidgetState::MotionCurve(s) => format!("{}ms · {}", s.duration_ms, s.preset),
+            WidgetState::Chart(s) => format!("{} elements", s.elements.len()),
             WidgetState::Unknown(_) => "custom".to_owned(),
         };
         format!("{} · {detail}", session.kind.label())
@@ -444,6 +446,7 @@ pub fn render_widget(ui: &mut Ui, p: &Palette, session: &mut VisualAskSession) -
         WidgetState::Sketchpad(s) => sketchpad::show(ui, p, s, &req_id),
         WidgetState::PriorityBoard(s) => priority_board::show(ui, p, s, &req_id),
         WidgetState::MotionCurve(s) => motion_curve::show(ui, p, s, &req_id),
+        WidgetState::Chart(s) => chart::show(ui, p, s, &req_id),
         WidgetState::Unknown(raw) => {
             ui.label(
                 egui::RichText::new("This Visual Ask widget type is from a newer plugin version.")
@@ -656,7 +659,7 @@ pub fn show_playground(ui: &mut Ui, state: &mut AppState) {
             ui,
             &p,
             "Visual Ask Playground",
-            "Try all 7 interactive visual prompts that coding agents can invoke with the visual_ask tool.",
+            "Try all 8 interactive visual prompts that coding agents can invoke with the visual_ask tool.",
             |ui| {
                 if TextButton::new(ButtonKind::Ghost, "Reset Sample")
                     .icon(Icon::RotateCcw)
@@ -665,7 +668,7 @@ pub fn show_playground(ui: &mut Ui, state: &mut AppState) {
                 {
                     state.visual_ask.reset_playground_active();
                 }
-                badge(ui, &p, Tone::Accent, "7 native widgets");
+                badge(ui, &p, Tone::Accent, "8 native widgets");
             },
         );
         ui.add_space(12.0);

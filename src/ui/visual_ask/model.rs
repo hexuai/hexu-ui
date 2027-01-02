@@ -1,3 +1,4 @@
+use crate::ui::elements::model as el_model;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -18,12 +19,14 @@ pub enum VisualAskKind {
     Sketchpad,
     PriorityBoard,
     MotionCurve,
+    #[serde(alias = "sciviz", alias = "data_view")]
+    Chart,
     #[serde(other)]
     Unknown,
 }
 
 impl VisualAskKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Annotator,
         Self::Nudger,
         Self::Tradeoff,
@@ -31,6 +34,7 @@ impl VisualAskKind {
         Self::Sketchpad,
         Self::PriorityBoard,
         Self::MotionCurve,
+        Self::Chart,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -42,6 +46,7 @@ impl VisualAskKind {
             Self::Sketchpad => "sketchpad",
             Self::PriorityBoard => "priority_board",
             Self::MotionCurve => "motion_curve",
+            Self::Chart => "chart",
             Self::Unknown => "unknown",
         }
     }
@@ -55,6 +60,7 @@ impl VisualAskKind {
             Self::Sketchpad => "Flow Sketchpad",
             Self::PriorityBoard => "Priority Board",
             Self::MotionCurve => "Motion Curve",
+            Self::Chart => "Scientific Viz",
             Self::Unknown => "Unknown Widget",
         }
     }
@@ -68,6 +74,7 @@ impl VisualAskKind {
             Self::Sketchpad => "Sketchpad",
             Self::PriorityBoard => "Priority",
             Self::MotionCurve => "Motion",
+            Self::Chart => "SciViz",
             Self::Unknown => "Unknown",
         }
     }
@@ -81,6 +88,7 @@ impl VisualAskKind {
             Self::Sketchpad => "Drag nodes, wire arrows, attach sticky notes, and cross out skipped steps",
             Self::PriorityBoard => "Drag or keyboard-sort work across Now, Next, and Skip columns",
             Self::MotionCurve => "Sculpt cubic-bezier handles and feel the easing live",
+            Self::Chart => "Inspect interactive plots, Pareto tradeoffs, distributions, heatmaps, and tables",
             Self::Unknown => "Unsupported widget type from a newer plugin version",
         }
     }
@@ -1443,6 +1451,316 @@ impl MotionCurveState {
 }
 
 // ---------------------------------------------------------------------------
+// Widget #8: Scientific Visualization & Data Inspector ("SciViz")
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChartSelection {
+    pub kind: String,
+    pub element_id: String,
+    pub label: String,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub series_index: Option<usize>,
+    pub index: Option<usize>,
+    pub value: Option<f64>,
+}
+
+impl ChartSelection {
+    pub fn summary(&self) -> String {
+        if let (Some(x), Some(y)) = (self.x, self.y) {
+            format!("{} (x={:.3}, y={:.3})", self.label, x, y)
+        } else if let Some(v) = self.value {
+            format!("{} ({:.3})", self.label, v)
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChartState {
+    pub elements: Vec<el_model::ElementSpec>,
+    pub selection: Option<ChartSelection>,
+    pub active_tab: Option<String>,
+    pub note: String,
+}
+
+impl Default for ChartState {
+    fn default() -> Self {
+        Self::sample()
+    }
+}
+
+impl ChartState {
+    pub fn sample() -> Self {
+        let kpis = el_model::ElementSpec::MetricGrid {
+            id: "va_sciviz_kpis".into(),
+            columns: 4,
+            cards: vec![
+                el_model::MetricCardSpec {
+                    id: "baseline".into(),
+                    label: "Baseline Loss".into(),
+                    value: "2.482".into(),
+                    delta: "iter #0".into(),
+                    delta_tone: el_model::SemanticTone::Neutral,
+                    caption: "Commit 9a2f1c0".into(),
+                    sparkline: None,
+                    action_id: String::new(),
+                },
+                el_model::MetricCardSpec {
+                    id: "best".into(),
+                    label: "Best Achieved".into(),
+                    value: "1.704".into(),
+                    delta: "-31.3%".into(),
+                    delta_tone: el_model::SemanticTone::Success,
+                    caption: "1.46x lower loss".into(),
+                    sparkline: Some(el_model::SparklineSpec {
+                        values: vec![2.482, 2.290, 2.340, 2.085, 1.920, 1.955, 1.790, 1.704],
+                        baseline: Some(2.482),
+                        tone: el_model::SemanticTone::Success,
+                        ..Default::default()
+                    }),
+                    action_id: String::new(),
+                },
+                el_model::MetricCardSpec {
+                    id: "keep_rate".into(),
+                    label: "Keep Rate".into(),
+                    value: "71.4%".into(),
+                    delta: "5 / 7 kept".into(),
+                    delta_tone: el_model::SemanticTone::Accent,
+                    caption: "2 reverted, 0 errors".into(),
+                    sparkline: None,
+                    action_id: String::new(),
+                },
+                el_model::MetricCardSpec {
+                    id: "eval_p50".into(),
+                    label: "Median Eval".into(),
+                    value: "14.2 s".into(),
+                    delta: "p95 19.8 s".into(),
+                    delta_tone: el_model::SemanticTone::Info,
+                    caption: "8 benchmarks run".into(),
+                    sparkline: None,
+                    action_id: String::new(),
+                },
+            ],
+        };
+
+        let line = el_model::ElementSpec::LinePlot(el_model::LinePlotSpec {
+            id: "va_loss_curve".into(),
+            title: "Validation Loss Over Iterations".into(),
+            subtitle: "Toggle Log Y, EMA smoothing, or drag to brush-zoom".into(),
+            x_label: "Iteration".into(),
+            y_label: "Val Loss".into(),
+            y_unit: "nll".into(),
+            series: vec![el_model::LineSeries {
+                id: "val_loss".into(),
+                label: "Val Loss".into(),
+                points: vec![
+                    el_model::DataPoint { x: 0.0, y: 2.482, label: "#0 Baseline".into(), annotation: "Initial checkpoint".into(), status: el_model::PointStatus::Kept, delta_pct: None, action_id: String::new() },
+                    el_model::DataPoint { x: 1.0, y: 2.290, label: "#1 Warmup".into(), annotation: "Linear warmup 200 steps".into(), status: el_model::PointStatus::Kept, delta_pct: Some(-7.74), action_id: String::new() },
+                    el_model::DataPoint { x: 2.0, y: 2.340, label: "#2 High LR".into(), annotation: "LR 1e-3 diverged slightly".into(), status: el_model::PointStatus::Reverted, delta_pct: Some(2.18), action_id: String::new() },
+                    el_model::DataPoint { x: 3.0, y: 2.085, label: "#3 Cosine".into(), annotation: "Cosine decay schedule".into(), status: el_model::PointStatus::Kept, delta_pct: Some(-8.95), action_id: String::new() },
+                    el_model::DataPoint { x: 4.0, y: 1.920, label: "#4 RMSNorm".into(), annotation: "Pre-norm RMSNorm".into(), status: el_model::PointStatus::Kept, delta_pct: Some(-7.91), action_id: String::new() },
+                    el_model::DataPoint { x: 5.0, y: 1.955, label: "#5 Dropout".into(), annotation: "Dropout 0.2 underfit".into(), status: el_model::PointStatus::Reverted, delta_pct: Some(1.82), action_id: String::new() },
+                    el_model::DataPoint { x: 6.0, y: 1.790, label: "#6 SwiGLU".into(), annotation: "SwiGLU FFN activation".into(), status: el_model::PointStatus::Kept, delta_pct: Some(-6.77), action_id: String::new() },
+                    el_model::DataPoint { x: 7.0, y: 1.704, label: "#7 RoPE".into(), annotation: "Rotary embeddings theta=500k".into(), status: el_model::PointStatus::Kept, delta_pct: Some(-4.80), action_id: String::new() },
+                ],
+                ..Default::default()
+            }],
+            scale_y: el_model::ScaleMode::Linear,
+            show_log_toggle: true,
+            ema_alpha: 0.0,
+            show_ema_control: true,
+            show_best_frontier: true,
+            direction: el_model::Direction::Minimize,
+            baseline: Some(2.482),
+            baseline_label: "Baseline".into(),
+            height: 230.0,
+            allow_zoom: true,
+        });
+
+        let scatter = el_model::ElementSpec::ScatterPlot(el_model::ScatterPlotSpec {
+            id: "va_pareto".into(),
+            title: "Eval Latency vs Validation Loss".into(),
+            subtitle: "Pareto frontier highlights fastest low-loss candidates".into(),
+            x_label: "Eval Duration".into(),
+            y_label: "Val Loss".into(),
+            x_unit: "s".into(),
+            y_unit: "nll".into(),
+            show_pareto: true,
+            x_direction: el_model::Direction::Minimize,
+            y_direction: el_model::Direction::Minimize,
+            groups: vec![el_model::ScatterGroup {
+                id: "runs".into(),
+                label: "Candidates".into(),
+                points: vec![
+                    el_model::ScatterPoint { x: 12.1, y: 2.482, label: "#0 Baseline".into(), status: el_model::PointStatus::Kept, ..Default::default() },
+                    el_model::ScatterPoint { x: 13.0, y: 2.290, label: "#1 Warmup".into(), status: el_model::PointStatus::Kept, ..Default::default() },
+                    el_model::ScatterPoint { x: 15.8, y: 2.340, label: "#2 High LR".into(), status: el_model::PointStatus::Reverted, ..Default::default() },
+                    el_model::ScatterPoint { x: 13.6, y: 2.085, label: "#3 Cosine".into(), status: el_model::PointStatus::Kept, ..Default::default() },
+                    el_model::ScatterPoint { x: 14.2, y: 1.920, label: "#4 RMSNorm".into(), status: el_model::PointStatus::Kept, ..Default::default() },
+                    el_model::ScatterPoint { x: 17.5, y: 1.790, label: "#6 SwiGLU".into(), status: el_model::PointStatus::Kept, ..Default::default() },
+                    el_model::ScatterPoint { x: 16.4, y: 1.704, label: "#7 RoPE".into(), status: el_model::PointStatus::Kept, ..Default::default() },
+                ],
+                ..Default::default()
+            }],
+            height: 220.0,
+            ..Default::default()
+        });
+
+        let waterfall = el_model::ElementSpec::BarChart(el_model::BarChartSpec {
+            id: "va_waterfall".into(),
+            title: "Per-Iteration Delta Waterfall".into(),
+            x_label: "Iteration".into(),
+            y_label: "Delta %".into(),
+            y_unit: "%".into(),
+            mode: el_model::BarChartMode::Waterfall,
+            direction: el_model::Direction::Minimize,
+            bars: vec![
+                el_model::BarItem { id: "1".into(), label: "#1".into(), value: -7.74, delta_label: "-7.7%".into(), annotation: "Warmup".into(), ..Default::default() },
+                el_model::BarItem { id: "2".into(), label: "#2".into(), value: 2.18, delta_label: "+2.2%".into(), annotation: "High LR".into(), ..Default::default() },
+                el_model::BarItem { id: "3".into(), label: "#3".into(), value: -8.95, delta_label: "-9.0%".into(), annotation: "Cosine".into(), ..Default::default() },
+                el_model::BarItem { id: "4".into(), label: "#4".into(), value: -7.91, delta_label: "-7.9%".into(), annotation: "RMSNorm".into(), ..Default::default() },
+                el_model::BarItem { id: "5".into(), label: "#5".into(), value: 1.82, delta_label: "+1.8%".into(), annotation: "Dropout".into(), ..Default::default() },
+                el_model::BarItem { id: "6".into(), label: "#6".into(), value: -6.77, delta_label: "-6.8%".into(), annotation: "SwiGLU".into(), ..Default::default() },
+                el_model::BarItem { id: "7".into(), label: "#7".into(), value: -4.80, delta_label: "-4.8%".into(), annotation: "RoPE".into(), ..Default::default() },
+            ],
+            height: 210.0,
+            ..Default::default()
+        });
+
+        let hist = el_model::ElementSpec::Histogram(el_model::HistogramSpec {
+            id: "va_hist".into(),
+            title: "Eval Duration Distribution".into(),
+            x_label: "Duration".into(),
+            y_label: "Runs".into(),
+            unit: "s".into(),
+            values: vec![12.1, 13.0, 13.6, 14.2, 14.8, 15.8, 16.4, 17.5, 19.8],
+            height: 200.0,
+            ..Default::default()
+        });
+
+        let heatmap = el_model::ElementSpec::Heatmap(el_model::HeatmapSpec {
+            id: "va_heatmap".into(),
+            title: "LR x Weight Decay Sweep".into(),
+            x_labels: vec!["0.01".into(), "0.05".into(), "0.10".into(), "0.20".into()],
+            y_labels: vec!["1e-4".into(), "3e-4".into(), "6e-4".into()],
+            values: vec![
+                vec![Some(2.12), Some(2.04), Some(1.98), Some(2.06)],
+                vec![Some(1.88), Some(1.76), Some(1.70), Some(1.81)],
+                vec![Some(1.95), Some(1.85), Some(1.92), Some(2.24)],
+            ],
+            colormap: el_model::ColorMap::Viridis,
+            height: 210.0,
+            ..Default::default()
+        });
+
+        let table = el_model::ElementSpec::DataTable(el_model::DataTableSpec {
+            id: "va_table".into(),
+            title: "Experiment Ledger".into(),
+            columns: vec![
+                el_model::TableColumn { key: "iter".into(), label: "#".into(), numeric: true, width: Some(48.0), ..Default::default() },
+                el_model::TableColumn { key: "decision".into(), label: "Status".into(), width: Some(86.0), ..Default::default() },
+                el_model::TableColumn { key: "metric".into(), label: "Val Loss".into(), numeric: true, width: Some(92.0), ..Default::default() },
+                el_model::TableColumn { key: "hypothesis".into(), label: "Hypothesis".into(), ..Default::default() },
+            ],
+            rows: vec![
+                el_model::TableRow {
+                    id: "iter_7".into(),
+                    cells: vec![
+                        el_model::TableCell { text: "#7".into(), sort_value: Some(7.0), mono: true, ..Default::default() },
+                        el_model::TableCell { text: "kept".into(), pill_tone: Some(el_model::SemanticTone::Success), ..Default::default() },
+                        el_model::TableCell { text: "1.704".into(), sort_value: Some(1.704), mono: true, ..Default::default() },
+                        el_model::TableCell { text: "Rotary embeddings theta=500k".into(), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                el_model::TableRow {
+                    id: "iter_6".into(),
+                    cells: vec![
+                        el_model::TableCell { text: "#6".into(), sort_value: Some(6.0), mono: true, ..Default::default() },
+                        el_model::TableCell { text: "kept".into(), pill_tone: Some(el_model::SemanticTone::Success), ..Default::default() },
+                        el_model::TableCell { text: "1.790".into(), sort_value: Some(1.790), mono: true, ..Default::default() },
+                        el_model::TableCell { text: "SwiGLU FFN activation".into(), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                el_model::TableRow {
+                    id: "iter_5".into(),
+                    cells: vec![
+                        el_model::TableCell { text: "#5".into(), sort_value: Some(5.0), mono: true, ..Default::default() },
+                        el_model::TableCell { text: "reverted".into(), pill_tone: Some(el_model::SemanticTone::Neutral), ..Default::default() },
+                        el_model::TableCell { text: "1.955".into(), sort_value: Some(1.955), mono: true, ..Default::default() },
+                        el_model::TableCell { text: "Dropout 0.2 underfit".into(), ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+            ],
+            max_height: 180.0,
+            ..Default::default()
+        });
+
+        let tabs = el_model::ElementSpec::Tabs {
+            id: "va_sciviz_tabs".into(),
+            active: "curve".into(),
+            tabs: vec![
+                el_model::ElementTab { id: "curve".into(), label: "Loss Curve".into(), content: vec![line], ..Default::default() },
+                el_model::ElementTab { id: "waterfall".into(), label: "Waterfall".into(), content: vec![waterfall], ..Default::default() },
+                el_model::ElementTab { id: "pareto".into(), label: "Pareto".into(), content: vec![scatter], ..Default::default() },
+                el_model::ElementTab { id: "dist".into(), label: "Distribution".into(), content: vec![hist], ..Default::default() },
+                el_model::ElementTab { id: "heatmap".into(), label: "Sweep".into(), content: vec![heatmap], ..Default::default() },
+                el_model::ElementTab { id: "table".into(), label: "Ledger".into(), content: vec![table], ..Default::default() },
+            ],
+        };
+
+        Self {
+            elements: vec![kpis, tabs],
+            selection: None,
+            active_tab: Some("curve".into()),
+            note: String::new(),
+        }
+    }
+
+    pub fn from_params(params: &Value) -> Self {
+        let mut parsed = Vec::new();
+        if let Some(arr) = params.get("elements").and_then(Value::as_array) {
+            for item in arr.iter().take(24) {
+                if let Ok(spec) = serde_json::from_value::<el_model::ElementSpec>(item.clone()) {
+                    parsed.push(spec);
+                }
+            }
+        } else if let Some(single) = params.get("element")
+            && let Ok(spec) = serde_json::from_value::<el_model::ElementSpec>(single.clone())
+        {
+            parsed.push(spec);
+        } else if let Ok(spec) = serde_json::from_value::<el_model::ElementSpec>(params.clone()) {
+            parsed.push(spec);
+        }
+
+        if parsed.is_empty() {
+            return Self::sample();
+        }
+        Self {
+            elements: parsed,
+            selection: None,
+            active_tab: None,
+            note: String::new(),
+        }
+    }
+
+    pub fn to_response_json(&self) -> Value {
+        json!({
+            "selected": self.selection,
+            "activeTab": self.active_tab,
+            "note": self.note.trim(),
+            "elementCount": self.elements.len(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unified widget enum & session container
 // ---------------------------------------------------------------------------
 
@@ -1455,6 +1773,7 @@ pub enum WidgetState {
     Sketchpad(SketchpadState),
     PriorityBoard(PriorityBoardState),
     MotionCurve(MotionCurveState),
+    Chart(ChartState),
     Unknown(String),
 }
 
@@ -1468,6 +1787,7 @@ impl WidgetState {
             VisualAskKind::Sketchpad => Self::Sketchpad(SketchpadState::from_params(params)),
             VisualAskKind::PriorityBoard => Self::PriorityBoard(PriorityBoardState::from_params(params)),
             VisualAskKind::MotionCurve => Self::MotionCurve(MotionCurveState::from_params(params)),
+            VisualAskKind::Chart => Self::Chart(ChartState::from_params(params)),
             VisualAskKind::Unknown => Self::Unknown(params.to_string()),
         }
     }
@@ -1481,6 +1801,7 @@ impl WidgetState {
             VisualAskKind::Sketchpad => Self::Sketchpad(SketchpadState::sample()),
             VisualAskKind::PriorityBoard => Self::PriorityBoard(PriorityBoardState::sample()),
             VisualAskKind::MotionCurve => Self::MotionCurve(MotionCurveState::sample()),
+            VisualAskKind::Chart => Self::Chart(ChartState::sample()),
             VisualAskKind::Unknown => Self::Unknown(String::new()),
         }
     }
@@ -1494,6 +1815,7 @@ impl WidgetState {
             Self::Sketchpad(s) => s.to_response_json(),
             Self::PriorityBoard(s) => s.to_response_json(),
             Self::MotionCurve(s) => s.to_response_json(),
+            Self::Chart(s) => s.to_response_json(),
             Self::Unknown(_) => json!({}),
         }
     }

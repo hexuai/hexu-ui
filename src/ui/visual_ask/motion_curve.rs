@@ -2,6 +2,7 @@ use super::model::{EASING_PRESETS, MotionCurveState, WidgetAction};
 use crate::icons::Icon;
 use crate::motion;
 use crate::theme::{Palette, ui_font, ui_mono};
+use crate::ui::elements::axes::{paint_plot_frame, paint_unit_grid};
 use crate::ui::widgets::{
     ButtonKind, TextButton, Tone, badge, paint_focus_ring, tool_chip,
 };
@@ -44,8 +45,7 @@ pub fn show(
             )
         });
         let painter = ui.painter_at(outer);
-        painter.rect_filled(outer, CornerRadius::same(10), p.surface1);
-        painter.rect_stroke(outer, CornerRadius::same(10), Stroke::new(1.0, p.border), StrokeKind::Inside);
+        paint_plot_frame(&painter, p, outer, false);
 
         // Inner plot box leaving vertical margin for spring overshoot (-0.4..=1.4)
         let plot = Rect::from_min_max(
@@ -64,7 +64,8 @@ pub fn show(
             (nx, ny)
         };
 
-        // Unit box & diagonal reference line
+        // Unit box, subtle grid & diagonal reference line
+        paint_unit_grid(&painter, p, plot, 4, false);
         painter.rect_stroke(plot, CornerRadius::ZERO, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
         painter.line_segment([to_screen(0.0, 0.0), to_screen(1.0, 1.0)], Stroke::new(1.0, p.border));
 

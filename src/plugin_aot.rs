@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 use crate::config::AppConfig;
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::elements;
+use crate::ui::elements::model as el_model;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, CONTROL_RADIUS, FIELD_PADDING, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
     badge, cached_no_wrap_galley, dialog_backdrop, growing_field, hairline, hover_fill, menu_row, paint_icon,
@@ -446,6 +448,10 @@ impl PluginUiNode {
             | Self::Pressable { children, .. } => {
                 children.iter_mut().any(|child| child.type_into(id, text))
             }
+            Self::Split { left, right, .. } => left.type_into(id, text) || right.type_into(id, text),
+            Self::Tabs { tabs, .. } => tabs
+                .iter_mut()
+                .any(|t| t.content.as_mut().is_some_and(|c| c.type_into(id, text))),
             Self::Input { input_id, value, .. } if input_id == id => {
                 text.clone_into(value);
                 true
@@ -659,6 +665,144 @@ pub enum PluginUiNode {
         tone: String,
     },
     Divider,
+    #[serde(rename = "line_plot", alias = "linePlot")]
+    LinePlot {
+        #[serde(flatten)]
+        spec: el_model::LinePlotSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "scatter_plot", alias = "scatterPlot")]
+    ScatterPlot {
+        #[serde(flatten)]
+        spec: el_model::ScatterPlotSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "bar_chart", alias = "barChart")]
+    BarChart {
+        #[serde(flatten)]
+        spec: el_model::BarChartSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "histogram")]
+    Histogram {
+        #[serde(flatten)]
+        spec: el_model::HistogramSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "heatmap")]
+    Heatmap {
+        #[serde(flatten)]
+        spec: el_model::HeatmapSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "metric_card", alias = "metricCard")]
+    MetricCard {
+        #[serde(flatten)]
+        spec: el_model::MetricCardSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "metric_grid", alias = "metricGrid")]
+    MetricGrid {
+        #[serde(default)]
+        id: String,
+        #[serde(default = "default_metric_grid_cols")]
+        columns: usize,
+        #[serde(default)]
+        cards: Vec<el_model::MetricCardSpec>,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "sparkline")]
+    Sparkline {
+        #[serde(flatten)]
+        spec: el_model::SparklineSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "data_table", alias = "dataTable")]
+    DataTable {
+        #[serde(flatten)]
+        spec: el_model::DataTableSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "callout")]
+    Callout {
+        #[serde(flatten)]
+        spec: el_model::CalloutSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "key_value_grid", alias = "keyValueGrid")]
+    KeyValueGrid {
+        #[serde(flatten)]
+        spec: el_model::KeyValueGridSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "stepper")]
+    Stepper {
+        #[serde(flatten)]
+        spec: el_model::StepperSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "diff_strip", alias = "diffStrip")]
+    DiffStrip {
+        #[serde(flatten)]
+        spec: el_model::DiffStripSpec,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "split")]
+    Split {
+        #[serde(default = "default_split_ratio")]
+        ratio: f32,
+        left: Box<PluginUiNode>,
+        right: Box<PluginUiNode>,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+    #[serde(rename = "tabs")]
+    Tabs {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        active: String,
+        #[serde(default)]
+        tabs: Vec<PluginTabItem>,
+        #[serde(default)]
+        style: Option<PluginStyle>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTabItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub badge: String,
+    #[serde(default)]
+    pub action_id: String,
+    #[serde(default)]
+    pub content: Option<Box<PluginUiNode>>,
+}
+
+const fn default_metric_grid_cols() -> usize {
+    4
+}
+
+const fn default_split_ratio() -> f32 {
+    0.5
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -727,7 +871,22 @@ impl PluginUiNode {
             | Self::Text { style, .. }
             | Self::Input { style, .. }
             | Self::Button { style, .. }
-            | Self::Badge { style, .. } => style.as_ref(),
+            | Self::Badge { style, .. }
+            | Self::LinePlot { style, .. }
+            | Self::ScatterPlot { style, .. }
+            | Self::BarChart { style, .. }
+            | Self::Histogram { style, .. }
+            | Self::Heatmap { style, .. }
+            | Self::MetricCard { style, .. }
+            | Self::MetricGrid { style, .. }
+            | Self::Sparkline { style, .. }
+            | Self::DataTable { style, .. }
+            | Self::Callout { style, .. }
+            | Self::KeyValueGrid { style, .. }
+            | Self::Stepper { style, .. }
+            | Self::DiffStrip { style, .. }
+            | Self::Split { style, .. }
+            | Self::Tabs { style, .. } => style.as_ref(),
             Self::Dialog { .. }
             | Self::Icon { .. }
             | Self::Spinner { .. }
@@ -1028,7 +1187,10 @@ fn resolve_icon(name: &str) -> Option<Icon> {
         "Eye" => Some(Icon::Eye),
         "Lock" => Some(Icon::Lock),
         "Blocks" => Some(Icon::Blocks),
-        "Activity" | "Radio" => Some(Icon::Activity),
+        "Activity" | "Radio" | "FlaskConical" => Some(Icon::Activity),
+        "BarChart" | "BarChart2" | "BarChart3" | "LineChart" | "ChartColumn" | "TrendingUp" | "TrendingDown" => {
+            Some(Icon::ChartColumn)
+        }
         "Zap" | "ZapOff" => Some(Icon::Zap),
         _ => None,
     }
@@ -1452,6 +1614,90 @@ fn measure_node(ui: &Ui, p: &Palette, node: &PluginUiNode, avail: f32, fragment_
             )
         }
         PluginUiNode::Divider => Vec2::new(avail, 1.0),
+        PluginUiNode::LinePlot { spec, .. } => {
+            let extra = if spec.title.is_empty() && !spec.show_log_toggle && !spec.show_ema_control {
+                0.0
+            } else {
+                34.0
+            };
+            Vec2::new(avail, el_model::clamp_height(spec.height, 240.0) + extra)
+        }
+        PluginUiNode::ScatterPlot { spec, .. } => {
+            let extra = if spec.title.is_empty() && !spec.show_pareto { 0.0 } else { 32.0 };
+            Vec2::new(avail, el_model::clamp_height(spec.height, 240.0) + extra)
+        }
+        PluginUiNode::BarChart { spec, .. } => {
+            let extra = if spec.title.is_empty() { 0.0 } else { 26.0 };
+            Vec2::new(avail, el_model::clamp_height(spec.height, 220.0) + extra)
+        }
+        PluginUiNode::Histogram { spec, .. } => {
+            let extra = (if spec.title.is_empty() { 0.0 } else { 26.0 })
+                + (if spec.show_stats { 22.0 } else { 0.0 });
+            Vec2::new(avail, el_model::clamp_height(spec.height, 210.0) + extra)
+        }
+        PluginUiNode::Heatmap { spec, .. } => {
+            let extra = if spec.title.is_empty() { 0.0 } else { 26.0 };
+            Vec2::new(avail, el_model::clamp_height(spec.height, 240.0) + extra)
+        }
+        PluginUiNode::MetricCard { spec, .. } => {
+            let mut h = 76.0;
+            if spec.sparkline.is_some() {
+                h += 34.0;
+            }
+            if !spec.caption.is_empty() {
+                h += 18.0;
+            }
+            Vec2::new(avail.min(260.0), h)
+        }
+        PluginUiNode::MetricGrid { columns, cards, .. } => {
+            let cols = (*columns).clamp(1, 6).min(cards.len().max(1));
+            let rows = cards.len().div_ceil(cols).max(1);
+            Vec2::new(avail, rows as f32 * 116.0)
+        }
+        PluginUiNode::Sparkline { spec, .. } => {
+            let w = if spec.width > 0.0 { spec.width.min(avail) } else { 120.0 };
+            let h = if spec.height > 0.0 { spec.height } else { 28.0 };
+            Vec2::new(w, h)
+        }
+        PluginUiNode::DataTable { spec, .. } => {
+            let header = if spec.title.is_empty() && !spec.searchable { 0.0 } else { 36.0 };
+            let body = ((spec.rows.len().max(1) as f32) * 30.0 + 32.0).min(spec.max_height + 32.0);
+            Vec2::new(avail, header + body)
+        }
+        PluginUiNode::Callout { spec, .. } => {
+            let lines = (spec.body.len() / 64).max(1) as f32;
+            Vec2::new(avail, 36.0 + lines * 18.0)
+        }
+        PluginUiNode::KeyValueGrid { spec, .. } => {
+            let cols = spec.columns.clamp(1, 6);
+            let rows = spec.items.len().div_ceil(cols).max(1);
+            Vec2::new(avail, 24.0 + rows as f32 * 40.0)
+        }
+        PluginUiNode::Stepper { .. } => Vec2::new(avail, 40.0),
+        PluginUiNode::DiffStrip { .. } => Vec2::new(avail, 38.0),
+        PluginUiNode::Split { ratio, left, right, .. } => {
+            if avail < 540.0 {
+                let a = node_size(ui, p, left, avail, 0.0);
+                let b = node_size(ui, p, right, avail, 0.0);
+                Vec2::new(avail, a.y + b.y + 10.0)
+            } else {
+                let r = ratio.clamp(0.2, 0.8);
+                let lw = ((avail - 12.0) * r).floor().max(160.0);
+                let rw = (avail - 12.0 - lw).max(160.0);
+                let a = node_size(ui, p, left, lw, 0.0);
+                let b = node_size(ui, p, right, rw, 0.0);
+                Vec2::new(avail, a.y.max(b.y))
+            }
+        }
+        PluginUiNode::Tabs { active, tabs, .. } => {
+            let body_h = tabs
+                .iter()
+                .find(|t| t.id == *active)
+                .or_else(|| tabs.first())
+                .and_then(|t| t.content.as_deref())
+                .map_or(0.0, |c| node_size(ui, p, c, avail, 0.0).y + 8.0);
+            Vec2::new(avail, 34.0 + body_h)
+        }
     };
     Vec2::new(size.x + left + right, (size.y + margins).ceil())
 }
@@ -2123,6 +2369,91 @@ fn render_opaque_node(
         }
         PluginUiNode::Divider => {
             hairline(ui, p);
+        }
+        PluginUiNode::LinePlot { spec, .. } => {
+            let ev = elements::line_plot::show(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::ScatterPlot { spec, .. } => {
+            let ev = elements::scatter_plot::show(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::BarChart { spec, .. } => {
+            let ev = elements::bar_chart::show(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::Histogram { spec, .. } => {
+            let ev = elements::histogram::show(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::Heatmap { spec, .. } => {
+            let ev = elements::heatmap::show(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::MetricCard { spec, .. } => {
+            let ev = elements::metric_card::show_card(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::MetricGrid { columns, cards, .. } => {
+            let ev = elements::metric_card::show_grid(ui, p, *columns, cards);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::Sparkline { spec, .. } => {
+            elements::metric_card::show_sparkline(ui, p, spec);
+        }
+        PluginUiNode::DataTable { spec, .. } => {
+            let ev = elements::data_table::show(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::Callout { spec, .. } => {
+            elements::structural::show_callout(ui, p, spec);
+        }
+        PluginUiNode::KeyValueGrid { spec, .. } => {
+            elements::structural::show_key_value_grid(ui, p, spec);
+        }
+        PluginUiNode::Stepper { spec, .. } => {
+            let ev = elements::structural::show_stepper(ui, p, spec);
+            event = ev.action_id().and_then(press_event);
+        }
+        PluginUiNode::DiffStrip { spec, .. } => {
+            elements::structural::show_diff_strip(ui, p, spec);
+        }
+        PluginUiNode::Split { ratio, left, right, .. } => {
+            let mut left_ev = None;
+            let mut right_ev = None;
+            let _ = elements::structural::show_split(
+                ui,
+                *ratio,
+                |ui| {
+                    left_ev = render_node(ui, p, left, 0.0, Vec2::ZERO);
+                    el_model::ElementEvent::None
+                },
+                |ui| {
+                    right_ev = render_node(ui, p, right, 0.0, Vec2::ZERO);
+                    el_model::ElementEvent::None
+                },
+            );
+            event = left_ev.or(right_ev);
+        }
+        PluginUiNode::Tabs { id, active, tabs, .. } => {
+            let meta: Vec<el_model::TabMeta> = tabs
+                .iter()
+                .map(|t| el_model::TabMeta {
+                    id: t.id.clone(),
+                    label: t.label.clone(),
+                    badge: t.badge.clone(),
+                    action_id: t.action_id.clone(),
+                })
+                .collect();
+            let (selected, tab_ev) = elements::structural::show_tabs_bar(ui, p, id, active, &meta);
+            let mut body_ev = None;
+            if let Some(tab) = tabs.iter().find(|t| t.id == selected)
+                && let Some(content) = tab.content.as_deref()
+            {
+                ui.add_space(8.0);
+                body_ev = render_node(ui, p, content, 0.0, Vec2::ZERO);
+            }
+            event = tab_ev.action_id().and_then(press_event).or(body_ev);
         }
     }
 
@@ -6286,5 +6617,160 @@ mod tests {
         assert_eq!(ln1.attachment_sources.len(), 1);
         assert_eq!(ln1.attachment_sources[0].id, "issues");
         assert_eq!(ln1.attachment_sources[0].name, "Linear issue");
+    }
+
+    #[test]
+    fn declarative_sciviz_plugin_nodes_deserialize_and_render_across_themes() {
+        let tree_json = serde_json::json!({
+            "kind": "vstack",
+            "style": { "gap": 10 },
+            "children": [
+                {
+                    "kind": "metric_grid",
+                    "id": "hero",
+                    "columns": 3,
+                    "cards": [
+                        {
+                            "id": "base",
+                            "label": "Baseline",
+                            "value": "121.4 ms",
+                            "delta": "iter #0",
+                            "deltaTone": "neutral"
+                        },
+                        {
+                            "id": "best",
+                            "label": "Best Achieved",
+                            "value": "98.6 ms",
+                            "delta": "-18.8%",
+                            "deltaTone": "success",
+                            "sparkline": { "values": [121.4, 114.8, 116.2, 107.1, 98.6] }
+                        }
+                    ]
+                },
+                {
+                    "kind": "line_plot",
+                    "id": "primary",
+                    "title": "Latency Over Iterations",
+                    "xLabel": "Iteration",
+                    "yLabel": "ms",
+                    "showLogToggle": true,
+                    "showEmaControl": true,
+                    "showBestFrontier": true,
+                    "direction": "minimize",
+                    "baseline": 121.4,
+                    "series": [{
+                        "id": "run1",
+                        "label": "Run 1",
+                        "points": [
+                            { "x": 0.0, "y": 121.4, "status": "kept", "actionId": "sel_0" },
+                            { "x": 1.0, "y": 114.8, "status": "kept", "deltaPct": -5.44, "actionId": "sel_1" },
+                            { "x": 2.0, "y": 116.2, "status": "reverted", "deltaPct": 1.22, "actionId": "sel_2" },
+                            { "x": 4.0, "y": 98.6, "status": "kept", "deltaPct": -15.15, "actionId": "sel_4" }
+                        ]
+                    }]
+                },
+                {
+                    "kind": "bar_chart",
+                    "id": "wf",
+                    "title": "Improvement Waterfall",
+                    "mode": "waterfall",
+                    "direction": "minimize",
+                    "bars": [
+                        { "id": "1", "label": "#1", "value": -6.6, "deltaLabel": "-5.4%" },
+                        { "id": "2", "label": "#2", "value": 1.4, "deltaLabel": "+1.2%" }
+                    ]
+                },
+                {
+                    "kind": "scatter_plot",
+                    "id": "pareto",
+                    "title": "Tradeoff Scatter",
+                    "showPareto": true,
+                    "groups": [{
+                        "id": "g",
+                        "label": "Candidates",
+                        "points": [
+                            { "x": 12.0, "y": 121.4, "status": "kept" },
+                            { "x": 10.5, "y": 98.6, "status": "kept" }
+                        ]
+                    }]
+                },
+                {
+                    "kind": "histogram",
+                    "id": "hist",
+                    "title": "Duration Distribution",
+                    "unit": "ms",
+                    "values": [100.0, 120.0, 140.0, 180.0, 250.0]
+                },
+                {
+                    "kind": "heatmap",
+                    "id": "hm",
+                    "title": "Sweep",
+                    "xLabels": ["a", "b"],
+                    "yLabels": ["r1", "r2"],
+                    "values": [[1.2, 0.9], [1.5, 0.8]]
+                },
+                {
+                    "kind": "data_table",
+                    "id": "ledger",
+                    "title": "Ledger",
+                    "columns": [
+                        { "key": "iter", "label": "#", "numeric": true },
+                        { "key": "status", "label": "Decision" }
+                    ],
+                    "rows": [
+                        {
+                            "id": "0",
+                            "actionId": "row_0",
+                            "cells": [
+                                { "text": "#0", "sortValue": 0.0, "mono": true },
+                                { "text": "keep", "pillTone": "success" }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "kind": "callout",
+                    "tone": "info",
+                    "title": "Benchmark note",
+                    "body": "Detached worktree evaluation active."
+                },
+                {
+                    "kind": "diff_strip",
+                    "label": "Best vs Baseline",
+                    "before": "121.4 ms",
+                    "after": "98.6 ms",
+                    "delta": "-18.8%",
+                    "tone": "success"
+                }
+            ]
+        });
+
+        let node: PluginUiNode =
+            serde_json::from_value(tree_json).expect("sciviz plugin tree must deserialize");
+
+        for theme in [
+            crate::theme::ThemeKind::Light,
+            crate::theme::ThemeKind::HexuDark,
+            crate::theme::ThemeKind::HighContrastDark,
+            crate::theme::ThemeKind::VistaAero,
+            crate::theme::ThemeKind::LiquidGlass,
+        ] {
+            let p = Palette::for_theme(theme);
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 900.0))),
+                time: Some(1.0),
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let _ = render_plugin_ui_tree(ui, &p, &node);
+                    });
+                });
+            });
+            full.textures_delta.clear();
+            assert!(!full.shapes.is_empty(), "sciviz AOT tree rendered empty in {:?}", theme);
+        }
     }
 }

@@ -2105,7 +2105,8 @@ mod tests {
         let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "visual_ask_playground", "widget": "motion_curve", "reset": true }));
         assert_eq!(r["ok"], true);
         assert_eq!(r["data"]["widget"], "motion_curve");
-        assert_eq!(r["data"]["availableWidgets"].as_array().unwrap().len(), 7);
+        assert_eq!(r["data"]["availableWidgets"].as_array().unwrap().len(), VisualAskKind::ALL.len());
+        assert!(r["data"]["availableWidgets"].as_array().unwrap().iter().any(|v| v == "chart"));
 
         // YOLO status + confirm-gated enable + unguarded disable.
         let r = dispatch(&mut state, &mut sent, &ctx, json!({ "domain": "views", "action": "yolo_status" }));
