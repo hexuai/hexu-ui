@@ -235,6 +235,11 @@ impl eframe::App for HexuUiWebApp {
                 .begin_frame(now, || None, previous, None);
         }
         ui::render_app(ui, &mut self.state);
+        let in_terminal = self.ctx.memory(|memory| memory.focused()).is_some_and(|focused| {
+            let docks = self.state.split_terminal_docks.values();
+            docks.chain([&self.state.terminal_dock]).any(|dock| dock.focus == Some(focused))
+        });
+        super::TERMINAL_HAS_KEYS.store(in_terminal, std::sync::atomic::Ordering::Relaxed);
         self.plugins.sync(&mut self.state, &self.ctx);
         self.pump_backend();
     }

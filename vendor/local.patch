@@ -244,7 +244,21 @@ diff -ruN a/eframe/src/web/events.rs b/eframe/src/web/events.rs
      }
      Ok(())
  }
-@@ -1152,46 +1156,36 @@ impl ResizeObserverContext {
+@@ -227,10 +231,12 @@ pub(crate) fn on_keydown(event: web_sys::KeyboardEvent, runner: &mut AppRunner)
+             modifiers,
+         };
+         let should_stop_propagation = (runner.web_options.should_stop_propagation)(&egui_event);
++        let app_takes_key = (runner.web_options.should_prevent_default)(&egui_event);
+         runner.input.raw.events.push(egui_event);
+         runner.needs_repaint.repaint_asap();
+ 
+-        let prevent_default = should_prevent_default_for_key(runner, &modifiers, active_key);
++        let prevent_default =
++            app_takes_key || should_prevent_default_for_key(runner, &modifiers, active_key);
+ 
+         if false {
+             log::debug!(
+@@ -1152,46 +1158,36 @@ impl ResizeObserverContext {
  // Code ported to Rust from:
  // https://webglfundamentals.org/webgl/lessons/webgl-resizing-the-canvas.html
  fn get_display_size(resize_observer_entries: &js_sys::Array) -> Result<(u32, u32), JsValue> {

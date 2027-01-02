@@ -11,6 +11,7 @@ pub mod audio;
 pub mod browser_api;
 pub mod demo;
 pub mod terminal_vt;
+#[cfg(any(target_arch = "wasm32", test))]
 pub mod transport;
 pub mod url_util;
 
@@ -55,6 +56,70 @@ impl GraphicsBackend {
                 }
                 text
             }
+        }
+    }
+}
+
+/// Whether a terminal has the keyboard, which gets the keys of the browser as well.
+#[cfg(target_arch = "wasm32")]
+pub(crate) static TERMINAL_HAS_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the browser must not act on an event itself. Keys it does not need stay its own, such as
+/// F5 and Ctrl+T. Everything else would scroll, select or drop something in the page.
+#[cfg(any(target_arch = "wasm32", test))]
+fn should_prevent_browser_default(event: &egui::Event, in_terminal: bool) -> bool {
+    use egui::{Event, Key};
+    let Event::Key { key, modifiers, .. } = event else { return true };
+    if in_terminal && modifiers.ctrl && !modifiers.shift && !modifiers.alt {
+        // The browser makes the clipboard events from these.
+        return !matches!(key, Key::C | Key::V | Key::X)
+            && terminal_vt::encode_key_input(*key, *modifiers, false).is_some();
+    }
+    modifiers.command
+        && matches!(
+            key,
+            Key::K
+                | Key::P
+                | Key::B
+                | Key::E
+                | Key::L
+                | Key::S
+                | Key::O
+                | Key::Comma
+                | Key::Backslash
+                | Key::Backtick
+                | Key::OpenBracket
+                | Key::CloseBracket
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_prevent_browser_default;
+    use egui::{Event, Key, Modifiers};
+
+    #[test]
+    fn the_browser_keeps_only_the_keys_that_the_app_does_not_use() {
+        let press = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        for key in [Key::K, Key::L, Key::B, Key::E] {
+            assert!(should_prevent_browser_default(&press(key, ctrl), false), "{key:?}");
+            assert!(!should_prevent_browser_default(&press(key, Modifiers::NONE), false), "{key:?}");
+        }
+        for (key, in_terminal) in [(Key::R, true), (Key::D, true), (Key::C, false), (Key::V, false)] {
+            assert!(!should_prevent_browser_default(&press(key, ctrl), false), "{key:?}");
+            assert_eq!(should_prevent_browser_default(&press(key, ctrl), true), in_terminal, "{key:?}");
+        }
+        assert!(!should_prevent_browser_default(&press(Key::F5, Modifiers::NONE), true));
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::Vec2::Y,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        for event in [wheel, Event::PointerMoved(egui::Pos2::ZERO), Event::Paste("a".into()), Event::Copy] {
+            assert!(should_prevent_browser_default(&event, false), "{event:?}");
         }
     }
 }
@@ -137,25 +202,9 @@ mod boot {
             .filter(|s| !s.trim().is_empty()))
     }
 
-    fn should_prevent_browser_default(event: &egui::Event) -> bool {
-        match event {
-            egui::Event::Key { key, modifiers, .. } if modifiers.command => matches!(
-                key,
-                egui::Key::K
-                    | egui::Key::P
-                    | egui::Key::B
-                    | egui::Key::E
-                    | egui::Key::L
-                    | egui::Key::S
-                    | egui::Key::O
-                    | egui::Key::Comma
-                    | egui::Key::Backslash
-                    | egui::Key::Backtick
-                    | egui::Key::OpenBracket
-                    | egui::Key::CloseBracket
-            ),
-            _ => false,
-        }
+    fn prevents_default(event: &egui::Event) -> bool {
+        let in_terminal = super::TERMINAL_HAS_KEYS.load(std::sync::atomic::Ordering::Relaxed);
+        super::should_prevent_browser_default(event, in_terminal)
     }
 
     fn make_webgpu_options() -> eframe::WebOptions {
@@ -165,7 +214,7 @@ mod boot {
         options.renderer = eframe::Renderer::Wgpu;
         options.dithering = false;
         options.wgpu_options.wgpu_setup = egui_wgpu::WgpuSetup::CreateNew(setup);
-        options.should_prevent_default = Box::new(should_prevent_browser_default);
+        options.should_prevent_default = Box::new(prevents_default);
         options
     }
 
@@ -174,7 +223,7 @@ mod boot {
         options.renderer = eframe::Renderer::Glow;
         options.webgl_context_option = eframe::WebGlContextOption::WebGl2;
         options.dithering = false;
-        options.should_prevent_default = Box::new(should_prevent_browser_default);
+        options.should_prevent_default = Box::new(prevents_default);
         options
     }
 

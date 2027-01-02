@@ -231,10 +231,12 @@ pub(crate) fn on_keydown(event: web_sys::KeyboardEvent, runner: &mut AppRunner) 
             modifiers,
         };
         let should_stop_propagation = (runner.web_options.should_stop_propagation)(&egui_event);
+        let app_takes_key = (runner.web_options.should_prevent_default)(&egui_event);
         runner.input.raw.events.push(egui_event);
         runner.needs_repaint.repaint_asap();
 
-        let prevent_default = should_prevent_default_for_key(runner, &modifiers, active_key);
+        let prevent_default =
+            app_takes_key || should_prevent_default_for_key(runner, &modifiers, active_key);
 
         if false {
             log::debug!(

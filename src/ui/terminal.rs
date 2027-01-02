@@ -11,6 +11,8 @@ use crate::{
 };
 use egui::Ui;
 
+#[cfg(not(hexu_ui_ghostty))]
+use crate::{state::ConnectionState, time::Instant};
 #[cfg(hexu_ui_ghostty)]
 use crate::{
     client::{TerminalSlot, UiCommand},
@@ -329,7 +331,7 @@ fn show_web_vt(
     is_active: bool,
 ) {
     use crate::client::UiCommand;
-    use crate::web::terminal_vt::{encode_key_input, resolve_vt_color};
+    use crate::web::terminal_vt::{encode_key_input, encode_paste, resolve_vt_color};
     use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
     let p = state.palette;
@@ -349,15 +351,13 @@ fn show_web_vt(
     let cols = ((inner.width() / char_w).floor() as u16).clamp(20, 240);
     let rows = ((inner.height() / row_h).floor() as u16).clamp(4, 120);
 
-    // Ensure the daemon stream is observed and sized to the canvas viewport.
-    let needs_observe = {
-        let dock = state.dock_for_slot_mut(slot);
-        dock.focus = Some(focus_id);
-        dock.observing.as_deref() != Some(id.as_str())
-    };
-    if needs_observe {
+    // Ensure the daemon stream is observed and sized to the canvas viewport. A lost connection
+    // ends the stream, and the next one starts it again.
+    let connected = matches!(state.connection, ConnectionState::Connected(_));
+    let needs_observe = state.dock_for_slot_mut(slot).observing.as_deref() != Some(id.as_str());
+    if connected && needs_observe {
         state.observe_terminal_slot(slot, Some(id.clone()), rows, cols);
-    } else {
+    } else if connected {
         let resized = {
             let dock = state.dock_for_slot_mut(slot);
             if dock.size != Some((rows, cols)) {
@@ -380,6 +380,7 @@ fn show_web_vt(
         }
     }
 
+    state.dock_for_slot_mut(slot).focus = Some(focus_id);
     if resp.clicked() {
         ui.memory_mut(|m| m.request_focus(focus_id));
     }
@@ -400,7 +401,16 @@ fn show_web_vt(
         }
     }
 
-    if has_focus {
+    if has_focus && !egui::Popup::is_any_open(ui.ctx()) {
+        ui.memory_mut(|memory| {
+            let all = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            memory.set_focus_lock_filter(focus_id, all);
+        });
+        let (bracketed_paste, application_cursor) = state
+            .dock_for_slot_mut(slot)
+            .web_vt
+            .as_ref()
+            .map_or((false, false), |vt| (vt.bracketed_paste, vt.application_cursor));
         let mut to_send = String::new();
         ui.input_mut(|input| {
             let mut kept = Vec::with_capacity(input.events.len());
@@ -410,10 +420,12 @@ fn show_web_vt(
                         to_send.push_str(&text);
                     }
                     egui::Event::Paste(text) if !text.is_empty() => {
-                        to_send.push_str(&text);
+                        to_send.push_str(&encode_paste(&text, bracketed_paste));
                     }
+                    // The browser sends what this pastes as the event above.
+                    egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command => {}
                     egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                        if let Some(seq) = encode_key_input(key, modifiers) {
+                        if let Some(seq) = encode_key_input(key, modifiers, application_cursor) {
                             to_send.push_str(&seq);
                         } else {
                             kept.push(ev);
@@ -425,13 +437,18 @@ fn show_web_vt(
             input.events = kept;
         });
         if !to_send.is_empty() {
-            if let Some(vt) = state.dock_for_slot_mut(slot).web_vt.as_mut() {
+            let dock = state.dock_for_slot_mut(slot);
+            if let Some(vt) = dock.web_vt.as_mut() {
                 vt.scroll_offset = 0;
             }
-            state.send_cmd(UiCommand::SendTerminalInput {
-                terminal_id: id.clone(),
-                data: to_send,
-            });
+            if connected && dock.ready {
+                state.send_cmd(UiCommand::SendTerminalInput {
+                    terminal_id: id.clone(),
+                    data: to_send,
+                });
+            } else {
+                dock.pending_input.push(to_send, Instant::now());
+            }
         }
     }
 
@@ -446,10 +463,8 @@ fn show_web_vt(
         );
     }
 
-    let (error_text, plain_for_copy) = {
+    let error_text = {
         let dock = state.dock_for_slot_mut(slot);
-        let err = dock.error.clone();
-        let copy = dock.web_vt.as_ref().map(|vt| vt.plain_text());
         if let Some(vt) = dock.web_vt.as_ref() {
             let lines = vt.visible_lines();
             for (r_idx, cells) in lines.iter().enumerate() {
@@ -502,7 +517,7 @@ fn show_web_vt(
                     }
                 }
             }
-            if vt.scroll_offset == 0 {
+            if vt.scroll_offset == 0 && vt.cursor_visible {
                 let cx = inner.left() + vt.cursor_col.min(vt.cols.saturating_sub(1)) as f32 * char_w;
                 let cy = inner.top() + vt.cursor_row.min(vt.rows.saturating_sub(1)) as f32 * row_h;
                 let cursor_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(char_w.max(2.0), row_h));
@@ -518,7 +533,7 @@ fn show_web_vt(
                 }
             }
         }
-        (err, copy)
+        dock.error.clone()
     };
 
     if let Some(error) = error_text {
@@ -532,11 +547,12 @@ fn show_web_vt(
     }
 
     resp.context_menu(|ui| {
-        if let Some(text) = plain_for_copy.as_deref().filter(|t| !t.is_empty())
-            && ui.button("Copy terminal output").clicked()
-        {
-            crate::clipboard::write_clipboard_text(ui.ctx(), text);
-            state.show_toast(Toast::done("Copied terminal output"));
+        if ui.button("Copy terminal output").clicked() {
+            let text = state.dock_for_slot_mut(slot).web_vt.as_ref().map(|vt| vt.plain_text());
+            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                crate::clipboard::write_clipboard_text(ui.ctx(), &text);
+                state.show_toast(Toast::done("Copied terminal output"));
+            }
             ui.close();
         }
         if ui.button("Clear screen").clicked() {
@@ -2988,6 +3004,78 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
 #[cfg(test)]
 mod tests {
     use super::short_title;
+
+    #[cfg(not(hexu_ui_ghostty))]
+    #[test]
+    fn the_browser_terminal_keeps_its_keys_and_comes_back_after_a_reconnect() {
+        use crate::client::{DaemonEvent, TerminalSlot, UiCommand};
+        use egui::Key;
+
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        let info = crate::protocol::ServerInfo::default();
+        state.connection = crate::state::ConnectionState::Connected(info.clone());
+
+        let mut frame = |state: &mut crate::state::AppState, events: Vec<egui::Event>| {
+            let size = egui::vec2(800.0, 500.0);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                super::show_web_vt(ui, state, TerminalSlot::Main, "term".into(), true);
+                let _ = ui.button("next");
+            });
+            out.textures_delta.clear();
+            let mut sent = Vec::new();
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                sent.push(cmd);
+            }
+            sent
+        };
+        let observes = |sent: &[UiCommand]| {
+            sent.iter().filter(|cmd| matches!(cmd, UiCommand::ObserveTerminal { .. })).count()
+        };
+        let typed = |sent: &[UiCommand]| -> String {
+            sent.iter().filter_map(|cmd| match cmd {
+                UiCommand::SendTerminalInput { data, .. } => Some(data.as_str()),
+                _ => None,
+            }).collect()
+        };
+        let press = |key| egui::Event::Key {
+            key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+        };
+        let replay = |state: &mut crate::state::AppState| {
+            let frame = crate::protocol::TerminalFrame::Restore(b"$ ".to_vec());
+            let generation = state.terminal_dock.generation;
+            event_tx.send(DaemonEvent::TerminalFrame { generation, frame }).unwrap();
+            state.drain_daemon_events(&ctx);
+        };
+
+        assert_eq!(observes(&frame(&mut state, vec![])), 1);
+        replay(&mut state);
+        let focus = state.terminal_dock.focus.unwrap();
+        ctx.memory_mut(|memory| memory.request_focus(focus));
+        frame(&mut state, vec![]);
+        for (key, bytes) in [(Key::Tab, "\t"), (Key::ArrowUp, "\x1b[A"), (Key::ArrowLeft, "\x1b[D"), (Key::Escape, "\x1b")] {
+            assert_eq!(typed(&frame(&mut state, vec![press(key)])), bytes);
+            frame(&mut state, vec![]);
+            assert!(ctx.memory(|memory| memory.has_focus(focus)), "{key:?} left the terminal");
+        }
+
+        event_tx.send(DaemonEvent::Disconnected { reason: "gone".into() }).unwrap();
+        state.drain_daemon_events(&ctx);
+        let sent = frame(&mut state, vec![egui::Event::Text("ls".into())]);
+        assert_eq!((observes(&sent), typed(&sent)), (0, String::new()));
+        event_tx.send(DaemonEvent::Connected(info)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(observes(&frame(&mut state, vec![])), 1);
+        replay(&mut state);
+        assert_eq!(typed(&frame(&mut state, vec![])), "ls");
+    }
 
     #[cfg(hexu_ui_ghostty)]
     #[test]
