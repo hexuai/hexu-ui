@@ -4,7 +4,7 @@ mod usage;
 use crate::browser::{open_external_file, open_link};
 use crate::display::{home_relative, plural};
 use crate::icons::Icon;
-use crate::skills::{Action, CLI_VERSION, Filter, Skill, Status};
+use crate::skills::{Action, CLI_VERSION, Filter, Skill, Sort, Status};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
@@ -76,6 +76,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             + library.inventory.unmatched.len()
             + library.inventory.duplicates.len();
         library.filter = overview(ui, &p, library.filter, total, updates, issues);
+        show_context_summary(ui, &p, &library.inventory);
         ui.add_space(16.0);
 
         if let Some(message) = &library.inventory.notice {
@@ -130,21 +131,21 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             let hint = "Search skills, sources, paths";
             search_field(ui, &p, "skills_search", query, hint, ui.available_width());
         };
-        let orders = [(false, "Name"), (true, "Last used")];
+        let orders = [(Sort::Name, "Name"), (Sort::LastUsed, "Last used"), (Sort::ContextSize, "Context size")];
         let mut order = None;
         if inline {
             let row = Vec2::new(width, ui_row(CONTROL_HEIGHT));
             ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                order = segmented_control(ui, &p, &orders, library.recent_first);
+                order = segmented_control(ui, &p, &orders, library.sort);
                 search(ui, &mut library.query);
             });
         } else {
             search(ui, &mut library.query);
             ui.add_space(8.0);
-            order = segmented_control(ui, &p, &orders, library.recent_first);
+            order = segmented_control(ui, &p, &orders, library.sort);
         }
-        library.recent_first = order.unwrap_or(library.recent_first);
+        library.sort = order.unwrap_or(library.sort);
         ui.add_space(12.0);
         let query = library.query_lower().to_owned();
         let inventory = &library.inventory;
@@ -158,7 +159,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             })
             .map(|(_, skill)| skill)
             .collect();
-        if library.recent_first {
+        if library.sort == Sort::LastUsed {
             shown.sort_by_cached_key(|skill| {
                 std::cmp::Reverse(library.usage_timestamp(&skill.file))
             });
@@ -187,6 +188,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 }
             }
             groups.push(vec![skill]);
+        }
+        if library.sort == Sort::ContextSize {
+            sort_by_context(&mut groups);
         }
         if groups.is_empty() {
             let (title, detail) = if busy {
@@ -372,6 +376,39 @@ fn updates_toolbar(
         None
     })
     .inner
+}
+
+fn sort_by_context(groups: &mut [Vec<&Skill>]) {
+    groups.sort_by_cached_key(|group| std::cmp::Reverse(group[0].context_bytes()));
+}
+
+fn show_context_summary(ui: &mut Ui, p: &Palette, inventory: &crate::skills::Inventory) {
+    ui.label(muted(p, format!(
+        "Context footprint · ~{} catalog tokens ({} bytes) · ~{} tokens when loaded ({} bytes)",
+        format_tokens(inventory.catalog_tokens),
+        inventory.catalog_bytes,
+        format_tokens(inventory.instruction_tokens),
+        inventory.instruction_bytes,
+    )));
+    if inventory.unsized_instructions > 0 {
+        ui.label(muted(p, format!("{} with unknown instruction size", inventory.unsized_instructions)));
+    }
+}
+
+fn context_label(skill: &Skill) -> String {
+    let loaded = skill.instruction_tokens.map_or_else(
+        || "size unknown when loaded".into(),
+        |tokens| format!("~{} when loaded", format_tokens(tokens)),
+    );
+    format!("~{} catalog tok · {loaded}", format_tokens(skill.catalog_tokens()))
+}
+
+fn context_detail(skill: &Skill) -> String {
+    let instructions = skill.instruction_bytes.map_or_else(
+        || "unknown instruction size".into(),
+        |bytes| format!("{bytes} instruction bytes"),
+    );
+    format!("{} catalog bytes · {instructions}. Catalog counts the name, description and path. Estimates use four bytes per token.", skill.catalog_bytes())
 }
 
 fn matches_filter(filter: Filter, skill: &Skill) -> bool {
@@ -612,7 +649,7 @@ fn show_browser<'a>(
             |ui| {
                 ui.set_width(left_width);
                 list_card(ui, p, |ui| {
-                    let row_height = ui_row(48.0);
+                    let row_height = ui_row(62.0);
                     egui::ScrollArea::vertical()
                         .id_salt(("skills_browser", view))
                         .max_height(viewport)
@@ -745,7 +782,7 @@ fn browser_row(
     }
     let p = &p.when_selected(selected);
     let x = rect.left() + 10.0;
-    let offset = ui_row(9.0);
+    let offset = ui_row(17.0);
     let dot = tone != Tone::Neutral;
     if dot {
         ui.painter().circle_filled(
@@ -766,13 +803,22 @@ fn browser_row(
     paint_truncated_text(
         ui.painter(),
         x,
+        rect.center().y,
+        width - 20.0,
+        &context_label(skill),
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_muted,
+    );
+    paint_truncated_text(
+        ui.painter(),
+        x,
         rect.center().y + offset,
         width - 20.0,
         meta,
         ui_font(Weight::Regular, 12.0),
         p.foreground_muted,
     );
-    tooltip(response, p, &skill.name, None).clicked()
+    tooltip(response, p, &format!("{}\n{}", skill.name, context_detail(skill)), None).clicked()
 }
 
 fn origin(skill: &Skill) -> &str {
@@ -808,26 +854,13 @@ fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str
         if !skill.version.is_empty() {
             ui.label(muted(p, &skill.version));
         }
-        if let Some(tokens) = skill.instruction_tokens {
-            let label = ui.add(
-                egui::Label::new(muted(
-                    p,
-                    format!("~{} instruction tokens", format_tokens(tokens)),
-                ))
-                .wrap_mode(TextWrapMode::Extend),
-            );
-            tooltip(
-                label,
-                p,
-                "Estimated from SKILL.md size at about four bytes per token",
-                None,
-            );
-        }
         if let Some(at) = last_used.and_then(|at| at.parse::<jiff::Timestamp>().ok()) {
             let label = ui.label(muted(p, format!("Used {}", usage::day(at.as_second()))));
             tooltip(label, p, "Based on successful SKILL.md reads in local agent history", None);
         }
     });
+    let label = ui.add(egui::Label::new(muted(p, context_label(skill))).wrap_mode(TextWrapMode::Truncate));
+    tooltip(label, p, &context_detail(skill), None);
 }
 
 fn provenance(ui: &mut Ui, p: &Palette, skill: &Skill) {
@@ -1090,6 +1123,7 @@ mod tests {
             directory,
             description: String::new(),
             version: String::new(),
+            instruction_bytes: Some(5600),
             instruction_tokens: Some(1400),
             locations: Vec::new(),
             source: None,
@@ -1097,6 +1131,48 @@ mod tests {
             verification_error: None,
             update: Some(crate::skills::Update::fixture(name)),
         }
+    }
+
+    #[test]
+    fn context_footprint_keeps_catalog_and_loaded_sizes_separate() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut small = tracked_skill("a", Status::Current);
+        small.description = "é".into();
+        small.file = "/a/SKILL.md".into();
+        small.instruction_bytes = None;
+        small.instruction_tokens = None;
+        let mut large = tracked_skill("b", Status::Current);
+        large.description.clear();
+        large.file = "/b/SKILL.md".into();
+        let mut inventory = crate::skills::Inventory {
+            skills: vec![small, large],
+            ..Default::default()
+        };
+        inventory.recompute_stats();
+        let (small, large) = (&inventory.skills[0], &inventory.skills[1]);
+        assert_eq!(small.catalog_bytes(), 14);
+        assert_eq!(small.catalog_tokens(), 4);
+        assert_eq!(inventory.catalog_tokens, 7);
+        assert_eq!(inventory.instruction_tokens, 1400);
+
+        let mut groups = [vec![small], vec![large]];
+        sort_by_context(&mut groups);
+        assert_eq!(groups[0][0].name, "b");
+        assert_eq!(context_label(large), "~3 catalog tok · ~1.4k when loaded");
+        assert_eq!(context_label(small), "~4 catalog tok · size unknown when loaded");
+
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            show_context_summary(ui, &state.palette, &inventory);
+            show_metadata(ui, &state.palette, large, None);
+            skill_list_row(ui, &state.palette, large, false, ui_row(62.0), false);
+        });
+        let labels: Vec<_> = frame.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        }).collect();
+        assert!(labels.contains(&"Context footprint · ~7 catalog tokens (26 bytes) · ~1.4k tokens when loaded (5600 bytes)"));
+        assert_eq!(labels.iter().filter(|label| **label == "~3 catalog tok · ~1.4k when loaded").count(), 2);
+        frame.textures_delta.clear();
     }
 
     #[test]
@@ -1191,7 +1267,7 @@ mod tests {
             "{texts:?}"
         );
         assert!(
-            texts.iter().any(|text| text.contains("instruction tokens")),
+            texts.contains(&context_label(&failed).as_str()),
             "{texts:?}"
         );
         let left_card = out
@@ -1222,6 +1298,7 @@ mod tests {
             file: "/skills/long/SKILL.md".into(),
             directory: "/skills/long".into(),
             locations: Vec::new(),
+            instruction_bytes: None,
             instruction_tokens: None,
             source: None,
             status: Status::Local,

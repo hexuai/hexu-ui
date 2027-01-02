@@ -6,11 +6,11 @@ mod repo;
 pub(super) mod storage;
 
 use crate::config::{AppConfig, PluginUiMode};
-use crate::display::{home_relative, plural, single_line_summary};
+use crate::display::{format_tokens, home_relative, plural, single_line_summary};
 use crate::flow;
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme};
-use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
+use crate::plugins::{ContextStats, PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::state::ActiveView;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{list_card, progress_icon, progress_label};
@@ -30,7 +30,7 @@ use egui::{
     Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
-use index::{Filter, Index, Item, Row};
+use index::{Filter, Index, Item, Row, Sort};
 use std::path::Path;
 
 /// The room between the edge of a card and its rows.
@@ -461,6 +461,7 @@ fn compiled_adds(loaded: &AotPluginStatusView) -> Vec<(Option<Place>, String)> {
 struct Browse {
     query: String,
     filter: Filter,
+    sort: Sort,
     confirm: Option<String>,
     open: Open,
     index: Option<std::sync::Arc<Index>>,
@@ -480,11 +481,12 @@ impl Browse {
         if let Some(index) = &self.index
             && index.revision == view.gallery.revision
             && index.filter == self.filter
+            && index.sort == self.sort
             && index.query == self.query
         {
             return index.clone();
         }
-        let index = std::sync::Arc::new(Index::build(view, self.filter, &self.query));
+        let index = std::sync::Arc::new(Index::build(view, self.filter, &self.query, self.sort));
         if self
             .open
             .details
@@ -495,6 +497,67 @@ impl Browse {
         }
         self.index = Some(index.clone());
         index
+    }
+}
+
+fn context_tokens(tokens: u64) -> String {
+    if tokens == 0 { "0".into() } else { format!("~{}", format_tokens(tokens)) }
+}
+
+fn context_row_label(stats: &ContextStats) -> String {
+    let tokens = context_tokens(stats.total_tokens);
+    if stats.tool_count == 0 {
+        format!("{tokens} tok")
+    } else {
+        format!("{tokens} tok · {}", plural(stats.tool_count as usize, "tool"))
+    }
+}
+
+fn context_summary(ui: &mut Ui, p: &Palette, index: &Index) {
+    let summary = &index.context;
+    let mut label = if summary.known == 0 && index.enabled > 0 {
+        "Context footprint unavailable".to_owned()
+    } else {
+        format!(
+            "Context footprint · {} tokens / agent · {} bytes · {} prompt · {} tool schemas",
+            context_tokens(summary.tokens),
+            summary.bytes,
+            context_tokens(summary.prompt),
+            context_tokens(summary.schemas),
+        )
+    };
+    let missing = index.enabled.saturating_sub(summary.known);
+    if summary.known > 0 && missing > 0 {
+        label += &format!(" · {missing} unavailable");
+    }
+    if summary.static_only > 0 {
+        label += &format!(" · {} static", summary.static_only);
+    }
+    ui.label(muted(p, label));
+    ui.add_space(8.0);
+}
+
+fn show_context_details(ui: &mut Ui, p: &Palette, stats: &ContextStats) {
+    let source = if stats.measured_agents == 0 {
+        "Static".into()
+    } else {
+        format!("Latest of {} agent opens", stats.measured_agents)
+    };
+    ui.label(muted(p, format!(
+        "Context footprint · {} · {} bytes · {source}", context_row_label(stats), stats.total_bytes,
+    )));
+    ui.label(muted(p, format!(
+        "System prompt · {} tok · {} bytes", context_tokens(stats.system_prompt_tokens), stats.system_prompt_bytes,
+    )));
+    ui.label(muted(p, format!(
+        "Tool schemas · {} tok · {} bytes", context_tokens(stats.tool_schema_tokens), stats.tool_schema_bytes,
+    )));
+    for tool in &stats.tools {
+        ui.label(muted(p, format!("{} · {} tok · {} bytes", tool.name, context_tokens(tool.tokens), tool.bytes)));
+    }
+    let remaining = stats.tool_count.saturating_sub(stats.tools.len() as u64);
+    if remaining > 0 {
+        ui.label(muted(p, format!("{remaining} more tools included in the total")));
     }
 }
 
@@ -518,6 +581,9 @@ pub(super) fn show(
     // Without a connection only the plugins of the last one are known.
     let unknown = !view.connected && index.installed == 0;
     group_heading(ui, p, Icon::Puzzle, "Plugins", if unknown { UNKNOWN } else { &count });
+    if view.connected || index.context.known > 0 {
+        context_summary(ui, p, &index);
+    }
     if let Some(host) = view.repo_host && !cfg!(target_arch = "wasm32") {
         repo::show(ui, p, view, host, action);
     }
@@ -601,6 +667,10 @@ pub(super) fn show(
                     action.plugin_action = Some(PluginAction::CheckUpdates);
                 }
             }
+        }
+        let context_first = browse.sort == Sort::ContextSize;
+        if tool_chip(ui, p, None, "Context size", context_first, "Sort by injected bytes, largest first").clicked() {
+            browse.sort = if context_first { Sort::Default } else { Sort::ContextSize };
         }
     });
     ui.add_space(14.0);
@@ -887,6 +957,12 @@ fn show_row(
     } else {
         entry.summary(&shown)
     };
+    let stats = row.context_stats(view);
+    let summary = if (row.update || failed) && let Some(stats) = stats {
+        format!("{} · {summary}", context_row_label(stats))
+    } else {
+        summary
+    };
     paint_truncated_text(
         ui.painter(),
         left,
@@ -951,12 +1027,13 @@ fn show_row(
         ui.interact(badge, resp.id.with("update"), Sense::hover())
             .widget_info(|| WidgetInfo::labeled(Role::Label, true, &row.version));
     } else if !has_log {
+        let source = stats.filter(|_| !failed).map(|stats| format!("{} · {}", context_row_label(stats), row.source));
         paint_truncated_text(
             ui.painter(),
             left,
             y,
             width,
-            &row.source,
+            source.as_deref().unwrap_or(&row.source),
             ui_font(Weight::Regular, 12.0),
             p.foreground_muted,
         );
@@ -1016,6 +1093,11 @@ fn show_drawer(
         ui.add_space(10.0);
     }
     ui.label(muted(p, &row.source));
+    if let Some(stats) = row.context_stats(view) {
+        show_context_details(ui, p, stats);
+    } else if entry.plugin.is_some() {
+        ui.label(muted(p, "Context footprint unavailable"));
+    }
     if !row.version.is_empty() {
         if row.update {
             ui.add_space(8.0);
@@ -2179,6 +2261,49 @@ mod tests {
                 self.pass(Vec::new());
             }
         }
+    }
+
+    #[test]
+    fn context_footprint_sums_enabled_plugins_and_sorts_heaviest_first() {
+        let empty = PluginListItem { context_stats: Some(ContextStats::default()), ..alias() };
+        let heavy = PluginListItem {
+            id: "schemas".into(),
+            name: Some("Schemas".into()),
+            context_stats: Some(ContextStats {
+                system_prompt_bytes: 80,
+                system_prompt_tokens: 20,
+                tool_count: 1,
+                tool_schema_bytes: 2_400,
+                tool_schema_tokens: 600,
+                total_bytes: 2_480,
+                total_tokens: 620,
+                tools: vec![crate::plugins::ToolContextStats {
+                    name: "lookup".into(), bytes: 2_400, tokens: 600,
+                }],
+                measured_agents: 2,
+            }),
+            ..alias()
+        };
+        let disabled = PluginListItem {
+            id: "disabled".into(),
+            enabled: false,
+            context_stats: Some(ContextStats { total_tokens: 900, ..Default::default() }),
+            ..Default::default()
+        };
+        let older = PluginListItem {
+            id: "legacy".into(), name: Some("Legacy".into()), ..alias()
+        };
+        let mut section = Section::with_settings(AppConfig::default(), vec![empty, heavy, disabled, older], 660.0);
+        assert!(section.has("Context footprint · ~620 tokens / agent · 2480 bytes · ~20 prompt · ~600 tool schemas · 1 unavailable · 1 static"));
+        assert!(section.top("Alias details") < section.top("Schemas details"));
+        section.click("Context size");
+        assert!(section.top("Schemas details") < section.top("Alias details"));
+        assert!(section.top("Alias details") < section.top("Legacy details"));
+        section.click("Schemas details");
+        assert!(section.has("Context footprint · ~620 tok · 1 tool · 2480 bytes · Latest of 2 agent opens"));
+        assert!(section.has("System prompt · ~20 tok · 80 bytes"));
+        assert!(section.has("lookup · ~600 tok · 2400 bytes"));
+        assert_eq!(context_row_label(&ContextStats::default()), "0 tok");
     }
 
     #[test]

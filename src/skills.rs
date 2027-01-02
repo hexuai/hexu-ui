@@ -101,12 +101,27 @@ pub struct Skill {
     pub version: String,
     pub file: PathBuf,
     pub directory: PathBuf,
+    pub instruction_bytes: Option<u64>,
     pub instruction_tokens: Option<u64>,
     pub locations: Vec<Location>,
     pub source: Option<Source>,
     pub status: Status,
     pub verification_error: Option<String>,
     pub update: Option<Update>,
+}
+
+impl Skill {
+    pub fn catalog_bytes(&self) -> u64 {
+        (self.name.len() + self.description.len() + self.file.to_string_lossy().len()) as u64
+    }
+
+    pub fn catalog_tokens(&self) -> u64 {
+        self.catalog_bytes().div_ceil(4)
+    }
+
+    pub fn context_bytes(&self) -> u64 {
+        self.catalog_bytes() + self.instruction_bytes.unwrap_or_default()
+    }
 }
 
 #[derive(Clone)]
@@ -175,6 +190,11 @@ pub enum Filter {
 
 #[derive(Clone, Default)]
 pub struct Inventory {
+    pub catalog_tokens: u64,
+    pub catalog_bytes: u64,
+    pub instruction_tokens: u64,
+    pub instruction_bytes: u64,
+    pub unsized_instructions: usize,
     pub skills: Vec<Skill>,
     pub warnings: Vec<String>,
     pub broken_links: Vec<BrokenLink>,
@@ -211,9 +231,25 @@ impl Inventory {
                 _ => {}
             }
         }
+        self.recompute_context_stats();
         self.unique_name_count = unique;
         self.update_count = updates;
         self.unavailable_count = unavailable;
+    }
+
+    fn recompute_context_stats(&mut self) {
+        self.catalog_tokens = 0;
+        self.catalog_bytes = 0;
+        self.instruction_tokens = 0;
+        self.instruction_bytes = 0;
+        self.unsized_instructions = 0;
+        for skill in &self.skills {
+            self.catalog_tokens += skill.catalog_tokens();
+            self.catalog_bytes += skill.catalog_bytes();
+            self.instruction_tokens += skill.instruction_tokens.unwrap_or_default();
+            self.instruction_bytes += skill.instruction_bytes.unwrap_or_default();
+            self.unsized_instructions += usize::from(skill.instruction_tokens.is_none());
+        }
     }
 
     pub fn copy_for(&self, skill: &Skill) -> Option<&Consolidation> {
@@ -386,6 +422,14 @@ pub struct DuplicateGroup {
     pub targets: HashSet<PathBuf>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Sort {
+    #[default]
+    Name,
+    LastUsed,
+    ContextSize,
+}
+
 #[derive(Default)]
 pub struct Library {
     pub duplicate_query: String,
@@ -394,7 +438,7 @@ pub struct Library {
     pub inventory: Inventory,
     pub query: String,
     pub filter: Filter,
-    pub recent_first: bool,
+    pub(crate) sort: Sort,
     pub pending: Option<Action>,
     pub usage: HashMap<PathBuf, String>,
     usage_timestamps: HashMap<PathBuf, jiff::Timestamp>,
@@ -1083,9 +1127,11 @@ impl FileStamp {
 }
 
 fn estimate_instruction_tokens(stamp: Option<FileStamp>) -> Option<u64> {
-    stamp
-        .filter(|stamp| !stamp.is_symlink)
-        .map(|stamp| stamp.len.div_ceil(4))
+    instruction_bytes(stamp).map(|bytes| bytes.div_ceil(4))
+}
+
+fn instruction_bytes(stamp: Option<FileStamp>) -> Option<u64> {
+    stamp.filter(|stamp| !stamp.is_symlink).map(|stamp| stamp.len)
 }
 
 fn stamp_path(path: &Path) -> Option<FileStamp> {
@@ -3040,6 +3086,7 @@ fn scan_inner(workspace: Option<&Path>, need_consolidations: bool) -> Inventory 
                 },
                 description: metadata.description,
                 version: metadata.version,
+                instruction_bytes: instruction_bytes(stamp),
                 instruction_tokens: estimate_instruction_tokens(stamp),
                 file,
                 directory: directory.clone(),
@@ -3318,9 +3365,11 @@ fn apply_scoped_events(
                     }
                     skill.description = fm.description.clone();
                     skill.version = fm.version.clone();
+                    skill.instruction_bytes = instruction_bytes(*stamp);
                     skill.instruction_tokens = estimate_instruction_tokens(*stamp);
                 }
             }
+            entry.inventory.recompute_context_stats();
         }
         for (file, stamp, fm) in &updated_fms {
             if let Some(s) = *stamp
@@ -4151,6 +4200,7 @@ mod tests {
             directory: update.file.parent().unwrap().to_owned(),
             description: String::new(),
             version: String::new(),
+            instruction_bytes: None,
             instruction_tokens: None,
             locations: Vec::new(),
             source: Some(source.clone()),
@@ -4873,6 +4923,7 @@ mod tests {
             version: String::new(),
             file: canonical,
             directory: path.parent().unwrap().to_owned(),
+            instruction_bytes: Some(400),
             instruction_tokens: Some(100),
             locations: Vec::new(),
             source: None,
@@ -4912,6 +4963,7 @@ mod tests {
                 file: "/a/SKILL.md".into(),
                 directory: "/a".into(),
                 locations: Vec::new(),
+                instruction_bytes: None,
                 instruction_tokens: None,
                 source: None,
                 status: Status::Update,
@@ -4925,6 +4977,7 @@ mod tests {
                 file: "/b/SKILL.md".into(),
                 directory: "/b".into(),
                 locations: Vec::new(),
+                instruction_bytes: None,
                 instruction_tokens: None,
                 source: None,
                 status: Status::Unavailable,
@@ -4938,6 +4991,7 @@ mod tests {
                 file: "/c/SKILL.md".into(),
                 directory: "/c".into(),
                 locations: Vec::new(),
+                instruction_bytes: None,
                 instruction_tokens: None,
                 source: None,
                 status: Status::Current,

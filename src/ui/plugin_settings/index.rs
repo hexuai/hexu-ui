@@ -16,6 +16,13 @@ pub(super) enum Filter {
     Builtin,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Sort {
+    #[default]
+    Default,
+    ContextSize,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Item {
     Installed(usize),
@@ -54,12 +61,48 @@ impl Row {
         }
     }
 
+    pub fn context_stats<'a>(&self, view: PluginsView<'a>) -> Option<&'a ContextStats> {
+        match self.item {
+            Item::Installed(i) => {
+                let plugin = &view.plugins[i];
+                plugin.context_stats.as_ref().or_else(|| {
+                    let catalog = view.catalog.get(self.catalog?)?;
+                    plugin.enabled.then_some(catalog.context_stats.as_ref()).flatten()
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn listing<'a>(&self, view: PluginsView<'a>) -> Option<&'a Listing> {
         view.gallery.listings.as_ref()?.get(self.listing?)
     }
 }
 
+#[derive(Default)]
+pub(super) struct ContextSummary {
+    pub tokens: u64,
+    pub bytes: u64,
+    pub prompt: u64,
+    pub schemas: u64,
+    pub known: usize,
+    pub static_only: usize,
+}
+
+impl ContextSummary {
+    fn add(&mut self, stats: &ContextStats) {
+        self.tokens += stats.total_tokens;
+        self.bytes += stats.total_bytes;
+        self.prompt += stats.system_prompt_tokens;
+        self.schemas += stats.tool_schema_tokens;
+        self.known += 1;
+        self.static_only += usize::from(stats.measured_agents == 0);
+    }
+}
+
 pub(super) struct Index {
+    pub context: ContextSummary,
+    pub sort: Sort,
     pub revision: Revision,
     pub filter: Filter,
     pub query: String,
@@ -210,7 +253,7 @@ fn versions(
 }
 
 impl Index {
-    pub fn build(view: PluginsView<'_>, filter: Filter, query: &str) -> Self {
+    pub fn build(view: PluginsView<'_>, filter: Filter, query: &str, sort: Sort) -> Self {
         let gallery = view.gallery;
         let listings = gallery.listings.as_deref().unwrap_or_default();
         let by_id: HashMap<_, _> = listings.iter().enumerate().map(|(i, l)| (l.id.as_str(), i)).collect();
@@ -224,6 +267,8 @@ impl Index {
         let mut registered = HashSet::new();
         let mut index = Self {
             revision: gallery.revision,
+            context: ContextSummary::default(),
+            sort,
             filter,
             query: query.to_owned(),
             installed: view.plugins.len(),
@@ -258,6 +303,12 @@ impl Index {
                 registered.insert(i);
             }
             let catalog = catalog.get(entry.id).copied();
+            if first && plugin.enabled
+                && let Some(stats) = plugin.context_stats.as_ref()
+                    .or_else(|| view.catalog.get(catalog?).and_then(|entry| entry.context_stats.as_ref()))
+            {
+                index.context.add(stats);
+            }
             let source = provenance(plugin, local);
             let (version, update) = versions(
                 plugin,
@@ -290,7 +341,12 @@ impl Index {
         }
         index.rows.sort_by_cached_key(|row| {
             let entry = row.entry(view);
+            let bytes = match sort {
+                Sort::Default => None,
+                Sort::ContextSize => row.context_stats(view).map(|stats| stats.total_bytes),
+            };
             (
+                std::cmp::Reverse(bytes),
                 entry.plugin.and_then(failure).is_none(),
                 !row.update,
                 entry.title.to_lowercase(),
@@ -443,7 +499,7 @@ mod tests {
             logs: &logs,
             aot: &Default::default(), storage: None,
         };
-        let build = |filter, query| Index::build(view, filter, query);
+        let build = |filter, query| Index::build(view, filter, query, Sort::Default);
         let all = build(Filter::All, "");
         assert_eq!((all.installed, all.enabled, all.updates), (2, 1, 1));
         assert!(!all.positions.contains_key("a/tool"));

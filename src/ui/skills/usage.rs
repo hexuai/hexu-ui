@@ -527,6 +527,7 @@ mod tests {
                 directory: file.parent().unwrap().to_owned(),
                 file,
                 locations: Vec::new(),
+                instruction_bytes: Some(tokens * 4),
                 instruction_tokens: Some(tokens),
                 source: None,
                 status: Status::Local,

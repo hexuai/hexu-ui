@@ -431,6 +431,15 @@
       "RetrySave": "Retries writing the local Hive file after a disk error.",
       "Fold": "Changes only what this list or menu shows."
     },
+    "skills::Sort": {
+      "Name": "Skills sort order is a local display preference.",
+      "LastUsed": "Skills sort order is a local display preference.",
+      "ContextSize": "Skills sort order is a local display preference."
+    },
+    "ui/plugin_settings/index::Sort": {
+      "Default": "Plugin sort order is a local display preference.",
+      "ContextSize": "Plugin sort order is a local display preference."
+    },
     "ui/settings/daemon_control::ConfirmAction": {
       "Stop": "Stops or replaces the service that runs every agent, Manager included.",
       "Reload": "Stops or replaces the service that runs every agent, Manager included.",
