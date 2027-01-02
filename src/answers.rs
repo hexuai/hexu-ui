@@ -1167,6 +1167,7 @@ impl AppState {
         self.manager.window_hidden = false;
         self.deliver_space_transcript(ctx);
         self.vibe.tick_hidden();
+        crate::ui::arena::release(ctx);
         crate::arena::tick(self, ctx);
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);

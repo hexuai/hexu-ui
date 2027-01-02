@@ -935,12 +935,14 @@ mod tests {
 
         let mut launched = Vec::new();
         while let Ok(UiCommand::ArenaCreate { request_id, params }) = sent.try_recv() {
-            launched.push((request_id, params.workspace_id.unwrap(), params.provider));
+            launched.push((request_id, params.workspace_id.unwrap(), params.provider, params.initial_prompt.unwrap()));
         }
         assert_eq!(launched.len(), 4);
-        for (index, (request, workspace, provider)) in launched.iter().enumerate().rev() {
+        let mut prompts = BTreeMap::new();
+        for (index, (request, workspace, provider, prompt)) in launched.iter().enumerate().rev() {
             let id = format!("{workspace}-{index}");
             state.arena.on_created(request, Some(&id), None);
+            prompts.insert(id.clone(), prompt);
             state.agents.insert(id.clone(), crate::state::AgentEntry::from_snapshot(AgentSnapshot {
                 id,
                 workspace_id: Some(workspace.clone()),
@@ -957,7 +959,7 @@ mod tests {
         assert_eq!(replies.len(), 4);
         for (request, agent) in replies.iter().rev() {
             let answer = if agent.starts_with("blind-") { "codex and claude answered" } else { "duel answer" };
-            state.arena.on_history(request, Ok(page(&[("assistant_message", answer)])));
+            state.arena.on_history(request, Ok(page(&[("user_message", prompts[agent]), ("assistant_message", answer)])));
         }
         tick(&mut state, &ctx);
         assert!(matches!(sent.try_recv(), Ok(UiCommand::ArenaCreate { params, .. })

@@ -144,7 +144,7 @@ fn silence_stage(ctx: &egui::Context, key: &StageKey) {
     });
 }
 
-pub(super) fn release(ctx: &egui::Context) {
+pub(crate) fn release(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Stages>(show_id()));
 }
 
