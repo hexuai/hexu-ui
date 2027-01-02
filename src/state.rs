@@ -181,13 +181,13 @@ pub enum ActiveView {
     Terminal,
     Browser,
     Cua,
-    FilePreview,
     Statistics,
     Map,
     Sweep,
     ImportSessions,
     BugReports,
     VisualAsk,
+    FilePreview,
 }
 
 impl ActiveView {
@@ -210,7 +210,6 @@ impl ActiveView {
         Self::Spydr,
         Self::Terminal,
         Self::Browser,
-        Self::FilePreview,
         Self::Cua,
         Self::Statistics,
         Self::Map,
@@ -218,6 +217,7 @@ impl ActiveView {
         Self::ImportSessions,
         Self::BugReports,
         Self::VisualAsk,
+        Self::FilePreview,
     ];
 }
 
