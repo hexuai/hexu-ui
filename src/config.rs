@@ -1541,6 +1541,12 @@ pub struct AppConfig {
     /// Parent folder of last cloned/created project.
     #[serde(default)]
     pub project_location: String,
+    /// Starts new chats with the thinking level in `last_thinking` instead of Default.
+    #[serde(default)]
+    pub keep_last_thinking: bool,
+    /// The thinking level last picked for each provider. One without an entry uses Default.
+    #[serde(default)]
+    pub last_thinking: std::collections::BTreeMap<String, String>,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
     /// Lists every usage limit on the account pill of the composer, not only the highest.
@@ -1854,6 +1860,8 @@ impl Default for AppConfig {
             import_temporary: false,
             new_workspace_isolation: WorkspaceIsolation::default(),
             project_location: String::new(),
+            keep_last_thinking: false,
+            last_thinking: Default::default(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
             show_all_usage_limits: false,

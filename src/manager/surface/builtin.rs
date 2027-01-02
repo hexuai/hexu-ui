@@ -563,7 +563,7 @@ impl AppState {
                 return Ok(result);
             }
             "set_model" => self.request_set_model(id, nullable(p, "modelId")?),
-            "set_thinking" => self.request_set_thinking(id, nullable(p, "thinkingOptionId")?),
+            "set_thinking" => self.request_set_thinking(id, nullable(p, "thinkingOptionId")?, false),
             "set_mode" => {
                 let mode = field(p, "modeId")?;
                 if !modes.iter().any(|m| m.id == mode) {

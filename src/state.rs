@@ -76,6 +76,7 @@ pub(crate) use timeline::{
 pub(crate) use timeline::{Restoring, ToolTiming};
 pub(crate) use workspaces::{
     AddProjectState, AddProjectTab, NewWorkspaceDraft, WorkspaceArchiveSnapshot, WorkspacePlacement,
+    starting_thinking,
 };
 
 use crate::agent_data::AgentData;

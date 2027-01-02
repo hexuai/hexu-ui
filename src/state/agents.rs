@@ -136,6 +136,7 @@ enum PendingControlChange {
         previous: Option<String>,
         previous_effective: Option<String>,
         requested: Option<String>,
+        picked: bool,
     },
     Option {
         key: String,
@@ -548,7 +549,8 @@ impl AppState {
         });
     }
 
-    pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>) {
+    /// `picked` says that the user chose the level here, which makes it the last one for the provider.
+    pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>, picked: bool) {
         let request_id = self.next_control_request_id("think");
         let inherited_previous = self
             .pending_control_requests
@@ -585,6 +587,7 @@ impl AppState {
                         previous,
                         previous_effective,
                         requested: thinking_option_id.clone(),
+                        picked,
                     },
                     sent_at: Instant::now(),
                 },
@@ -904,6 +907,12 @@ impl AppState {
                 self.refresh_agent_controls(&pending.agent_id);
             }
         }
+        if error.is_none()
+            && let PendingControlChange::Thinking { requested, picked: true, .. } = &pending.change
+            && let Some(provider) = self.agents.get(&pending.agent_id).map(|entry| entry.snapshot.provider.clone())
+        {
+            self.remember_thinking(&provider, requested.clone());
+        }
         if let Some(error) = error {
             let label = pending.change.label().to_owned();
             let workspace = self.agents.get_mut(&pending.agent_id).map(|entry| {
@@ -925,6 +934,7 @@ impl AppState {
                         previous,
                         previous_effective,
                         requested,
+                        ..
                     } => {
                         if entry.snapshot.thinking_option_id == requested {
                             entry.snapshot.thinking_option_id = previous;
