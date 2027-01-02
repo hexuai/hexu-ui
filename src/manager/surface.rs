@@ -1004,7 +1004,7 @@ impl AppState {
                 let scene = p.get("scene").map(|value| serde_json::from_value(value.clone()))
                     .transpose().map_err(|_| "Unknown Arena scene.")?;
                 if let Some(scene) = scene {
-                    self.arena.set_theme(scene);
+                    self.arena.set_theme(self.selected_workspace_id.as_deref(), scene);
                 }
                 if let Some(show) = p["showDuel"].as_bool() {
                     self.config.arena_visualizations = show;
@@ -1015,7 +1015,7 @@ impl AppState {
                     self.arena.session_mut(ws).sound_enabled = sound;
                 }
                 let sound = self.arena.session(ws).sound_enabled;
-                return Ok(json!({"scene":self.arena.theme(),"sound":sound,
+                return Ok(json!({"scene":self.arena.theme(ws),"sound":sound,
                     "showDuel":self.config.show_arena_visualizations()}));
             }
             "stroll" => {
@@ -1062,15 +1062,15 @@ impl AppState {
                 }
             }
             "hive_timeline" => {
-                if !self.config.builtin_plugin_uis.use_spydr() || self.spydr.is_elsewhere() {
+                if !self.config.builtin_plugin_uis.use_spydr() || self.hive().is_elsewhere() {
                     return Err("Hive is unavailable in this window.");
                 }
-                let run = self.spydr.view.run_id().ok_or("Focus a Hive run first.")?;
-                if !self.spydr.tasks().contains_key(&run) {
+                let run = self.hive().view.run_id().ok_or("Focus a Hive run first.")?;
+                if !self.hive().tasks().contains_key(&run) {
                     return Err("Hive run no longer available.");
                 }
                 self.open_view(ActiveView::Spydr);
-                self.spydr.view.open_timeline(run);
+                self.hive_mut().view.open_timeline(run);
             }
             "auto_optimize" => {
                 if !self.resource_qos_available() {

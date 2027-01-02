@@ -1174,7 +1174,7 @@ pub fn compute_frame_key(
     };
     h = hash_u64(h, sidebar);
     h = hash_u64(h, state.graph.revision());
-    let badge = state.spydr.badge();
+    let badge = state.hive().badge();
     h = hash_u64(h, badge.active as u64);
     h = hash_u64(h, badge.awaiting as u64);
     h = hash_u64(h, state.bug_reports.revision);
@@ -1341,6 +1341,12 @@ pub fn compute_frame_key(
                         }
                         Some(crate::tabs_layout::PaneContent::Cua { workspace_id }) => {
                             hash_opt_str(hash_u64(h, 4), workspace_id.as_deref())
+                        }
+                        Some(crate::tabs_layout::PaneContent::Hive { workspace_id }) => {
+                            hash_opt_str(hash_u64(h, 7), workspace_id.as_deref())
+                        }
+                        Some(crate::tabs_layout::PaneContent::Arena { workspace_id }) => {
+                            hash_opt_str(hash_u64(h, 8), workspace_id.as_deref())
                         }
                         Some(crate::tabs_layout::PaneContent::Unknown) => hash_u64(h, 5),
                         Some(crate::tabs_layout::PaneContent::File { id }) => hash_opt_str(hash_u64(h, 6), Some(id)),

@@ -1804,15 +1804,15 @@ mod tests {
     fn offscreen_threads_emit_no_vertices_but_crossings_still_draw() {
         let (_, mut state) = crate::ui::tests::test_ctx_and_state();
         let (spydr, root, first) = run();
-        state.spydr = spydr;
+        *state.hive_mut() = spydr;
         let p = state.palette;
         let look = Look::new(p);
-        let mut view = std::mem::take(&mut state.spydr.view);
-        let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view };
-        let cards = page.cards(root, state.spydr.tasks(), None, None);
+        let mut view = std::mem::take(&mut state.hive_mut().view);
+        let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view, active: true };
+        let cards = page.cards(root, state.hive().tasks(), None, None);
         let area = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
         let scene = Scene {
-            tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode: Mode::Tree,
+            tasks: state.hive().tasks(), root, cards: &cards, selected: None, mode: Mode::Tree,
             look: &look, texture: None, view: area, free: area, replay_time: None,
         };
         let vertices = |x: f32| {
@@ -1903,12 +1903,12 @@ mod tests {
     fn a_bee_works_on_the_roof_and_a_faster_one_moves_more_often() {
         let (_, mut state) = crate::ui::tests::test_ctx_and_state();
         let (spydr, root, first) = run();
-        state.spydr = spydr;
+        *state.hive_mut() = spydr;
         let p = state.palette;
         let look = Look::new(p);
-        let mut view = std::mem::take(&mut state.spydr.view);
-        let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view };
-        let cards = page.cards(root, state.spydr.tasks(), None, None);
+        let mut view = std::mem::take(&mut state.hive_mut().view);
+        let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view, active: true };
+        let cards = page.cards(root, state.hive().tasks(), None, None);
         let area = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         let mut nodes = Nodes::new(&cards);
         for &id in cards.keys() {
@@ -1916,7 +1916,7 @@ mod tests {
         }
         for mode in [Mode::Web, Mode::Tree] {
             let scene = Scene {
-                tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode,
+                tasks: state.hive().tasks(), root, cards: &cards, selected: None, mode,
                 look: &look, texture: None, view: area, free: area, replay_time: None,
             };
             let hops = |energy: f32| {

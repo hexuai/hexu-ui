@@ -1562,6 +1562,7 @@ struct ToolMenuState {
     cleanup_scanning: bool,
     yolo_armed: bool,
     bug_reports_elsewhere: bool,
+    has_workspace: bool,
 }
 
 fn tool_menu_state(state: &AppState) -> ToolMenuState {
@@ -1577,6 +1578,7 @@ fn tool_menu_state(state: &AppState) -> ToolMenuState {
         cleanup_scanning: cleanup.scanning || !cleanup.provider_pending.is_empty(),
         yolo_armed: state.yolo_mode,
         bug_reports_elsewhere: state.bug_reports.is_elsewhere(),
+        has_workspace: state.selected_workspace_id.is_some(),
     }
 }
 
@@ -1612,6 +1614,7 @@ enum ToolMenuAction {
     RefreshSchedules,
     HiveNewRun,
     HiveSettings,
+    HiveHost,
     ArenaNewRound,
     SkillsRefresh { check_updates: bool },
     RefreshAliases,
@@ -1812,6 +1815,11 @@ fn show_nav_menu(
                         };
                         if menu_row(ui, p, settings_row).clicked() {
                             action = Some(ToolMenuAction::HiveSettings);
+                        }
+                        if ms.has_workspace
+                            && menu_row(ui, p, MenuRow { label: "Host Hive", icon: Some(Icon::Hive), ..Default::default() }).clicked()
+                        {
+                            action = Some(ToolMenuAction::HiveHost);
                         }
                     }
                     Page::Arena => {
@@ -2091,6 +2099,8 @@ fn apply_tool_menu_action(ctx: &egui::Context, state: &mut AppState, action: Too
             settings::open_bug_reports();
             state.open_view(ActiveView::Settings);
         }
+        ToolMenuAction::OpenPage(view @ (ActiveView::Arena | ActiveView::Spydr)) =>
+            state.open_workspace_tool(view, state.selected_workspace_id.clone()),
         ToolMenuAction::OpenPage(view) => state.open_view(view),
         ToolMenuAction::OpenAot { plugin_id, screen_id } => {
             state.open_aot_screen(plugin_id, screen_id);
@@ -2104,15 +2114,16 @@ fn apply_tool_menu_action(ctx: &egui::Context, state: &mut AppState, action: Too
             state.refresh_schedules();
             ctx.request_repaint();
         }
+        ToolMenuAction::HiveHost => state.open_workspace_tool(ActiveView::Spydr, None),
         ToolMenuAction::HiveNewRun => {
             state.open_view(ActiveView::Spydr);
-            state.spydr.view.open_new_screen();
+            state.hive_mut().view.open_new_screen();
             state.changes.everything();
             ctx.request_repaint();
         }
         ToolMenuAction::HiveSettings => {
             state.open_view(ActiveView::Spydr);
-            state.spydr.view.open_settings_screen();
+            state.hive_mut().view.open_settings_screen();
             state.changes.everything();
             ctx.request_repaint();
         }
@@ -2238,7 +2249,7 @@ fn page_detail(state: &AppState, page: Page, trailing: usize) -> (NavFigure, &'s
         Page::Tasks => (count(state.non_idle_count()), "View the task board · Non-idle agents"),
         Page::Schedules => (count(state.active_schedule_count()), "Schedule agent runs · Active schedules"),
         Page::Spydr => {
-            let badge = state.spydr.badge();
+            let badge = state.hive().badge();
             let hint = match (badge.active, badge.awaiting) {
                 (_, 0) => "Split work across agents · Active runs",
                 (0, _) => "Split work across agents · Awaiting approval",
@@ -6389,7 +6400,7 @@ mod tests {
         // 4. Hive: New run opens Hive on the new run screen.
         click_menu_item(&mut state, &mut time, "Hive", "New run");
         assert_eq!(state.active_view, ActiveView::Spydr);
-        assert_eq!(state.spydr.view.screen_key(), "new");
+        assert_eq!(state.hive().view.screen_key(), "new");
 
         // 5. Agent graph: Switch to 2D switches dimension.
         assert!(!state.graph.view.is_flat());

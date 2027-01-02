@@ -544,6 +544,7 @@ pub struct Spydr {
     notices: Vec<(String, String)>,
     /// Agents that the daemon was asked to archive.
     archiving: HashSet<String>,
+    pending_creates: HashSet<String>,
 }
 
 pub(crate) struct SparseSlots(HashMap<u64, usize, crate::ui::widgets::FxBuildHasher>);
@@ -686,7 +687,7 @@ impl Spydr {
 
     /// No access until this window owns the lock and has read the runs.
     pub const fn is_elsewhere(&self) -> bool {
-        self.dir.is_some() && self.host.is_some() && self.lock.is_none()
+        self.dir.is_some() && self.lock.is_none()
     }
 
     /// Count each run once, even when several agents are working on it.
@@ -931,8 +932,18 @@ impl Spydr {
         }
     }
 
+    pub(crate) fn expects_create(&self, request: &str) -> bool {
+        self.pending_creates.contains(request)
+            || request.strip_prefix(CREATE).is_some_and(|key| self.saved.calls.iter().any(|call| call.key == key))
+    }
+
+    pub(crate) fn expects_history(&self, request: &str) -> bool {
+        self.saved.calls.iter().any(|call| matches!(&call.stage, Stage::Reading { request: id, .. } if id == request))
+    }
+
     pub fn on_created(&mut self, request: &str, agent_id: Option<&str>, error: Option<String>) {
         let Some(key) = request.strip_prefix(CREATE) else { return };
+        self.pending_creates.remove(request);
         let Some(at) = self.saved.calls.iter().position(|call| call.key == key) else {
             // Its task was deleted while the agent started.
             if let Some(id) = agent_id {
@@ -976,22 +987,39 @@ impl Spydr {
     }
 
     /// Looks at the agents of the running calls.
+    // Wake once for a retry or timeout. Agent changes arrive on the daemon event stream.
+    fn deadline(&self, agents: &HashMap<String, AgentEntry>, now: i64) -> Option<i64> {
+        let limit = i64::from(self.saved.settings.timeout_minutes) * 60;
+        let free = self.saved.calls.iter().filter(|call| !call.is_queued()).count()
+            < self.saved.settings.concurrency;
+        self.saved.calls.iter().filter_map(|call| match call.stage {
+            Stage::Queued { not_before } if free && not_before > now && !self.is_held(call.task) => Some(not_before),
+            Stage::Queued { .. } => None,
+            Stage::Creating { since } => Some(since + limit + 1),
+            Stage::Running { since } => {
+                let paused = agents.get(call.agent_id()).is_some_and(|entry| entry.snapshot.has_pending_permissions());
+                (!paused).then_some(since + limit + 1)
+            }
+            Stage::Reading { asked, .. } => Some(asked + READ_PATIENCE + 1),
+        }).min()
+    }
+
     fn follow(&mut self, agents: &HashMap<String, AgentEntry>, now: i64) {
         let limit = i64::from(self.saved.settings.timeout_minutes) * 60;
         let late = || Failure::lasting(format!("No answer after {} minutes.", limit / 60));
         // From the end, because a call that finishes leaves the list.
         for at in (0..self.saved.calls.len()).rev() {
             let call = &mut self.saved.calls[at];
+            if let Stage::Reading { asked, since, .. } = call.stage
+                && now - asked > READ_PATIENCE
+            {
+                call.stage = Stage::Running { since };
+            }
             let failure = match call.stage {
                 Stage::Queued { .. } => continue,
                 Stage::Creating { since } if now - since > limit => late(),
                 Stage::Creating { .. } => continue,
-                Stage::Reading { asked, since, .. } => {
-                    if now - asked > READ_PATIENCE {
-                        call.stage = Stage::Running { since };
-                    }
-                    continue;
-                }
+                Stage::Reading { .. } => continue,
                 Stage::Running { since } => {
                     let agent = agents.get(call.agent_id()).map(|entry| &entry.snapshot);
                     match agent {
@@ -1569,6 +1597,10 @@ impl Spydr {
     /// Transfer the old session to the reader. Its final write must precede a
     /// switch back to the same daemon, even through several quick switches.
     fn open_host(&mut self, url: &str, now: i64, ctx: &egui::Context) {
+        if self.dir.is_none() && self.host.is_none() {
+            self.host = Some(url.to_owned());
+            return;
+        }
         let same = self.host.as_deref() == Some(url);
         if same {
             if let Some(read) = &self.opening {
@@ -1712,23 +1744,92 @@ const READ_ONLY: &str = "You may read the project to decide. Do not change files
 const SHARED: &str = "How to work:\n- You have the project folder and your normal tools. If the task is about files of the project, make the change there, check it, and report what you changed and how you checked it. Otherwise your reply is the deliverable.\n- Other agents work in the same folder on other tasks at the same time. Change only what your task needs, leave changes you did not make alone, and do not commit unless the task asks for it.";
 const ALONE: &str = "How to work:\n- Several workers do this task independently and one result is picked, so do not change files of the project. Your reply is the deliverable, with any code or patch in full.";
 
+impl AppState {
+    pub(crate) fn hive_scope<'a>(&'a self, workspace: Option<&'a str>) -> crate::host_layout::WorkspaceScope<'a> {
+        crate::host_layout::WorkspaceScope::borrowed(&self.active_host_id, workspace)
+    }
+
+    pub(crate) fn hive(&self) -> &Spydr {
+        self.workspace_hives.get(&self.hive_scope(self.selected_workspace_id.as_deref())).unwrap_or(&self.empty_hive)
+    }
+
+    pub(crate) fn hive_mut(&mut self) -> &mut Spydr {
+        let scope = self.hive_scope(self.selected_workspace_id.as_deref()).owned();
+        self.hive_for_scope_mut(scope)
+    }
+
+    pub(crate) fn hive_for_workspace_mut(&mut self, id: &str) -> &mut Spydr {
+        let scope = self.hive_scope(Some(id)).owned();
+        self.hive_for_scope_mut(scope)
+    }
+
+    fn hive_for_scope_mut(&mut self, scope: crate::host_layout::WorkspaceScope<'static>) -> &mut Spydr {
+        self.workspace_hives.entry(scope).or_insert_with(|| Spydr {
+            dir: self.hive_dir.clone(),
+            listed: self.hive_agents_listed,
+            ..Spydr::default()
+        })
+    }
+
+    pub(crate) fn hives(&self) -> impl Iterator<Item = &Spydr> {
+        self.workspace_hives.iter().filter(|(scope, _)| scope.host_id == self.active_host_id).map(|(_, hive)| hive)
+    }
+
+    pub(crate) fn hives_mut(&mut self) -> impl Iterator<Item = &mut Spydr> {
+        let host = &self.active_host_id;
+        self.workspace_hives.iter_mut().filter(|(scope, _)| scope.host_id == *host).map(|(_, hive)| hive)
+    }
+
+    pub(crate) fn disconnect_hives(&mut self) {
+        self.hive_agents_listed = false;
+        self.hives_mut().for_each(Spydr::disconnected);
+    }
+
+    pub(crate) fn list_hives(&mut self) {
+        self.hive_agents_listed = true;
+        self.hives_mut().for_each(Spydr::on_listed);
+    }
+}
+
 /// Advances runs (called every frame and while hidden).
 pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     if !state.config.builtin_plugin_uis.use_spydr() {
         return;
     }
-    let previous = state.spydr.shown_badge;
-    advance_runs(state, ctx);
-    let badge = state.spydr.badge();
-    state.spydr.shown_badge = badge;
-    if previous != badge {
+    let host_scope = state.hive_scope(None).owned();
+    state.hive_for_scope_mut(host_scope);
+    let mut hives = std::mem::take(&mut state.workspace_hives);
+    for (scope, hive) in &mut hives {
+        if scope.host_id != state.active_host_id {
+            continue;
+        }
+        let storage_key = if let Some(workspace) = scope.workspace_id.as_deref() {
+            workspace_storage_key(&scope.host_id, workspace)
+        } else {
+            // Old host-wide stores used the raw URL. Keep the first address for this scope
+            // even if the same host is later reached through a local address alias.
+            hive.host.clone().unwrap_or_else(|| state.daemon_url.clone())
+        };
+        advance_runs(state, hive, &storage_key, ctx);
+    }
+    state.workspace_hives = hives;
+}
+
+fn workspace_storage_key(host: &str, workspace: &str) -> String {
+    format!("{host}\0{workspace}")
+}
+
+fn advance_runs(state: &mut AppState, spydr: &mut Spydr, storage_key: &str, ctx: &egui::Context) {
+    let badge_before = spydr.shown_badge;
+    advance_run(state, spydr, storage_key, ctx);
+    spydr.shown_badge = spydr.badge();
+    if badge_before != spydr.shown_badge {
         state.changes.pane(crate::pane::Pane::Sidebar);
     }
 }
 
-fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
-    let spydr = &mut state.spydr;
-    let is_open = spydr.host.as_deref() == Some(state.daemon_url.as_str())
+fn advance_run(state: &mut AppState, spydr: &mut Spydr, storage_key: &str, ctx: &egui::Context) {
+    let is_open = spydr.host.as_deref() == Some(storage_key)
         && !spydr.is_elsewhere() && spydr.open_error.is_none();
     let is_idle = spydr.saved.calls.is_empty()
         && !(spydr.stirred || spydr.unsaved || spydr.writing.is_some())
@@ -1738,7 +1839,7 @@ fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
         return;
     }
     let now = now();
-    spydr.open_host(&state.daemon_url, now, ctx);
+    spydr.open_host(storage_key, now, ctx);
     if spydr.is_elsewhere() || spydr.open_error.is_some() {
         if !spydr.opening() {
             let wait = (spydr.lock_tried + LOCK_INTERVAL - now).clamp(1, LOCK_INTERVAL);
@@ -1746,7 +1847,8 @@ fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
         }
         return;
     }
-    if spydr.listed && matches!(state.connection, ConnectionState::Connected(_)) {
+    let connected = spydr.listed && matches!(state.connection, ConnectionState::Connected(_));
+    if connected {
         spydr.follow(&state.agents, now);
         spydr.advance();
         spydr.launch(now);
@@ -1758,9 +1860,8 @@ fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
     if !spydr.listed {
         return;
     }
-    if !spydr.saved.calls.is_empty() {
-        // Retries and timeouts fire without daemon events.
-        ctx.request_repaint_after(Duration::from_secs(1));
+    if connected && let Some(deadline) = spydr.deadline(&state.agents, now) {
+        ctx.request_repaint_after(Duration::from_secs(deadline.saturating_sub(now).max(1) as u64));
     }
     if spydr.writing.is_some() {
         return; // An agent must not start before its id is on disk.
@@ -1777,10 +1878,13 @@ fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
         }
         match &command {
             UiCommand::Archive(ArchiveTarget::Agent(id)) => {
-                state.spydr.archiving.insert(id.clone());
+                spydr.archiving.insert(id.clone());
             }
             // Open chat from task card to avoid flooding tab strip.
-            UiCommand::ArenaCreate { params, .. } => state.closed_tabs.extend(params.agent_id.clone()),
+            UiCommand::ArenaCreate { request_id, params } => {
+                spydr.pending_creates.insert(request_id.clone());
+                state.closed_tabs.extend(params.agent_id.clone());
+            }
             _ => {}
         }
         state.send_cmd(command);
@@ -2868,21 +2972,21 @@ mod tests {
             crate::config::AppConfig::default(),
         );
         state.connection = ConnectionState::Connected(Default::default());
-        state.spydr.dir = Some(dir.clone());
+        state.hive_dir = Some(dir.clone());
         let ctx = egui::Context::default();
         tick(&mut state, &ctx);
         {
             let mut select = crossbeam_channel::Select::new();
-            select.recv(state.spydr.opening.as_ref().expect("reading runs off the frame thread"));
+            select.recv(state.hive().opening.as_ref().expect("reading runs off the frame thread"));
             select.ready_timeout(Duration::from_secs(10)).expect("the reader finishes");
         }
         tick(&mut state, &ctx);
-        assert!(!state.spydr.is_elsewhere());
-        state.spydr.listed = true;
-        state.spydr.submit(&draft("root"), place());
+        assert!(!state.hive().is_elsewhere());
+        state.hive_mut().listed = true;
+        state.hive_mut().submit(&draft("root"), place());
         // A write that has not ended.
         let (done, written) = crossbeam_channel::bounded(1);
-        state.spydr.writing = Some(Write(written));
+        state.hive_mut().writing = Some(Write(written));
         let mut creates = |state: &mut AppState| {
             tick(state, &ctx);
             std::iter::from_fn(|| sent.try_recv().ok())
@@ -2901,7 +3005,7 @@ mod tests {
             if !ids.is_empty() {
                 break ids;
             }
-            if let Some(write) = &state.spydr.writing {
+            if let Some(write) = &state.hive().writing {
                 // Waits for the write without taking its outcome.
                 let mut select = crossbeam_channel::Select::new();
                 select.recv(&write.0);
@@ -2924,6 +3028,97 @@ mod tests {
     }
 
     #[test]
+    fn workspace_hives_launch_and_receive_replies_independently() {
+        use crate::client::{DaemonClientHandle, DaemonEvent};
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.list_hives();
+
+        for workspace in ["one", "two"] {
+            state.selected_workspace_id = Some(workspace.into());
+            state.open_view(crate::state::ActiveView::Spydr);
+            let draft = Draft { depth: Some(Depth::Levels(0)), ..draft(workspace) };
+            state.hive_mut().submit(&draft, Place { workspace: workspace.into(), cwd: format!("/{workspace}") });
+        }
+        tick(&mut state, &ctx);
+        let mut launches = Vec::new();
+        while let Ok(command) = sent.try_recv() {
+            if let UiCommand::ArenaCreate { request_id, params } = command {
+                launches.push((params.workspace_id.unwrap(), request_id, params.agent_id.unwrap()));
+            }
+        }
+        assert_eq!(launches.len(), 2);
+        assert_ne!(launches[0].1, launches[1].1);
+        for (workspace, request_id, id) in launches.into_iter().rev() {
+            let agent = serde_json::from_value(json!({"id":id, "status":"idle", "workspaceId":workspace})).unwrap();
+            events.send(DaemonEvent::ArenaCreated { request_id, agent: Some(agent), error: None }).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        tick(&mut state, &ctx);
+        let mut reads = 0;
+        while let Ok(command) = sent.try_recv() {
+            if let UiCommand::ArenaRead { request_id, agent_id, .. } = command {
+                let workspace = state.agents[&agent_id].snapshot.workspace_id.as_deref().unwrap();
+                let result = Ok(page(&[("assistant_message", workspace)]));
+                events.send(DaemonEvent::ArenaRead { request_id, result }).unwrap();
+                reads += 1;
+            }
+        }
+        assert_eq!(reads, 2);
+        state.drain_daemon_events(&ctx);
+        tick(&mut state, &ctx);
+        for workspace in ["one", "two"] {
+            let hive = &state.workspace_hives[&state.hive_scope(Some(workspace))];
+            let root = hive.roots().next().unwrap();
+            assert_eq!(hive.tasks()[&root].title, workspace);
+            assert!(hive.all_calls().is_empty());
+            assert_eq!(hive.tasks()[&root].result.as_deref(), Some(workspace));
+        }
+        assert!(state.workspace_hives[&state.hive_scope(None)].tasks().is_empty());
+    }
+
+    #[test]
+    fn workspace_stores_keep_the_original_host_file_and_restart_independently() {
+        let dir = std::env::temp_dir().join(format!("hexu-hives-{}", crate::browser::new_uuid_v4()));
+        let ctx = egui::Context::default();
+        let legacy = crate::config::DEFAULT_DAEMON_URL;
+        assert_eq!(file_name(legacy, "json"), "spydr-ba58e7eee93336ff.json");
+        let host = crate::host_layout::host_key(legacy);
+        let alias = crate::host_layout::host_key("ws://localhost:6767/ws");
+        assert_eq!(host, alias);
+        let other_host = crate::host_layout::host_key("ws://localhost:6768/ws");
+        let keys = [
+            (legacy.to_owned(), "existing run"),
+            (workspace_storage_key(&host, "one"), "first workspace"),
+            (workspace_storage_key(&alias, "two"), "second workspace"),
+            (workspace_storage_key(&other_host, "one"), "same workspace ID on another host"),
+        ];
+        let open = |key: &str| {
+            let mut hive = Spydr { dir: Some(dir.clone()), ..Default::default() };
+            hive.open_host(key, 0, &ctx);
+            hive.save();
+            assert!(!hive.is_elsewhere());
+            hive
+        };
+        let mut hives: Vec<_> = keys.iter().map(|(key, title)| {
+            let mut hive = open(key);
+            hive.submit(&draft(title), place());
+            hive
+        }).collect();
+        hives.iter_mut().for_each(Spydr::save);
+        drop(hives);
+        for (key, title) in keys {
+            let hive = open(&key);
+            assert_eq!(hive.roots().len(), 1);
+            assert_eq!(hive.tasks()[&hive.roots().next().unwrap()].title, title);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_run_goes_through_the_daemon_and_stops_with_the_plugin() {
         use crate::client::{DaemonClientHandle, DaemonEvent};
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
@@ -2940,7 +3135,7 @@ mod tests {
         let ctx = egui::Context::default();
         tick(&mut state, &ctx);
         let whole = Draft { depth: Some(Depth::Levels(0)), ..draft("root") };
-        let root = state.spydr.submit(&whole, place());
+        let root = state.hive_mut().submit(&whole, place());
         let mut turn = |state: &mut AppState, event: Option<DaemonEvent>| {
             if let Some(event) = event {
                 events.send(event).unwrap();
@@ -2967,7 +3162,7 @@ mod tests {
         let agent = |status: &str| serde_json::from_value(json!({ "id": id, "status": status })).unwrap();
         let created = DaemonEvent::ArenaCreated { request_id, agent: Some(agent("running")), error: None };
         turn(&mut state, Some(created));
-        assert!(state.spydr.owns(&id));
+        assert!(state.hive().owns(&id));
         let commands = turn(&mut state, Some(DaemonEvent::AgentsSnapshot(vec![(agent("idle"), None)])));
         let read = commands.into_iter().find_map(|command| match command {
             UiCommand::ArenaRead { request_id, agent_id, .. } if agent_id == id => Some(request_id),
@@ -2975,8 +3170,8 @@ mod tests {
         });
         let result = Ok(page(&[("assistant_message", "The result.")]));
         let commands = turn(&mut state, Some(DaemonEvent::ArenaRead { request_id: read.unwrap(), result }));
-        assert_eq!(state.spydr.tasks()[&root].result.as_deref(), Some("The result."));
-        assert_eq!(state.spydr.badge().awaiting, 1);
+        assert_eq!(state.hive().tasks()[&root].result.as_deref(), Some("The result."));
+        assert_eq!(state.hive().badge().awaiting, 1);
         let is_archive = |command: &UiCommand| {
             matches!(command, UiCommand::Archive(ArchiveTarget::Agent(archived)) if *archived == id)
         };

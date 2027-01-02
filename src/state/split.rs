@@ -7,6 +7,8 @@ impl AppState {
     /// Returns the `PaneContent` currently shown in the single-pane main area.
     pub fn current_view_content(&self) -> Option<PaneContent> {
         match self.active_view {
+            ActiveView::Spydr => Some(PaneContent::Hive { workspace_id: self.selected_workspace_id.clone() }),
+            ActiveView::Arena => Some(PaneContent::Arena { workspace_id: self.selected_workspace_id.clone() }),
             ActiveView::FilePreview => self.file_tabs.selected.clone().map(PaneContent::file),
             ActiveView::Terminal => Some(PaneContent::terminal(
                 self.terminal_tabs.selected.clone(),
@@ -38,6 +40,8 @@ impl AppState {
             PaneContent::Browser { .. } => true,
             PaneContent::File { id } => self.file_tabs.entries.iter().any(|tab| tab.id == *id),
             PaneContent::Cua { .. } => self.cua_available(),
+            PaneContent::Hive { .. } => self.config.builtin_plugin_uis.use_spydr(),
+            PaneContent::Arena { .. } => self.config.builtin_plugin_uis.use_agent_arena(),
             PaneContent::Unknown => false,
         }
     }
@@ -52,7 +56,7 @@ impl AppState {
                 }
             }
             PaneContent::Cua { .. } => self.sync_cua(self.show_right_explorer && !self.focus_mode),
-            PaneContent::File { .. } | PaneContent::Unknown => {}
+            PaneContent::File { .. } | PaneContent::Hive { .. } | PaneContent::Arena { .. } | PaneContent::Unknown => {}
         }
     }
 
@@ -87,6 +91,8 @@ impl AppState {
                 self.file_tabs.selected = Some(id);
                 self.active_view = ActiveView::FilePreview;
             }
+            PaneContent::Hive { workspace_id } => self.open_workspace_tool(ActiveView::Spydr, workspace_id),
+            PaneContent::Arena { workspace_id } => self.open_workspace_tool(ActiveView::Arena, workspace_id),
             PaneContent::Unknown => {}
         }
     }
@@ -816,6 +822,14 @@ impl AppState {
 
     /// Synchronizes `selected_agent_id` and drafts with the active pane of `split_layout`.
     pub(super) fn sync_selection_to_active_pane(&mut self) {
+        if let Some(layout) = self.split_layout.as_ref()
+            && let Some(PaneContent::Hive { workspace_id } | PaneContent::Arena { workspace_id }) =
+                layout.content_of_pane(layout.active_pane)
+        {
+            self.selected_workspace_id.clone_from(workspace_id);
+            self.changes.pane(crate::pane::Pane::Sidebar);
+            return;
+        }
         let target = self
             .split_layout
             .as_ref()

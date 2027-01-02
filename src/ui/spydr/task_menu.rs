@@ -23,7 +23,7 @@ pub(super) fn show(
     }
     let mut action = None;
     context_menu(response, |ui| {
-        let spydr = &state.spydr;
+        let spydr = state.hive();
         let task = &spydr.tasks()[&id];
         let p = &state.palette;
         let row = |ui: &mut Ui, icon, label, danger| {
@@ -86,7 +86,7 @@ pub(super) fn show(
 
 /// Opens the chat of the agent that a task has now, or had last.
 pub(super) fn open_chat(state: &AppState, id: TaskId, target: ChatTarget) -> Option<Action> {
-    let task = state.spydr.tasks().get(&id)?;
+    let task = state.hive().tasks().get(&id)?;
     chat(state, id, task, target).map(|chat| Action::Open(chat.to_owned()))
 }
 
@@ -94,7 +94,7 @@ fn chat<'a>(state: &'a AppState, id: TaskId, task: &'a Task, target: ChatTarget)
     let known = |chat: &&str| state.agents.contains_key(*chat);
     let failed = task.failed_chat.as_deref().filter(known);
     match target {
-        ChatTarget::Task => state.spydr.calls(id).map(Call::agent_id).find(known).or(failed).or_else(|| {
+        ChatTarget::Task => state.hive().calls(id).map(Call::agent_id).find(known).or(failed).or_else(|| {
             task.attempts
                 .iter()
                 .rev()
@@ -102,7 +102,7 @@ fn chat<'a>(state: &'a AppState, id: TaskId, task: &'a Task, target: ChatTarget)
                 .find(known)
         }),
         ChatTarget::Active(role, seat) => state
-            .spydr
+            .hive()
             .calls(id)
             .find(|call| call.seat() == (role, seat))
             .map(Call::agent_id)

@@ -648,6 +648,12 @@ fn ghost_for_content<'a>(
             Some(Icon::FileText),
             None,
         ),
+        PaneContent::Hive { workspace_id } => (
+            state.workspace_tool_title("Hive", workspace_id.as_deref()), None, Some(Icon::Hive), None,
+        ),
+        PaneContent::Arena { workspace_id } => (
+            state.workspace_tool_title("Agent Arena", workspace_id.as_deref()), None, Some(Icon::Swords), None,
+        ),
         PaneContent::Unknown => ("Pane".to_owned(), None, Some(Icon::Columns2), None),
     }
 }

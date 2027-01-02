@@ -422,6 +422,7 @@
       "hovered": "Changes only what this list or menu shows."
     },
     "ui/sidebar::ToolMenuAction": {
+      "HiveHost": "Opens the host-level Hive for runs created before workspace scoping.",
       "ToggleToolGroup": "Changes only what this list or menu shows.",
       "SetAllToolGroups": "Changes only what this list or menu shows.",
       "AddSubscriptionAccount": "Needs a PIN, password or other credential of the user."

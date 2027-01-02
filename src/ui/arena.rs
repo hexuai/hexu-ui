@@ -49,54 +49,35 @@ pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
 }
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
-    let Some(workspace_id) = state
-        .selected_workspace_id
-        .clone()
-        .filter(|id| {
-            state.config.builtin_plugin_uis.use_agent_arena() && state.arena.is_pinned_to(id)
-        })
-    else {
+    let workspace_id = state.selected_workspace_id.clone();
+    let workspace = workspace_id.as_deref();
+    if !state.config.builtin_plugin_uis.use_agent_arena() || !state.arena.is_pinned_for_active(workspace) {
         return left;
-    };
+    }
+    let tooltip = state.workspace_tool_title(TITLE, workspace);
+    let content = crate::tabs_layout::PaneContent::Arena { workspace_id: workspace_id.clone() };
     let entry = Tab {
         id: "workspace_arena_tab",
         title: TITLE,
-        tooltip: TITLE,
+        tooltip: &tooltip,
         icon: Icon::Swords,
         selected: state.active_view == ActiveView::Arena,
-        loading: state
-            .arena
-            .session(Some(&workspace_id))
-            .round
-            .as_ref()
-            .is_some_and(Round::active),
+        loading: state.arena.session(workspace).round.as_ref().is_some_and(Round::active),
         command_status: Default::default(),
         pinned: true,
         close_label: "Close Agent Arena",
         name: None,
-        split_content: None,
-        split_pane_id: None,
+        split_pane_id: state.split_layout.as_ref().and_then(|layout| layout.pane_for_content(&content)),
+        split_content: Some(content.clone()),
     };
     match rail.show(ui, state, p, "workspace_arena_tab", (left, cy), std::iter::once(entry)) {
-        Some((_, Action::Select)) => state.active_view = ActiveView::Arena,
-        Some((_, Action::Close)) => {
-            for command in state.arena.close_workspace(&workspace_id) {
-                state.send_cmd(command);
-            }
-            if state.active_view == ActiveView::Arena {
-                state.active_view = ActiveView::Conversation;
-            }
-        }
-        Some((
-            _,
-            Action::Rename(_)
-            | Action::CloseMore(_)
-            | Action::Split(_)
-            | Action::MoveToPane(_)
-            | Action::ShowOnlyPane
-            | Action::CloseSplitPane(_),
-        ))
-        | None => {}
+        Some((_, Action::Select)) => state.open_workspace_tool(ActiveView::Arena, workspace_id),
+        Some((_, Action::Close)) => state.close_arena_tab(),
+        Some((_, Action::Split(axis))) => state.split_content_tab(content, axis),
+        Some((_, Action::MoveToPane(pane))) => state.set_split_pane_content(pane, content),
+        Some((_, Action::ShowOnlyPane)) => state.unsplit_to_content(Some(content)),
+        Some((_, Action::CloseSplitPane(pane))) => state.close_split_pane(pane),
+        _ => {}
     }
     left + rail.width
 }
@@ -111,15 +92,60 @@ struct Show {
     player: Option<Arc<Effects>>,
     lobby_audio: bool,
     last_sound: f64,
-    workspace: Option<Arc<str>>,
 }
+
+type StageKey = (String, Option<String>);
+type Stages = std::collections::BTreeMap<StageKey, Show>;
 
 fn show_id() -> Id {
     Id::unique("arena-show")
 }
 
-pub fn release(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<Show>(show_id()));
+fn stage_key(state: &AppState) -> StageKey {
+    (state.active_host_id.clone(), state.selected_workspace_id.clone())
+}
+
+fn update_stages(ctx: &egui::Context, update: impl FnOnce(&mut Stages)) {
+    ctx.data_mut(|data| {
+        let mut stages = data.remove_temp::<Stages>(show_id()).unwrap_or_default();
+        update(&mut stages);
+        if !stages.is_empty() {
+            data.insert_temp(show_id(), stages);
+        }
+    });
+}
+
+pub(crate) fn release_inactive(ctx: &egui::Context, state: &AppState) {
+    let host = &state.active_host_id;
+    let split = if state.is_split_visible() { state.split_visible_contents() } else { Vec::new() };
+    update_stages(ctx, |stages| stages.retain(|(owner, workspace), _| {
+        if owner != host || !state.config.show_arena_visualizations() {
+            return false;
+        }
+        let session = state.arena.session(workspace.as_deref());
+        if session.blind_mode || session.show_leaderboard {
+            return false;
+        }
+        (state.active_view == ActiveView::Arena && workspace == &state.selected_workspace_id)
+            || split.iter().any(|content| matches!(content,
+                crate::tabs_layout::PaneContent::Arena { workspace_id } if workspace_id == workspace))
+    }));
+}
+
+fn release_stage(ctx: &egui::Context, key: &StageKey) {
+    update_stages(ctx, |stages| { stages.remove(key); });
+}
+
+fn silence_stage(ctx: &egui::Context, key: &StageKey) {
+    update_stages(ctx, |stages| {
+        if let Some(stage) = stages.get_mut(key) {
+            stage.player = None;
+        }
+    });
+}
+
+pub(super) fn release(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Stages>(show_id()));
 }
 
 /// Art-pixel screen scale and horizontally centered stage view.
@@ -217,10 +243,13 @@ fn status(round: &Round, index: usize, asks: bool, ruling: Ruling, over: bool, t
 fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
-    let theme = state.arena.theme();
     let workspace = state.selected_workspace_id.clone();
     let workspace = workspace.as_deref();
-    let mut show = ctx.data(|d| d.get_temp::<Show>(show_id())).filter(|show| show.theme == theme).unwrap_or_else(|| Show {
+    let theme = state.arena.theme(workspace);
+    let key = stage_key(state);
+    let mut previous = None;
+    update_stages(&ctx, |stages| previous = stages.remove(&key));
+    let mut show = previous.filter(|show| show.theme == theme).unwrap_or_else(|| Show {
         theme,
         art: art::load(&ctx, theme),
         badges: [None, None],
@@ -228,7 +257,6 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         player: None,
         lobby_audio: false,
         last_sound: 0.0,
-        workspace: workspace.map(Arc::from),
     });
 
     let (zoom, view) = frame_stage(ui.available_width(), height, ppp);
@@ -250,12 +278,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let asking = [0, 1, 2].map(|i| round.and_then(|round| round.roles[i].agent_id.as_deref()).is_some_and(asks));
     let (now, dt) = ui.input(|i| (i.time, i.time - show.last));
     show.last = now;
-    let visible = ui.is_rect_visible(rect);
-
-    if show.workspace.as_deref() != workspace {
-        show.workspace = workspace.map(Arc::from);
-        show.player = None;
-    }
+    let visible = ui.is_rect_visible(rect) && !ui.input(|input| input.viewport().minimized.unwrap_or(false));
     if show.player.as_ref().is_some_and(|player| player.has_failed()) {
         state.arena.session_mut(workspace).sound_enabled = false;
         state.show_toast(Toast::warning("No program here can play the arena sounds"));
@@ -356,7 +379,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         let mut canvas = canvas::Canvas::new(painter, origin, unit, view.left);
         stage::paint(&mut canvas, art, fight, view, &cards, notice);
     }
-    ctx.data_mut(|d| d.insert_temp(show_id(), show));
+    update_stages(&ctx, |stages| { stages.insert(key, show); });
     Seen { names, ruling, status }
 }
 
@@ -385,7 +408,7 @@ fn role_title(ui: &mut Ui, p: &Palette, index: usize, title: &str) {
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let session = state.arena.session(state.selected_workspace_id.as_deref());
     if session.blind_mode || session.show_leaderboard {
-        release(ui.ctx());
+        release_stage(ui.ctx(), &stage_key(state));
         blind::show(ui, state);
         return;
     }
@@ -427,7 +450,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(16.);
             Some(seen)
         } else {
-            release(ui.ctx());
+            release_stage(ui.ctx(), &stage_key(state));
             None
         };
         in_column(ui, inset, |ui| {
@@ -479,7 +502,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     let show_viz = state.config.show_arena_visualizations();
     if show_viz {
-        let theme = state.arena.theme();
+        let theme = state.arena.theme(workspace);
         let label = Theme::ALL.iter().find(|(value, _)| *value == theme).map_or("", |(_, label)| label);
         let style = SelectStyle { icon: Some(Icon::Palette), tooltip: "Setting", max_text_width: 120., menu_width: 170., ..Default::default() };
         // Narrow window fits icon only.
@@ -493,7 +516,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             }
         });
         if let Some(theme) = picked {
-            state.arena.set_theme(theme);
+            state.arena.set_theme(state.selected_workspace_id.as_deref(), theme);
         }
         let session = state.arena.session_mut(workspace);
         let (icon, tip) = if session.sound_enabled {
@@ -517,6 +540,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     let reset = TextButton::new(ButtonKind::Secondary, "New round").show(ui, p).clicked();
     let animates = state.config.animates_interface() && state.config.animation_effects.graph_and_arena;
+    let key = stage_key(state);
     let session = state.arena.session_mut(workspace);
     let mut replay = false;
     if show_viz
@@ -527,12 +551,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         replay = true;
     }
     if reset || replay {
-        ui.ctx().data_mut(|d| {
-            if let Some(mut show) = d.get_temp::<Show>(show_id()) {
-                show.player = None;
-                d.insert_temp(show_id(), show);
-            }
-        });
+        silence_stage(ui.ctx(), &key);
     }
     if reset {
         session.round = None;
@@ -543,12 +562,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 /// Clears the active Arena round and replay state for the selected workspace.
 pub(crate) fn reset_round(ctx: &egui::Context, state: &mut AppState) {
     let workspace = state.selected_workspace_id.clone();
-    ctx.data_mut(|d| {
-        if let Some(mut show) = d.get_temp::<Show>(show_id()) {
-            show.player = None;
-            d.insert_temp(show_id(), show);
-        }
-    });
+    silence_stage(ctx, &stage_key(state));
     for command in state.arena.stop_for(workspace.as_deref()) {
         state.send_cmd(command);
     }
@@ -574,12 +588,7 @@ pub(crate) fn replay_round(ctx: &egui::Context, state: &mut AppState) -> Result<
         .filter(|fight| fight.winner().is_some() && fight.is_over())
         .ok_or("No finished Arena duel is ready to replay.")?;
     fight.replay();
-    ctx.data_mut(|d| {
-        if let Some(mut show) = d.get_temp::<Show>(show_id()) {
-            show.player = None;
-            d.insert_temp(show_id(), show);
-        }
-    });
+    silence_stage(ctx, &stage_key(state));
     Ok(())
 }
 
@@ -1348,7 +1357,7 @@ mod tests {
     fn a_round_is_fought_to_the_end_in_every_theme() {
         for (theme, _) in Theme::ALL {
             let (ctx, mut state) = arena_with_a_question();
-            state.arena.set_theme(theme);
+            state.arena.set_theme(state.selected_workspace_id.as_deref(), theme);
             let mut clock = 0.0;
             let setup = watch(&ctx, &mut state, &mut clock, 0.5);
             assert!(setup.iter().any(|text| text == "Agent A"));
@@ -1368,7 +1377,7 @@ mod tests {
             assert!(!texts.iter().any(|text| text.contains("Winner:")), "{texts:?}");
 
             release(&ctx);
-            assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+            assert!(ctx.data(|d| d.get_temp::<Stages>(show_id())).is_none());
         }
     }
 
@@ -1610,7 +1619,7 @@ mod tests {
             );
         }
         assert!(!state.config.arena_visualizations);
-        assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+        assert!(ctx.data(|d| d.get_temp::<Stages>(show_id())).is_none());
 
         // Move pointer away and let hover/layout settle: stage stays hidden and no continuous repaints occur.
         run(&mut state, vec![egui::Event::PointerMoved(pos2(0.0, 0.0))], 0.1);
@@ -1658,7 +1667,7 @@ mod tests {
         assert!(!state.config.show_arena_visualizations());
         assert!(!stage, "stage must be hidden in Zen Mode");
         assert_eq!(delay, Duration::MAX, "no continuous repaints in Zen Mode");
-        assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+        assert!(ctx.data(|d| d.get_temp::<Stages>(show_id())).is_none());
         let (_, node) = update
             .nodes
             .iter()
@@ -1721,7 +1730,7 @@ mod tests {
         });
         let (has_stage, _, texts, accessibility) = run(&mut state, 980.);
         assert!(!has_stage, "stage must not paint when visualizations are off");
-        assert!(ctx.data(|d| d.get_temp::<Show>(show_id())).is_none());
+        assert!(ctx.data(|d| d.get_temp::<Stages>(show_id())).is_none());
         for expected in ["Answer B wins", "It scales.", "Use shards.", "Complete", "Question"] {
             assert!(texts.iter().any(|shown| shown == expected), "{expected} in {texts:?}");
         }

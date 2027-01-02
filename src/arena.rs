@@ -1,3 +1,4 @@
+use crate::host_layout::WorkspaceScope;
 pub mod blind;
 pub mod fight;
 
@@ -82,15 +83,15 @@ pub struct ArenaSession {
     pub round: Option<Round>,
     /// The picture of the round, or of the two fighters waiting for one.
     pub fight: Option<Fight>,
+    theme: Option<Theme>,
 }
 
 #[derive(Default)]
 pub struct Arena {
-    /// Arena sessions pinned to workspaces, keyed by workspace ID.
-    sessions: BTreeMap<String, ArenaSession>,
-    /// Fallback session when no workspace is active.
-    unpinned: ArenaSession,
-    theme: Option<Theme>,
+    host_id: String,
+    sessions: BTreeMap<WorkspaceScope<'static>, ArenaSession>,
+    empty: ArenaSession,
+    pinned: std::collections::BTreeSet<WorkspaceScope<'static>>,
     blind_stats: Vec<blind::ModelStats>,
     // Creation can succeed after a stop or a request timeout.
     cancelled_creates: Vec<String>,
@@ -287,77 +288,87 @@ impl ArenaSession {
 }
 
 impl Arena {
-    pub fn theme(&mut self) -> Theme {
-        *self.theme.get_or_insert_with(|| crate::session::recall(THEME_KEY).unwrap_or_default())
+    pub fn theme(&mut self, workspace: Option<&str>) -> Theme {
+        *self.session_mut(workspace).theme.get_or_insert_with(|| {
+            crate::session::recall(THEME_KEY).unwrap_or_default()
+        })
     }
 
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = Some(theme);
-        crate::session::remember(THEME_KEY, theme);
+    pub fn set_theme(&mut self, workspace: Option<&str>, theme: Theme) {
+        self.session_mut(workspace).theme = Some(theme);
+    }
+
+    pub(crate) fn for_host(host_id: &str) -> Self {
+        Self { host_id: host_id.to_owned(), ..Self::default() }
+    }
+
+    pub(crate) fn set_host(&mut self, host_id: &str) {
+        host_id.clone_into(&mut self.host_id);
+    }
+
+    fn scope<'a>(&'a self, workspace: Option<&'a str>) -> WorkspaceScope<'a> {
+        WorkspaceScope::borrowed(&self.host_id, workspace)
     }
 
     pub fn open_in_workspace(&mut self, workspace_id: Option<&str>) {
-        if let Some(id) = workspace_id {
-            self.sessions.entry(id.to_owned()).or_insert_with(|| ArenaSession::pinned_to(id));
-        } else if self.unpinned.round.is_none() {
-            (self.unpinned.choices, self.unpinned.sound_enabled) = last_setup();
-        }
+        self.pinned.insert(self.scope(workspace_id).owned());
+        self.session_mut(workspace_id);
+    }
+
+    pub fn hide_tab(&mut self, workspace_id: Option<&str>) {
+        self.pinned.remove(&self.scope(workspace_id).owned());
     }
 
     pub fn is_pinned_to(&self, workspace_id: &str) -> bool {
-        self.sessions.contains_key(workspace_id)
+        self.is_pinned_for_active(Some(workspace_id))
     }
 
     pub fn is_pinned_for_active(&self, workspace_id: Option<&str>) -> bool {
-        workspace_id.is_some_and(|id| self.is_pinned_to(id))
+        self.pinned.contains(&self.scope(workspace_id))
     }
 
     pub fn pinned_workspaces(&self) -> Vec<String> {
-        self.sessions.keys().cloned().collect()
+        self.pinned.iter().filter(|scope| scope.host_id == self.host_id)
+            .map(|scope| scope.workspace_id.as_deref().unwrap_or_default().to_owned()).collect()
     }
 
     pub fn restore_pinned_workspaces(&mut self, workspaces: Vec<String>) {
         for id in workspaces {
-            if !id.is_empty() {
-                self.open_in_workspace(Some(&id));
-            }
+            self.open_in_workspace((!id.is_empty()).then_some(id.as_str()));
         }
     }
 
     pub fn session(&self, workspace_id: Option<&str>) -> &ArenaSession {
-        workspace_id
-            .and_then(|id| self.sessions.get(id))
-            .unwrap_or(&self.unpinned)
+        self.sessions.get(&self.scope(workspace_id)).unwrap_or(&self.empty)
     }
 
     pub fn session_mut(&mut self, workspace_id: Option<&str>) -> &mut ArenaSession {
-        if let Some(id) = workspace_id
-            && self.sessions.contains_key(id)
-        {
-            return self.sessions.get_mut(id).expect("checked contains_key");
-        }
-        &mut self.unpinned
+        self.sessions.entry(self.scope(workspace_id).owned()).or_insert_with(|| {
+            if let Some(id) = workspace_id {
+                ArenaSession::pinned_to(id)
+            } else {
+                let (choices, sound_enabled) = last_setup();
+                ArenaSession { choices, sound_enabled, ..ArenaSession::default() }
+            }
+        })
     }
 
     pub fn close_workspace(&mut self, workspace_id: &str) -> Vec<UiCommand> {
-        let Some(mut session) = self.sessions.remove(workspace_id) else {
+        self.hide_tab(Some(workspace_id));
+        let Some(mut session) = self.sessions.remove(&self.scope(Some(workspace_id)).owned()) else {
             return Vec::new();
         };
         session.stop(&mut self.cancelled_creates)
     }
 
     pub fn stop_for(&mut self, workspace_id: Option<&str>) -> Vec<UiCommand> {
-        let cancelled = &mut self.cancelled_creates;
-        let session = workspace_id
-            .and_then(|id| self.sessions.get_mut(id))
-            .unwrap_or(&mut self.unpinned);
-        session.stop(cancelled)
+        let scope = self.scope(workspace_id).owned();
+        self.sessions.get_mut(&scope).map_or_else(Vec::new, |session| session.stop(&mut self.cancelled_creates))
     }
 
     fn all_sessions_mut(&mut self) -> impl Iterator<Item = &mut ArenaSession> {
-        self.sessions
-            .values_mut()
-            .chain(std::iter::once(&mut self.unpinned))
+        let host = &self.host_id;
+        self.sessions.iter_mut().filter(|(scope, _)| scope.host_id == *host).map(|(_, session)| session)
     }
 
     pub fn on_created(
@@ -417,7 +428,7 @@ impl Arena {
 
     /// The agents whose stream a duel follows.
     pub fn followed(&self) -> impl Iterator<Item = &str> {
-        let sessions = self.sessions.values().chain(std::iter::once(&self.unpinned));
+        let sessions = self.sessions.iter().filter(|(scope, _)| scope.host_id == self.host_id).map(|(_, session)| session);
         let rounds = sessions.filter_map(|session| session.round.as_ref()).filter(|round| round.active());
         rounds.flat_map(|round| &round.roles).filter_map(|role| role.agent_id.as_deref())
     }
@@ -480,6 +491,7 @@ pub fn start_blind(state: &mut AppState) {
 
 fn start_round(state: &mut AppState, blind_seed: Option<u64>) {
     let ws_id = state.selected_workspace_id.clone();
+    state.arena.session_mut(ws_id.as_deref());
     let session = state.arena.session(ws_id.as_deref());
     let error = if blind_seed.is_some() {
         session.blind_start_error(state)
@@ -567,11 +579,11 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     let mut next_deadline: Option<Instant> = None;
     let Arena {
         sessions,
-        unpinned,
+        host_id,
         cancelled_creates,
         ..
     } = &mut state.arena;
-    for session in sessions.values_mut().chain(std::iter::once(unpinned)) {
+    for (_, session) in sessions.iter_mut().filter(|(scope, _)| scope.host_id == *host_id) {
         let Some(round) = session.round.as_mut().filter(|round| round.active()) else {
             continue;
         };
@@ -893,6 +905,74 @@ mod tests {
         });
         start(&mut state);
         (state, sent)
+    }
+
+    #[test]
+    fn a_duel_and_a_blind_round_stream_in_separate_workspace_tabs() {
+        let (mut state, mut sent) = started();
+        let ctx = egui::Context::default();
+        state.workspaces.insert("blind".into(), crate::protocol::WorkspaceDescriptor {
+            id: "blind".into(),
+            workspace_directory: Some("/blind".into()),
+            ..Default::default()
+        });
+        state.providers.push(ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() });
+        state.selected_workspace_id = Some("blind".into());
+        state.open_view(crate::state::ActiveView::Arena);
+        let session = state.arena.session_mut(Some("blind"));
+        session.prompt = "blind question".into();
+        session.blind_choices = ["codex", "claude"].map(|provider| ModelChoice {
+            provider: provider.into(),
+            ..Default::default()
+        }).into();
+        state.arena.set_theme(Some("blind"), Theme::ALL[1].0);
+        state.arena.set_theme(Some("ws"), Theme::ALL[0].0);
+        start_round(&mut state, Some(7));
+        state.close_arena_tab();
+        assert!(state.arena.session(Some("blind")).round.as_ref().unwrap().active());
+        assert!(state.reopen_workspace_tool());
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("blind"));
+
+        let mut launched = Vec::new();
+        while let Ok(UiCommand::ArenaCreate { request_id, params }) = sent.try_recv() {
+            launched.push((request_id, params.workspace_id.unwrap(), params.provider));
+        }
+        assert_eq!(launched.len(), 4);
+        for (index, (request, workspace, provider)) in launched.iter().enumerate().rev() {
+            let id = format!("{workspace}-{index}");
+            state.arena.on_created(request, Some(&id), None);
+            state.agents.insert(id.clone(), crate::state::AgentEntry::from_snapshot(AgentSnapshot {
+                id,
+                workspace_id: Some(workspace.clone()),
+                provider: provider.clone(),
+                status: "idle".into(),
+                ..Default::default()
+            }, None));
+        }
+        tick(&mut state, &ctx);
+        let mut replies = Vec::new();
+        while let Ok(UiCommand::ArenaRead { request_id, agent_id, .. }) = sent.try_recv() {
+            replies.push((request_id, agent_id));
+        }
+        assert_eq!(replies.len(), 4);
+        for (request, agent) in replies.iter().rev() {
+            let answer = if agent.starts_with("blind-") { "codex and claude answered" } else { "duel answer" };
+            state.arena.on_history(request, Ok(page(&[("assistant_message", answer)])));
+        }
+        tick(&mut state, &ctx);
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::ArenaCreate { params, .. })
+            if params.workspace_id.as_deref() == Some("ws")));
+        let duel = state.arena.session(Some("ws")).round.as_ref().unwrap();
+        assert_eq!(duel.answer(0), Some("duel answer"));
+        assert!(duel.active());
+        let blind = state.arena.session(Some("blind")).round.as_ref().unwrap();
+        assert_eq!(blind.prompt, "blind question");
+        assert_eq!(blind.label(0), "Response A");
+        assert_eq!(blind.answer(0), Some("[hidden] and [hidden] answered"));
+        assert!(!blind.active());
+        assert!(state.arena.vote(Some("blind"), super::blind::Vote::Winner(0)));
+        assert_eq!(state.arena.leaderboard().len(), 2);
+        assert_ne!(state.arena.theme(Some("ws")), state.arena.theme(Some("blind")));
     }
 
     #[test]

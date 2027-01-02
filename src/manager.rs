@@ -1038,7 +1038,8 @@ pub fn ui_state_digest(state: &AppState) -> u64 {
     state.daemon_url.as_str().hash(&mut h);
 
     // Zero-allocation hash of live Spydr state.
-    let spydr = &state.spydr;
+    state.selected_workspace_id.hash(&mut h);
+    let spydr = state.hive();
     state.config.builtin_plugin_uis.use_spydr().hash(&mut h);
     spydr.is_elsewhere().hash(&mut h);
     spydr.view.screen_key().hash(&mut h);
@@ -1122,7 +1123,7 @@ pub fn ui_state_digest(state: &AppState) -> u64 {
 }
 
 pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
-    let spydr = &state.spydr;
+    let spydr = state.hive();
     let tasks = spydr.tasks();
     let set = spydr.settings();
     let settings = ManagerSpydrSettingsSnapshot {
@@ -1309,7 +1310,7 @@ fn live_manager_context(state: &AppState, managed: Option<bool>, include_spydr: 
     ui["vibeMinimized"] = json!(state.vibe.minimized);
     if include_spydr {
         ui["hive"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
-        ui["hive"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
+        ui["hive"]["timelineOpen"] = json!(state.hive().view.timeline_open());
     }
     ui["resources"] = json!({
         "view": state.process_page.view(),
@@ -3890,8 +3891,8 @@ impl AppState {
                 | "update_settings"
                 | "apply_preset"
         );
-        if requires_lock && self.spydr.is_elsewhere() {
-            self.show_toast(Toast::warning("Another window runs Hive for this daemon"));
+        if requires_lock && !matches!(action.as_str(), "start_run" | "launch_run") && self.hive().is_elsewhere() {
+            self.show_toast(Toast::warning("Another window owns this Hive"));
             return false;
         }
 
@@ -3901,17 +3902,14 @@ impl AppState {
                 .or_else(|| payload.get("runId"))
                 .and_then(Value::as_u64)
                 .and_then(|id| SpydrTaskId::try_from(id).ok())
-                .filter(|id| state.spydr.tasks().contains_key(id))
+                .filter(|id| state.hive().tasks().contains_key(id))
         };
 
         match action.as_str() {
             "open_hive" => {
-                let ws_id = self.resolve_workspace_id_from_payload(payload);
-                if let Some(ws) = ws_id.as_ref() {
-                    self.select_workspace(ws.clone());
-                }
-                self.open_view(ActiveView::Spydr);
-                self.spydr.view.pending_workspace.clone_from(&ws_id);
+                let ws_id = self.resolve_workspace_id_from_payload(payload)
+                    .or_else(|| self.selected_workspace_id.clone());
+                self.open_workspace_tool(ActiveView::Spydr, ws_id.clone());
                 if let Some(ws) = ws_id {
                     crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                 } else {
@@ -3926,7 +3924,7 @@ impl AppState {
                     return false;
                 }
                 self.open_view(ActiveView::Spydr);
-                self.spydr.view.open_settings_screen();
+                self.hive_mut().view.open_settings_screen();
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
@@ -3936,7 +3934,7 @@ impl AppState {
                 if let Some(ws) = ws_id.as_ref() {
                     self.selected_workspace_id = Some(ws.clone());
                 }
-                let mut draft = self.spydr.view.draft().cloned().unwrap_or_default();
+                let mut draft = self.hive().view.draft().cloned().unwrap_or_default();
                 draft.workspace = ws_id;
                 if let Some(title) = payload.get("title").and_then(Value::as_str) {
                     draft.title = title.trim().to_owned();
@@ -3957,8 +3955,8 @@ impl AppState {
                     draft.force_split = force;
                 }
                 self.open_view(ActiveView::Spydr);
-                self.spydr.view.open_new_screen();
-                self.spydr.view.set_draft(draft);
+                self.hive_mut().view.open_new_screen();
+                self.hive_mut().view.set_draft(draft);
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
@@ -4022,7 +4020,12 @@ impl AppState {
                     return false;
                 };
 
-                let mut next_settings = self.spydr.settings().clone();
+                self.selected_workspace_id = Some(ws_id.clone());
+                if self.hive_mut().is_elsewhere() {
+                    self.show_toast(Toast::warning("Hive is loading or open in another window"));
+                    return false;
+                }
+                let mut next_settings = self.hive().settings().clone();
                 if let Some(preset) = payload.get("preset").and_then(Value::as_str)
                     && let Err(err) = crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset)
                 {
@@ -4041,8 +4044,8 @@ impl AppState {
                     self.show_toast(Toast::warning(NO_RUN).detail("Choose a provider and a model that are available"));
                     return false;
                 }
-                if next_settings != *self.spydr.settings() {
-                    self.spydr.set_settings(next_settings);
+                if next_settings != *self.hive().settings() {
+                    self.hive_mut().set_settings(next_settings);
                 }
 
                 let depth = payload.get("depth").and_then(parse_spydr_depth);
@@ -4057,10 +4060,9 @@ impl AppState {
                     depth,
                     force_split,
                 };
-                let run_id = self.spydr.submit(&draft, SpydrPlace { workspace: ws_id.clone(), cwd });
-                self.selected_workspace_id = Some(ws_id);
+                let run_id = self.hive_mut().submit(&draft, SpydrPlace { workspace: ws_id.clone(), cwd });
                 self.open_view(ActiveView::Spydr);
-                self.spydr.view.open_run_view(Some(run_id));
+                self.hive_mut().view.open_run_view(Some(run_id));
                 self.show_toast(Toast::done(format!("Started the Hive run “{}”", single_line_summary(&title, 60))));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4070,9 +4072,9 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                let root = self.spydr.root_of(id);
+                let root = self.hive().root_of(id);
                 self.open_view(ActiveView::Spydr);
-                self.spydr.view.open_run_view(Some(root));
+                self.hive_mut().view.open_run_view(Some(root));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
@@ -4081,10 +4083,10 @@ impl AppState {
                 let Some(task_id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                let root = self.spydr.root_of(task_id);
+                let root = self.hive().root_of(task_id);
                 self.open_view(ActiveView::Spydr);
-                let tasks = self.spydr.tasks().clone();
-                self.spydr.view.focus_task(task_id, root, &tasks);
+                let tasks = self.hive().tasks().clone();
+                self.hive_mut().view.focus_task(task_id, root, &tasks);
                 crate::ui::ping::trigger_subtle(ctx, format!("hive.task.{task_id}"), None);
                 self.changes.everything();
                 true
@@ -4093,7 +4095,7 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                self.spydr.set_paused(id, true);
+                self.hive_mut().set_paused(id, true);
                 self.show_toast(Toast::done(format!("Paused Hive task #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4103,7 +4105,7 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                self.spydr.set_paused(id, false);
+                self.hive_mut().set_paused(id, false);
                 self.show_toast(Toast::done(format!("Resumed Hive task #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4113,7 +4115,7 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                let stopped = self.spydr.stop(id);
+                let stopped = self.hive_mut().stop(id);
                 let msg = if stopped > 0 {
                     let noun = if stopped == 1 { "agent" } else { "agents" };
                     format!("Stopped {stopped} Hive {noun} and paused task #{id}")
@@ -4129,8 +4131,8 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                self.spydr.retry(id);
-                self.show_toast(Toast::working(format!("Trying the failed tasks of Hive run #{} again", self.spydr.root_of(id))));
+                self.hive_mut().retry(id);
+                self.show_toast(Toast::working(format!("Trying the failed tasks of Hive run #{} again", self.hive().root_of(id))));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
                 true
@@ -4139,10 +4141,10 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                if self.spydr.tasks().get(&id).is_none_or(|t| t.status != SpydrStatus::AwaitingApproval) {
+                if self.hive().tasks().get(&id).is_none_or(|t| t.status != SpydrStatus::AwaitingApproval) {
                     return false;
                 }
-                self.spydr.approve(id);
+                self.hive_mut().approve(id);
                 self.show_toast(Toast::done(format!("Approved Hive run #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4152,14 +4154,14 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                if self.spydr.tasks().get(&id).is_none_or(|t| t.status != SpydrStatus::AwaitingApproval) {
+                if self.hive().tasks().get(&id).is_none_or(|t| t.status != SpydrStatus::AwaitingApproval) {
                     return false;
                 }
                 let notes = payload
                     .get("notes")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                self.spydr.reject(id, notes);
+                self.hive_mut().reject(id, notes);
                 self.show_toast(Toast::done(format!("Sent Hive run #{id} back for rework")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4173,7 +4175,7 @@ impl AppState {
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
-                self.spydr.delete(id);
+                self.hive_mut().delete(id);
                 self.show_toast(Toast::done(format!("Deleted Hive task #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4185,10 +4187,10 @@ impl AppState {
                     return false;
                 }
                 let closed_roots: Vec<SpydrTaskId> = self
-                    .spydr
+                    .hive()
                     .roots()
                     .filter(|id| {
-                        self.spydr
+                        self.hive()
                             .tasks()
                             .get(id)
                             .is_some_and(|t| t.status == SpydrStatus::Closed)
@@ -4199,7 +4201,7 @@ impl AppState {
                 }
                 let count = closed_roots.len();
                 for root_id in closed_roots {
-                    self.spydr.delete(root_id);
+                    self.hive_mut().delete(root_id);
                 }
                 let noun = if count == 1 { "run" } else { "runs" };
                 self.show_toast(Toast::done(format!("Deleted {count} finished Hive {noun}")));
@@ -4220,16 +4222,16 @@ impl AppState {
                     .map(ToOwned::to_owned)
                     .or_else(|| {
                         let target = resolve_task_id(self, payload)
-                            .or_else(|| self.spydr.view.selected_id())
-                            .or_else(|| self.spydr.view.run_id())
-                            .or_else(|| self.spydr.roots().last())?;
+                            .or_else(|| self.hive().view.selected_id())
+                            .or_else(|| self.hive().view.run_id())
+                            .or_else(|| self.hive().roots().last())?;
                         let ids = if payload.get("taskId").is_some() {
                             vec![target]
                         } else {
-                            self.spydr.subtree(self.spydr.root_of(target))
+                            self.hive().subtree(self.hive().root_of(target))
                         };
                         for tid in &ids {
-                            if let Some(call) = self.spydr.calls(*tid).find(|c| {
+                            if let Some(call) = self.hive().calls(*tid).find(|c| {
                                 role_filter.is_none_or(|r| c.role == r)
                                     && self.agents.contains_key(c.agent_id())
                             }) {
@@ -4238,7 +4240,7 @@ impl AppState {
                         }
                         for tid in &ids {
                             if let Some(chat) = self
-                                .spydr
+                                .hive()
                                 .tasks()
                                 .get(tid)
                                 .and_then(|t| t.failed_chat.as_ref())
@@ -4269,10 +4271,10 @@ impl AppState {
                 let Some(preset) = payload.get("preset").and_then(Value::as_str) else {
                     return false;
                 };
-                let mut next_settings = self.spydr.settings().clone();
+                let mut next_settings = self.hive().settings().clone();
                 match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
                     Ok(label) => {
-                        self.spydr.set_settings(next_settings);
+                        self.hive_mut().set_settings(next_settings);
                         self.show_toast(Toast::done(format!("Applied the Hive preset {label}")));
                         crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                         self.changes.everything();
@@ -4285,7 +4287,7 @@ impl AppState {
                 }
             }
             "update_settings" => {
-                let mut next_settings = self.spydr.settings().clone();
+                let mut next_settings = self.hive().settings().clone();
                 let mut touched = false;
                 if let Some(preset) = payload.get("preset").and_then(Value::as_str) {
                     match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
@@ -4304,7 +4306,7 @@ impl AppState {
                 if !touched {
                     return false;
                 }
-                self.spydr.set_settings(next_settings);
+                self.hive_mut().set_settings(next_settings);
                 self.show_toast(Toast::done("Updated Hive settings"));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.hive", None);
                 self.changes.everything();
@@ -4313,18 +4315,18 @@ impl AppState {
             "set_view_mode" => {
                 let mut changed = false;
                 if let Some(mode) = payload.get("mode").and_then(Value::as_str) {
-                    changed |= crate::ui::spydr::set_view_mode(&mut self.spydr.view, mode);
+                    changed |= crate::ui::spydr::set_view_mode(&mut self.hive_mut().view, mode);
                 }
                 if let Some(follow) = payload.get("followAgents").and_then(Value::as_bool) {
-                    self.spydr.view.set_follows(follow);
+                    self.hive_mut().view.set_follows(follow);
                     changed = true;
                 }
                 if payload.get("fitView").and_then(Value::as_bool) == Some(true) {
-                    self.spydr.view.fit_all();
+                    self.hive_mut().view.fit_all();
                     changed = true;
                 }
                 if let Some(show_activity) = payload.get("showActivity").and_then(Value::as_bool) {
-                    crate::ui::spydr::set_activity_open(&mut self.spydr.view, show_activity);
+                    crate::ui::spydr::set_activity_open(&mut self.hive_mut().view, show_activity);
                     changed = true;
                 }
                 if changed {
@@ -6030,7 +6032,8 @@ mod tests {
     #[test]
     fn spydr_snapshot_counts_calls_beyond_the_task_limit() {
         let (mut state, _rx) = connected_state_with_manager();
-        state.spydr.populate_bench(&state.daemon_url);
+        let url = state.daemon_url.clone();
+        state.hive_mut().populate_bench(&url);
         let snapshot = build_spydr_snapshot(&state);
         let latest = &snapshot.runs[0];
         assert_eq!(Some(latest.id), snapshot.active_run_id);
@@ -6040,12 +6043,12 @@ mod tests {
         assert_eq!(latest.counts.waiting, 341);
 
         for _ in 0..MAX_REPORTED_SPYDR_RUNS {
-            state.spydr.submit(&SpydrDraft::default(), SpydrPlace { workspace: "ws".into(), cwd: "/repo".into() });
+            state.hive_mut().submit(&SpydrDraft::default(), SpydrPlace { workspace: "ws".into(), cwd: "/repo".into() });
         }
         let snapshot = build_spydr_snapshot(&state);
         assert_eq!(snapshot.total_run_count, MAX_REPORTED_SPYDR_RUNS + 1);
         assert_eq!(snapshot.runs.len(), MAX_REPORTED_SPYDR_RUNS);
-        assert_eq!(snapshot.runs[0].id, state.spydr.roots().next_back().unwrap());
+        assert_eq!(snapshot.runs[0].id, state.hive().roots().next_back().unwrap());
     }
 
     #[test]
@@ -6106,8 +6109,8 @@ mod tests {
                 }),
             }
         ));
-        assert_eq!(state.spydr.view.screen_key(), "new");
-        let draft = state.spydr.view.draft().expect("draft prefilled");
+        assert_eq!(state.hive().view.screen_key(), "new");
+        let draft = state.hive().view.draft().expect("draft prefilled");
         assert_eq!(draft.title, "Audit crates");
         assert_eq!(draft.depth, Some(SpydrDepth::Levels(2)));
         assert!(draft.force_split);
@@ -6121,8 +6124,8 @@ mod tests {
                 payload: json!({ "action": "apply_preset", "preset": "auto_mix" }),
             }
         ));
-        assert_eq!(state.spydr.settings().model_for(SpydrRole::Worker).provider, "codex");
-        assert_eq!(state.spydr.settings().model_for(SpydrRole::Decomposer).provider, "claude");
+        assert_eq!(state.hive().settings().model_for(SpydrRole::Worker).provider, "codex");
+        assert_eq!(state.hive().settings().model_for(SpydrRole::Decomposer).provider, "claude");
 
         // start_run launches a Spydr run with prompt derivation, settings overrides, and opens it.
         assert!(state.apply_manager_action(
@@ -6144,13 +6147,13 @@ mod tests {
                 }),
             }
         ));
-        assert_eq!(state.spydr.settings().workers, 2);
-        assert_eq!(state.spydr.settings().merge, SpydrMerge::Reconcile);
-        assert_eq!(state.spydr.settings().concurrency, 6);
-        let root_id = state.spydr.roots().next().expect("Spydr run created");
-        assert_eq!(state.spydr.tasks()[&root_id].title, "Build benchmark report");
-        assert_eq!(state.spydr.view.run_id(), Some(root_id));
-        assert_eq!(state.spydr.view.screen_key(), "run");
+        assert_eq!(state.hive().settings().workers, 2);
+        assert_eq!(state.hive().settings().merge, SpydrMerge::Reconcile);
+        assert_eq!(state.hive().settings().concurrency, 6);
+        let root_id = state.hive().roots().next().expect("Spydr run created");
+        assert_eq!(state.hive().tasks()[&root_id].title, "Build benchmark report");
+        assert_eq!(state.hive().view.run_id(), Some(root_id));
+        assert_eq!(state.hive().view.screen_key(), "run");
         assert_ne!(ui_state_digest(&state), d0);
 
         // Snapshot includes Spydr run details, settings, and counts.
@@ -6170,7 +6173,7 @@ mod tests {
         assert_eq!(live_manager_context(&state, None, true)["hive"]["timelineOpen"], true);
 
         // Grow subtasks and verify focus_task selects the subtask and triggers spydr.task.<id> ping.
-        let children = state.spydr.grow(root_id, &["Cold start", "Frame timing"]);
+        let children = state.hive_mut().grow(root_id, &["Cold start", "Frame timing"]);
         let child_id = children[1];
         assert!(state.apply_manager_action(
             &ctx,
@@ -6180,7 +6183,7 @@ mod tests {
                 payload: json!({ "action": "focus_task", "taskId": child_id }),
             }
         ));
-        assert_eq!(state.spydr.view.selected_id(), Some(child_id));
+        assert_eq!(state.hive().view.selected_id(), Some(child_id));
         assert_eq!(
             crate::ui::ping::active_target(&ctx).as_deref(),
             Some(format!("hive.task.{child_id}").as_str())
@@ -6195,7 +6198,7 @@ mod tests {
                 payload: json!({ "action": "pause_run", "taskId": root_id }),
             }
         ));
-        assert!(state.spydr.tasks()[&root_id].paused);
+        assert!(state.hive().tasks()[&root_id].paused);
         assert!(state.apply_manager_action(
             &ctx,
             &ManagerUiAction {
@@ -6204,12 +6207,12 @@ mod tests {
                 payload: json!({ "action": "resume_run", "taskId": root_id }),
             }
         ));
-        assert!(!state.spydr.tasks()[&root_id].paused);
+        assert!(!state.hive().tasks()[&root_id].paused);
 
         // Tick once to queue/create an agent, then stop_run cancels calls and pauses while keeping run.
-        state.spydr.on_listed();
+        state.hive_mut().on_listed();
         crate::spydr::tick(&mut state, &ctx);
-        assert!(!state.spydr.all_calls().is_empty());
+        assert!(!state.hive().all_calls().is_empty());
         assert!(state.apply_manager_action(
             &ctx,
             &ManagerUiAction {
@@ -6218,11 +6221,11 @@ mod tests {
                 payload: json!({ "action": "stop_run", "confirm": true, "taskId": root_id }),
             }
         ));
-        assert!(state.spydr.tasks()[&root_id].paused);
-        assert!(state.spydr.all_calls().is_empty());
+        assert!(state.hive().tasks()[&root_id].paused);
+        assert!(state.hive().all_calls().is_empty());
 
         // Offer a result, reject with notes, re-offer, and approve to Closed.
-        state.spydr.offer(root_id, "Draft report.");
+        state.hive_mut().offer(root_id, "Draft report.");
         assert!(state.apply_manager_action(
             &ctx,
             &ManagerUiAction {
@@ -6237,11 +6240,11 @@ mod tests {
             }
         ));
         assert_eq!(
-            state.spydr.tasks()[&root_id].verdict.as_ref().map(|v| v.notes.as_str()),
+            state.hive().tasks()[&root_id].verdict.as_ref().map(|v| v.notes.as_str()),
             Some("Include p99 numbers.")
         );
 
-        state.spydr.offer(root_id, "Final report with p99.");
+        state.hive_mut().offer(root_id, "Final report with p99.");
         assert!(state.apply_manager_action(
             &ctx,
             &ManagerUiAction {
@@ -6250,7 +6253,7 @@ mod tests {
                 payload: json!({ "action": "approve_run", "confirm": true, "runId": root_id }),
             }
         ));
-        assert_eq!(state.spydr.tasks()[&root_id].status, SpydrStatus::Closed);
+        assert_eq!(state.hive().tasks()[&root_id].status, SpydrStatus::Closed);
 
         // open_agent opens a task's failed_chat and pings the agent.
         let mut fail_agent = AgentSnapshot::default();
@@ -6283,7 +6286,7 @@ mod tests {
                 payload: json!({ "action": "delete_run", "taskId": root_id }),
             }
         ));
-        assert!(state.spydr.tasks().contains_key(&root_id));
+        assert!(state.hive().tasks().contains_key(&root_id));
 
         assert!(!state.apply_manager_action(
             &ctx,
@@ -6301,7 +6304,7 @@ mod tests {
                 payload: json!({ "action": "clear_completed", "confirm": true }),
             }
         ));
-        assert!(state.spydr.tasks().is_empty());
+        assert!(state.hive().tasks().is_empty());
 
         // Disabled Spydr blocks spydr_action cleanly.
         state.config.builtin_plugin_uis.spydr = false;

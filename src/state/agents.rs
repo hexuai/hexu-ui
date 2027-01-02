@@ -291,7 +291,7 @@ impl AppState {
 
     pub fn stop_agent(&mut self, agent_id: String) {
         self.arena.on_agent_stopped(&agent_id, "The agent was stopped.");
-        self.spydr.on_agent_stopped(&agent_id, "The agent was stopped.");
+        for hive in self.hives_mut() { hive.on_agent_stopped(&agent_id, "The agent was stopped."); }
         crate::motion::agent_stopped(&agent_id);
         let title = self.agents.get(&agent_id).map(|agent| agent.snapshot.display_title());
         let notice = title.map_or_else(|| "Stopping the agent".to_owned(), |title| format!("Stopping “{title}”"));
@@ -1000,7 +1000,7 @@ impl AppState {
             }
             if action.cancel {
                 self.arena.on_agent_stopped(&id, "The agent reached its budget.");
-                self.spydr.on_agent_stopped(&id, "The agent reached its budget.");
+                for hive in self.hives_mut() { hive.on_agent_stopped(&id, "The agent reached its budget."); }
                 crate::motion::agent_stopped(&id);
                 self.send_cmd(UiCommand::CancelAgent { agent_id: id });
             }

@@ -100,7 +100,7 @@ pub(super) fn now(state: &AppState, task: &Task, id: TaskId, card: &Card) -> Opt
         return None;
     }
     let now = state.frame_now_secs;
-    let calls = || state.spydr.calls(id).filter(|call| !call.is_queued());
+    let calls = || state.hive().calls(id).filter(|call| !call.is_queued());
     let asked = calls().find_map(|call| state.agents.get(call.agent_id())?.snapshot.pending_permissions.as_ref()?.first());
     if let Some(asked) = asked {
         let text = asked.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&asked.name);

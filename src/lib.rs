@@ -437,8 +437,8 @@ impl HexuApp {
 
         let session = session.map(|(dir, session)| {
             let window = session.window;
+            state.hive_dir = Some(dir.clone());
             session.restore(&cc.egui_ctx, &mut state, &dir);
-            state.spydr.dir = Some(dir.clone());
             state.bug_reports.dir = Some(dir.clone());
             let mut keeper = SessionKeeper::new(dir, window);
             keeper.seed_drafts(&state);
@@ -570,7 +570,7 @@ impl HexuApp {
 
     fn save_session(&mut self) {
         AppConfig::flush_saves();
-        self.state.spydr.save();
+        self.state.workspace_hives.values_mut().for_each(crate::spydr::Spydr::save);
         if let Some(session) = &mut self.session {
             session.save(&self.ctx, &self.state);
         }

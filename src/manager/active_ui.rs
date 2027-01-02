@@ -113,6 +113,12 @@ fn pane_tab(state: &AppState, content: &PaneContent) -> Tab {
             tab.workspace_id = workspace_id.clone();
             tab
         }
+        PaneContent::Hive { workspace_id } => spydr_tab(workspace_id.as_deref()),
+        PaneContent::Arena { workspace_id } => {
+            let mut tab = Tab::new(&format!("arena:{}", workspace_id.as_deref().unwrap_or_default()), "arena", "Agent Arena");
+            tab.workspace_id.clone_from(workspace_id);
+            tab
+        }
         PaneContent::Unknown => Tab::new("unknown", "unknown", "Unknown pane"),
     }
 }
@@ -301,7 +307,7 @@ impl ActiveUiContext {
                 "explorerOpen": state.show_right_explorer && !state.focus_mode && !state.vibe.active,
                 "rightPanelTab": explorer_tab_key(state.explorer.active_tab),
                 "resourcesTab": state.process_page.view(),
-                "hiveView": if state.spydr.view.timeline_open() { "timeline" } else { state.spydr.view.screen_key() },
+                "hiveView": if state.hive().view.timeline_open() { "timeline" } else { state.hive().view.screen_key() },
             }),
         }
     }
