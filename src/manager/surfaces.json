@@ -389,6 +389,7 @@
       "CopyWorkspacePath": "Copies to the clipboard. Manager reads the value itself.",
       "FocusComposer": "Moves the keyboard focus of the user.",
       "ToggleActivityInspector": "Opens the local live activity feed, which may contain private session output.",
+      "OpenAgentProfiler": "Opens the local lazy agent profiler and flamegraph view for the active session.",
       "LocalDaemonStart": "Stops or replaces the service that runs every agent, Manager included.",
       "LocalDaemonStop": "Stops or replaces the service that runs every agent, Manager included.",
       "LocalDaemonRestart": "Stops or replaces the service that runs every agent, Manager included.",
@@ -450,7 +451,7 @@
     }
   },
   "PAGE_CONTROLS": {
-    "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed selection and details stay in the local window.",
+    "ui/activity_inspector::Action": "manager_agent_manage stops sessions. Live feed, profiler zoom, timeline jump and export stay in the local window.",
     "ui/activity_inspector::JobAction": "manager_builtin_action lists and stops background jobs.",
     "ui/arena/blind::ViewAction": "manager_views_action arena_launch uses the Arena mode and selected models, arena_inspect masks blind responses, and arena_stop and arena_reset control rounds. The user chooses the mode, edits the model list, reveals identities, votes, requests synthesis and manages local ratings.",
     "ui/bug_reports::PageAction": "manager_views_action bug_triage opens a case. Report prefill, local log scanning, refresh, marking findings seen and confirming a publishing target stay with the reviewing user.",

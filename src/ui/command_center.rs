@@ -104,6 +104,7 @@ enum Command {
     ToggleFocus,
     ToggleOverview,
     ToggleActivityInspector,
+    OpenAgentProfiler,
     CycleTheme,
     ToggleZen,
     Density(DensityPreset),
@@ -253,7 +254,7 @@ impl Menu {
                 &[Command::Restart],
             ],
             Self::View => &[
-                &[Command::ToggleSidebar, Command::ToggleExplorer, Command::ToggleOverview, Command::ToggleActivityInspector, Command::ToggleFocus, Command::ToggleZen],
+                &[Command::ToggleSidebar, Command::ToggleExplorer, Command::ToggleOverview, Command::ToggleActivityInspector, Command::OpenAgentProfiler, Command::ToggleFocus, Command::ToggleZen],
                 &[Command::ZoomIn, Command::ZoomOut, Command::ZoomReset],
                 &[Command::CycleTheme, Command::ToggleHud, Command::Refresh],
             ],
@@ -308,7 +309,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 90] = [
+    const ALL: [Self; 91] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -381,6 +382,7 @@ impl Command {
         Self::ToggleFocus,
         Self::ToggleOverview,
         Self::ToggleActivityInspector,
+        Self::OpenAgentProfiler,
         Self::CycleTheme,
         Self::ToggleZen,
         Self::Density(DensityPreset::Compact),
@@ -498,7 +500,9 @@ impl Command {
                 state.file_tabs.can_reopen() || (state.selected_workspace_id.is_some() && !state.closed_tabs.is_empty())
             }
             Self::CopyWorkspacePath => state.selected_directory().is_some(),
-            Self::ToggleActivityInspector => super::activity_inspector::command_target(state).is_some(),
+            Self::ToggleActivityInspector | Self::OpenAgentProfiler => {
+                super::activity_inspector::command_target(state).is_some()
+            }
             Self::ToggleOverview => {
                 state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some()
             }
@@ -606,6 +610,7 @@ impl Command {
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::ToggleActivityInspector => "Activity inspector",
+            Self::OpenAgentProfiler => "Open agent profiler",
             Self::CycleTheme => "Cycle theme",
             Self::ToggleZen => "Zen Mode",
             Self::Density(DensityPreset::Compact) => "Layout density: compact",
@@ -718,6 +723,7 @@ impl Command {
             Self::ToggleFocus => "distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
             Self::ToggleActivityInspector => "session activity logs tool results metrics background jobs",
+            Self::OpenAgentProfiler => "agent profiler flamegraph waterfall latency bottleneck spans trace speedscope timing performance",
             Self::CycleTheme => "appearance colors dark light next",
             Self::ToggleZen => "calm focus low dopamine greyscale grayscale monochrome colors animations motion effects",
             Self::Density(_) => "spacing padding row height",
@@ -817,6 +823,7 @@ impl Command {
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::ToggleActivityInspector => Icon::Activity,
+            Self::OpenAgentProfiler => Icon::Gauge,
             Self::CycleTheme => Icon::Palette,
             Self::ToggleZen => Icon::Leaf,
             Self::Density(_) => Icon::ListChevronsDownUp,
@@ -3955,6 +3962,12 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             if let Some((pane, id)) = super::activity_inspector::command_target(state) {
                 let id = id.to_owned();
                 super::activity_inspector::toggle(ctx, state, pane, &id);
+            }
+        }
+        Command::OpenAgentProfiler => {
+            if let Some((pane, id)) = super::activity_inspector::command_target(state) {
+                let id = id.to_owned();
+                super::activity_inspector::open_profiler(ctx, state, pane, &id);
             }
         }
         Command::ToggleOverview => {

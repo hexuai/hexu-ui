@@ -1,6 +1,7 @@
 mod accounts;
 mod agent_data;
 mod agent_graph;
+pub(crate) mod agent_profiler;
 mod alerts;
 #[cfg(target_os = "macos")]
 mod alerts_macos;

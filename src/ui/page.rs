@@ -508,13 +508,17 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                         state.split_layout.as_ref().map(|s| s.active_pane).hash(&mut h);
                         state.agents_version.hash(&mut h);
                         state.workspaces_version.hash(&mut h);
+                        let inspector_target = super::activity_inspector::target(ui.ctx());
                         if let Some(id) = state.selected_agent_id.as_deref()
                             && let Some(tl) = state.timelines.get(id)
                         {
                             tl.rows.len().hash(&mut h);
+                            if inspector_target.is_some() {
+                                tl.revision().hash(&mut h);
+                            }
                         }
                         overview::is_open(state).hash(&mut h);
-                        super::activity_inspector::target(ui.ctx()).hash(&mut h);
+                        inspector_target.hash(&mut h);
                         (state.config.content_width as u8).hash(&mut h);
                         (state.config.density as u8).hash(&mut h);
                         state.config.content_font_size.to_bits().hash(&mut h);
