@@ -3,11 +3,13 @@
 
 use crate::band::{Band, Load, Mood, Note, Score, SoundStyle, Touch, hz};
 use std::f32::consts::{FRAC_PI_4, TAU};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::time::{Duration, Instant};
 
 pub mod effects;
@@ -23,12 +25,14 @@ const DT: f32 = 1.0 / RATE as f32;
 /// Frames made at a time, 10 ms.
 const BLOCK: usize = 480;
 /// Audio lookahead buffer (s).
+#[cfg(not(target_arch = "wasm32"))]
 const AHEAD: f64 = 0.12;
 /// Maximum lag (s) before skipping missed music.
 const MAX_LATE: f64 = 0.25;
 const MAX_VOICES: usize = 96;
 const CROSSFADE: usize = RATE * 2;
 /// A player that ends sooner cannot play this, and the next one is tried.
+#[cfg(not(target_arch = "wasm32"))]
 const PLAYS: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
@@ -882,20 +886,22 @@ impl Synth {
 // ---------------------------------------------------------------------------
 
 /// What to tell the user when [`Player::has_failed`].
-pub const NO_PLAYER: &str = if cfg!(target_os = "linux") {
+pub const NO_PLAYER: &str = if cfg!(target_arch = "wasm32") {
+    "Browser audio is unavailable. Check site sound permissions and click once to enable playback."
+} else if cfg!(target_os = "linux") {
     "No program here can play the music. Install PipeWire’s pw-cat, or ffplay."
 } else {
     "The music cannot play. Check that this computer has a sound output."
 };
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 struct PlayerSpec {
     program: &'static str,
     args: &'static [&'static str],
 }
 
 /// Programs that play 48 kHz stereo `s16le` from their input.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 const PLAYERS: &[PlayerSpec] = &[
     #[cfg(target_os = "linux")]
     PlayerSpec {
@@ -941,6 +947,23 @@ pub struct Player {
 }
 
 impl Player {
+    #[cfg(target_arch = "wasm32")]
+    pub fn start(band: Arc<Band>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        crate::web::audio::start_band_player(band, Arc::clone(&stop), Arc::clone(&failed));
+        Self { stop, failed }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn noop() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start(band: Arc<Band>) -> Self {
         Self::spawn("hexu-ui-band", move |stop| {
             let played = play(stop, |pipe| stream(&band, stop, pipe));
@@ -949,6 +972,7 @@ impl Player {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn spawn(name: &str, run: impl FnOnce(&AtomicBool) -> bool + Send + 'static) -> Self {
         let (stop, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (stopped, has_failed) = (Arc::clone(&stop), Arc::clone(&failed));
@@ -1006,7 +1030,7 @@ fn play(stop: &AtomicBool, mut stream: impl FnMut(&mut dyn Write) -> std::io::Re
 }
 
 /// Plays until `stop`. Returns `false` when nothing here can play.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 fn play(stop: &AtomicBool, mut stream: impl FnMut(&mut dyn Write) -> std::io::Result<()>) -> bool {
     let mut next = 0;
     while let Some(spec) = PLAYERS.get(next) {
@@ -1044,7 +1068,7 @@ fn play(stop: &AtomicBool, mut stream: impl FnMut(&mut dyn Write) -> std::io::Re
 }
 
 /// Waits for a player to play what it has, but not for long.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 fn end(child: &mut Child) {
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
@@ -1057,6 +1081,7 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_block(pipe: &mut dyn Write, frames: &[[f32; 2]; BLOCK]) -> std::io::Result<()> {
     let mut bytes = [0; BLOCK * 4];
     for (sample, pair) in frames.iter().flatten().zip(bytes.chunks_exact_mut(2)) {
@@ -1065,6 +1090,7 @@ fn write_block(pipe: &mut dyn Write, frames: &[[f32; 2]; BLOCK]) -> std::io::Res
     pipe.write_all(&bytes)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn stream(band: &Band, stop: &AtomicBool, pipe: &mut dyn Write) -> std::io::Result<()> {
     let mut synth = Synth::new();
     let mut clock = band.now();

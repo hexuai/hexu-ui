@@ -671,11 +671,34 @@ pub(super) fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
     for drop in std::mem::take(&mut state.positioned_file_drops) {
         route_file_drop(ctx, state, drop.paths, drop.pos, &board_target, &terminal_target);
     }
-    let dropped: Vec<_> = ctx.input(|i| {
-        i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect()
-    });
-    if !dropped.is_empty() {
-        route_file_drop(ctx, state, dropped, dnd_pos, &board_target, &terminal_target);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let web_files: Vec<web_sys::File> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.web_file().cloned())
+                .collect()
+        });
+        if !web_files.is_empty() {
+            let wake = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let picked = crate::web::browser_api::read_files(web_files, "dropped-file", &wake).await;
+                if !picked.is_empty() {
+                    crate::web::browser_api::enqueue_incoming_files(picked);
+                    wake.request_repaint();
+                }
+            });
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dropped: Vec<_> = ctx.input(|i| {
+            i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect()
+        });
+        if !dropped.is_empty() {
+            route_file_drop(ctx, state, dropped, dnd_pos, &board_target, &terminal_target);
+        }
     }
     if state.drop_workspace_confirm.len() != queued_before {
         ctx.request_repaint();

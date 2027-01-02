@@ -76,14 +76,23 @@ impl Form {
     }
 
     fn start(&mut self, ui: &Ui, job: impl FnOnce() -> Result<Outcome, String> + Send + 'static) {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let ctx = ui.ctx().clone();
-        self.error = None;
-        self.worker = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(job());
-            crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Conversation]);
-        });
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (ui, job);
+            self.error = Some("Local plugin repository inspection is only available in the desktop app.".into());
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let ctx = ui.ctx().clone();
+            self.error = None;
+            self.worker = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(job());
+                crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Conversation]);
+            });
+        }
     }
 
     fn take_result(&mut self) -> Option<PluginAction> {

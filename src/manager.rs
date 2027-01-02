@@ -2106,11 +2106,14 @@ impl AppState {
 
         let digest = ui_state_digest(self);
         if self.manager.last_ui_digest != Some(digest) {
-            let ready = self
+            let wait = self
                 .manager
                 .last_ui_push
-                .is_none_or(|prev| prev.elapsed() >= UI_STATE_DEBOUNCE);
-            if ready {
+                .map_or(Duration::ZERO, |prev| UI_STATE_DEBOUNCE.saturating_sub(prev.elapsed()));
+            if !wait.is_zero() {
+                // Nothing else may cause the frame that sends it.
+                ctx.request_repaint_after(wait);
+            } else {
                 self.manager.last_ui_digest = Some(digest);
                 self.manager.last_ui_push = Some(Instant::now());
                 self.send_cmd(UiCommand::ManagerUiState {
@@ -5030,6 +5033,13 @@ mod tests {
         state.show_right_explorer = true;
         let d1 = ui_state_digest(&state);
         assert_ne!(d0, d1);
+
+        // Too early, but the frame that sends it is on its way.
+        let (wake_tx, wakes) = crossbeam_channel::unbounded();
+        ctx.set_request_repaint_callback(move |info| drop(wake_tx.send(info.delay)));
+        state.sync_manager(&ctx);
+        assert!(rx.try_recv().is_err());
+        assert!(wakes.try_iter().any(|delay| delay <= UI_STATE_DEBOUNCE));
 
         // Expire debounce and verify a single update RPC is sent.
         state.manager.last_ui_push = Some(Instant::now() - Duration::from_secs(1));

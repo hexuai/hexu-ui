@@ -16,6 +16,7 @@ pub mod checklist_tree;
 pub mod command_preview;
 pub mod control_form;
 pub mod data_table;
+pub mod export;
 pub mod heatmap;
 pub mod histogram;
 pub mod line_plot;

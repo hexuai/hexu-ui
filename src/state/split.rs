@@ -364,7 +364,7 @@ impl AppState {
         }
 
         // 2. Unshown workspace terminal tabs.
-        if cfg!(hexu_ui_ghostty) && self.selected_directory().is_some() {
+        if crate::state::terminal::TERMINAL_SUPPORTED && self.selected_directory().is_some() {
             let ws = self
                 .terminal_tabs
                 .workspace
@@ -562,7 +562,7 @@ impl AppState {
                 }
             }
         }
-        if valid.len() < 2 && cfg!(hexu_ui_ghostty) && self.selected_directory().is_some() {
+        if valid.len() < 2 && crate::state::terminal::TERMINAL_SUPPORTED && self.selected_directory().is_some() {
             let ws = self
                 .terminal_tabs
                 .workspace

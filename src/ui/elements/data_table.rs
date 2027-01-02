@@ -36,7 +36,7 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &DataTableSpec) -> ElementEvent 
             .unwrap_or_default()
     });
 
-    if !spec.title.is_empty() || spec.searchable {
+    if !spec.title.is_empty() || spec.searchable || !spec.rows.is_empty() {
         ui.horizontal(|ui| {
             if !spec.title.is_empty() {
                 ui.label(
@@ -45,8 +45,21 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &DataTableSpec) -> ElementEvent 
                         .color(p.foreground),
                 );
             }
-            if spec.searchable {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !spec.rows.is_empty()
+                    && crate::ui::widgets::tool_chip(ui, p, None, "CSV", false, "Export table as CSV").clicked()
+                {
+                    let csv = super::export::data_table_to_csv(&spec);
+                    let stem = if spec.id.is_empty() { &spec.title } else { &spec.id };
+                    super::export::export_text_file(
+                        ui.ctx(),
+                        stem,
+                        "csv",
+                        "text/csv;charset=utf-8",
+                        csv,
+                    );
+                }
+                if spec.searchable {
                     let w = ui.available_width().clamp(140.0, 240.0);
                     search_field(
                         ui,
@@ -56,8 +69,8 @@ pub fn show(ui: &mut Ui, p: &Palette, raw_spec: &DataTableSpec) -> ElementEvent 
                         "Filter rows...",
                         w,
                     );
-                });
-            }
+                }
+            });
         });
         ui.add_space(6.0);
     }

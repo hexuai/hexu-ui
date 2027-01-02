@@ -10,9 +10,7 @@ use egui::Ui;
 use serde_json::Value;
 
 pub(crate) fn can_fork(state: &AppState, agent_id: &str) -> bool {
-    !cfg!(target_arch = "wasm32")
-        && state.features().agent_fork_context
-        && source_workspace(state, agent_id).is_some()
+    state.features().agent_fork_context && source_workspace(state, agent_id).is_some()
 }
 
 fn source_workspace<'a>(state: &'a AppState, agent_id: &str) -> Option<&'a str> {

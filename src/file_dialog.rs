@@ -4,7 +4,7 @@ use crate::client::DaemonEvent;
 use crossbeam_channel::Sender;
 
 /// Whether this build can open one.
-pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows, target_arch = "wasm32"));
 
 /// Asks the user for files, which come back as [`DaemonEvent::FilesPicked`].
 #[cfg(any(target_os = "linux", windows))]
@@ -21,7 +21,19 @@ pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_arch = "wasm32")]
+pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    let tx = tx.clone();
+    let ctx = ctx.clone();
+    crate::web::browser_api::pick_files(true, None, ctx.clone(), move |files| {
+        if !files.is_empty() {
+            let _ = tx.send(DaemonEvent::BrowserFilesPicked(files));
+            ctx.request_repaint();
+        }
+    });
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_arch = "wasm32")))]
 pub fn open(_: &Sender<DaemonEvent>, _: &egui::Context) {}
 
 /// Asks the user for a single avatar image, decodes and downscales it off the UI thread, and
@@ -50,7 +62,21 @@ pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_arch = "wasm32")]
+pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    let tx = tx.clone();
+    let ctx = ctx.clone();
+    crate::web::browser_api::pick_files(false, Some("image/*"), ctx.clone(), move |files| {
+        let result = match files.into_iter().next() {
+            None => Ok(None),
+            Some(file) => crate::jrpg_avatar::encode_custom_avatar_png(&file.bytes).map(Some),
+        };
+        let _ = tx.send(DaemonEvent::BoardAvatarPicked(result));
+        ctx.request_repaint();
+    });
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_arch = "wasm32")))]
 pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let _ = tx.send(DaemonEvent::BoardAvatarPicked(Err(
         "Use Paste from clipboard to set a custom avatar on this platform.".into(),

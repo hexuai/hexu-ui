@@ -771,14 +771,21 @@ pub fn read_clipboard_text() -> Option<String> {
 pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
     record_local_copy(text);
     ctx.copy_text(text.to_owned());
+    crate::web::browser_api::write_clipboard_text_async(text);
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn write_system_clipboard_only(_text: &str) {}
+pub fn write_system_clipboard_only(text: &str) {
+    crate::web::browser_api::write_clipboard_text_async(text);
+}
 
 #[cfg(target_arch = "wasm32")]
-pub fn write_clipboard_rgba(_width: usize, _height: usize, _rgba: Vec<u8>) -> bool {
-    false
+pub fn write_clipboard_rgba(width: usize, height: usize, rgba: Vec<u8>) -> bool {
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return false;
+    };
+    pasted_image_from_rgba(0, width, height, rgba)
+        .is_some_and(|image| crate::web::browser_api::write_clipboard_png_async(&image.png_bytes))
 }
 
 #[cfg(test)]

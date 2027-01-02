@@ -32,6 +32,31 @@ pub fn attach_button(ui: &Ui, state: &mut AppState, p: &Palette, bar: Rect, fiel
         paste = menu_row(ui, p, image).clicked();
     });
     if paste {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ctx = ui.ctx().clone();
+            crate::web::browser_api::read_clipboard_image_async(move |result| {
+                match result {
+                    Ok(files) if !files.is_empty() => {
+                        crate::web::browser_api::enqueue_incoming_files(files);
+                        ctx.request_repaint();
+                    }
+                    Ok(_) => {
+                        crate::browser::request_toast(
+                            &ctx,
+                            Toast::warning("There is no image on the clipboard"),
+                        );
+                    }
+                    Err(detail) => {
+                        crate::browser::request_toast(
+                            &ctx,
+                            Toast::warning("Could not read browser clipboard").detail(detail),
+                        );
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(img) = crate::clipboard::read_clipboard_image(state.next_pasted_image_id) {
             state.paste_images([img]);
         } else {

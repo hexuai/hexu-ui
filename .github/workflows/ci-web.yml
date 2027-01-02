@@ -124,3 +124,5 @@ jobs:
         env:
           HEXU_ALIAS_PLUGIN: ${{ github.workspace }}/.scratch/browser-alias
         run: bun web/smoke.ts
+      - name: Run full browser E2E parity suite
+        run: bun web/e2e.ts

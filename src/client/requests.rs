@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use crate::time::{Duration, Instant};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc;
 
 #[derive(Clone, Debug)]
@@ -66,15 +67,15 @@ pub(super) struct TerminalCreate {
 
 /// In-flight connection requests.
 #[derive(Default)]
-pub(super) struct Requests {
+pub(crate) struct Requests {
     pub(super) read_queue: super::read_queue::ReadQueue,
     pub(super) artifact_download: Option<super::file_delivery::Download>,
     pub(super) binary_file_transfer: bool,
     /// `clientSentAt` of the newest ping, and when it left.
-    pub(super) ping: Option<(u64, Instant)>,
+    pub(crate) ping: Option<(u64, Instant)>,
     pub(super) asks: HashMap<String, Ask>,
-    pub(super) detaches: HashMap<String, (String, tokio::time::Instant)>,
-    pub(super) archives: HashMap<String, (ArchiveTarget, tokio::time::Instant)>,
+    pub(super) detaches: HashMap<String, (String, Instant)>,
+    pub(super) archives: HashMap<String, (ArchiveTarget, Instant)>,
     /// Plugin and method by request.
     pub(super) plugin_rpcs: HashMap<String, PluginRpcRequest>,
     /// Plugin, method and number of a compiled plugin's request, by request.
@@ -98,7 +99,7 @@ pub(super) struct Requests {
     /// Daemon upload path by request, for remote timeline image previews.
     pub(super) image_reads: HashMap<String, String>,
     /// In-flight `file.upload.request` operations by daemon `requestId`.
-    pub(super) file_uploads: HashMap<String, PendingFileUpload>,
+    pub(crate) file_uploads: HashMap<String, PendingFileUpload>,
     /// Remaining archived-agent pages to fetch.
     pub(super) archive_pages: usize,
     /// The same for pages that are only asked for when they have agents active after this.
@@ -125,12 +126,12 @@ pub(super) struct Requests {
     pub(super) lan_pairing_starts: HashMap<String, ()>,
     pub(super) lan_pairing_submits: HashMap<String, String>,
     pub(super) pinned_daemon_public_key_b64: Option<String>,
-    pub(super) handshake_failure: Option<String>,
-    pub(super) handshake_accepted: bool,
+    pub(crate) handshake_failure: Option<String>,
+    pub(crate) handshake_accepted: bool,
     /// Connected daemon advertised `features.warmHandover`.
-    pub(super) warm_handover_supported: bool,
-    pub(super) handover_pending: bool,
-    pub(super) handover_retry_after_ms: Option<u64>,
+    pub(crate) warm_handover_supported: bool,
+    pub(crate) handover_pending: bool,
+    pub(crate) handover_retry_after_ms: Option<u64>,
     pub(super) plugin_storage: bool,
     pub(super) interrupted_sessions: bool,
     pub(super) checkout_status_requests: HashMap<String, String>,
@@ -163,18 +164,19 @@ pub(super) struct Requests {
     pub(super) manager_plugin_id: Option<String>,
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
-    pub(super) no_alerts: bool,
+    pub(crate) no_alerts: bool,
     /// User opted into cross-host clipboard sync (and not paused). Outlives reconnects.
-    pub(super) clipboard_sync_wanted: bool,
+    pub(crate) clipboard_sync_wanted: bool,
     /// Connected daemon advertised `features.clipboardSync`.
     pub(super) clipboard_sync_supported: bool,
     pub(super) band: Option<Arc<Band>>,
-    pub(super) presence: Presence,
+    pub(crate) presence: Presence,
     /// Last local user activity (ms).
     pub(super) active_at: u64,
     pub(super) browser_host: Option<crate::browser::BrowserHandle>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) browser_reply_tx: Option<mpsc::UnboundedSender<String>>,
-    pub(super) active_workspace_id: Option<String>,
+    pub(crate) active_workspace_id: Option<String>,
     /// Messages without an answer, oldest first. They outlive the connection: the daemon delivers a
     /// message ID once, so sending one again is safe, ONLY after `server_info` confirms the same
     /// `server_id` (never across a host switch or before handshake auth).
@@ -341,6 +343,7 @@ impl Requests {
         messages
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn stream_cua_desktop(
         &mut self,
         next: Option<(u64, crate::cua::CuaStreamSpec)>,
@@ -437,7 +440,7 @@ impl Requests {
         }
     }
 
-    pub(super) fn forget_requests(&mut self) {
+    pub(crate) fn forget_requests(&mut self) {
         *self = Self {
             messages: std::mem::take(&mut self.messages),
             connected_server_id: self.connected_server_id.clone(),
@@ -448,6 +451,7 @@ impl Requests {
             presence: std::mem::take(&mut self.presence),
             active_at: self.active_at,
             browser_host: self.browser_host.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
             browser_reply_tx: self.browser_reply_tx.clone(),
             active_workspace_id: self.active_workspace_id.clone(),
             resume_epoch: self.resume_epoch.clone(),
@@ -467,7 +471,7 @@ impl Requests {
         self.had_agents_snapshot && self.had_workspaces_snapshot
     }
 
-    pub(super) fn reset_for_host_switch(&mut self, host_changed: bool) {
+    pub(crate) fn reset_for_host_switch(&mut self, host_changed: bool) {
         self.resume_epoch = None;
         self.resume_seq = 0;
         self.had_agents_snapshot = false;
@@ -486,6 +490,7 @@ impl Requests {
     }
 
     /// The commands that give another backend what outlives a connection.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn window_state(&mut self) -> [UiCommand; 5] {
         [
             UiCommand::SetAlerts(!self.no_alerts),
@@ -509,7 +514,7 @@ impl Requests {
                 std::slice::from_ref(subagent_id),
             ),
         };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         self.archives.insert(request_id, (target, deadline));
         payload
     }
@@ -558,7 +563,7 @@ impl Requests {
         (agent_id.as_deref(), *focused, active_at)
     }
 
-    pub(super) fn heartbeat(&self) -> String {
+    pub(crate) fn heartbeat(&self) -> String {
         let (agent_id, focused, active_at) = self.heartbeat_fields();
         let active_at = jiff::Timestamp::from_millisecond(active_at as i64).unwrap_or_default();
         let terminal_id = self.presence.terminal_id.as_deref();
@@ -627,6 +632,7 @@ impl Requests {
 
 /// Spawns one persistent background decoder thread for an active CUA VNC stream.
 /// Exits automatically when its input channel closes.
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_cua_vnc_decoder(
     generation: u64,
     stream_id: String,

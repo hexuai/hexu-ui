@@ -22,8 +22,12 @@ pub(crate) fn paint_and_schedule(runner_ref: &WebRunner) -> Result<(), JsValue> 
     // Only paint and schedule if there has been no panic
     if let Some(mut runner_lock) = runner_ref.try_lock() {
         paint_if_needed(&mut runner_lock);
+        let when = runner_lock.needs_repaint.when_to_repaint();
         drop(runner_lock);
-        runner_ref.request_animation_frame()?;
+        if when < f64::INFINITY {
+            let delay = (when - super::now_sec()).max(0.0);
+            runner_ref.schedule_for(delay)?;
+        }
     }
     Ok(())
 }
@@ -227,10 +231,12 @@ pub(crate) fn on_keydown(event: web_sys::KeyboardEvent, runner: &mut AppRunner) 
             modifiers,
         };
         let should_stop_propagation = (runner.web_options.should_stop_propagation)(&egui_event);
+        let app_takes_key = (runner.web_options.should_prevent_default)(&egui_event);
         runner.input.raw.events.push(egui_event);
         runner.needs_repaint.repaint_asap();
 
-        let prevent_default = should_prevent_default_for_key(runner, &modifiers, active_key);
+        let prevent_default =
+            app_takes_key || should_prevent_default_for_key(runner, &modifiers, active_key);
 
         if false {
             log::debug!(
@@ -1152,46 +1158,36 @@ impl ResizeObserverContext {
 // Code ported to Rust from:
 // https://webglfundamentals.org/webgl/lessons/webgl-resizing-the-canvas.html
 fn get_display_size(resize_observer_entries: &js_sys::Array) -> Result<(u32, u32), JsValue> {
-    let width;
-    let height;
-    let mut dpr = web_sys::window().unwrap().device_pixel_ratio();
-
+    let dpr = web_sys::window().unwrap().device_pixel_ratio();
     let entry: web_sys::ResizeObserverEntry = resize_observer_entries.at(0).dyn_into()?;
-    if JsValue::from_str("devicePixelContentBoxSize").js_in(entry.as_ref()) {
-        // NOTE: Only this path gives the correct answer for most browsers.
-        // Unfortunately this doesn't work perfectly everywhere.
-        let size: web_sys::ResizeObserverSize =
-            entry.device_pixel_content_box_size().at(0).dyn_into()?;
-        width = size.inline_size();
-        height = size.block_size();
-        dpr = 1.0; // no need to apply
 
-        if DEBUG_RESIZE {
-            // log::info!("devicePixelContentBoxSize {width}x{height}");
-        }
-    } else if JsValue::from_str("contentBoxSize").js_in(entry.as_ref()) {
+    let (css_w, css_h) = if JsValue::from_str("contentBoxSize").js_in(entry.as_ref()) {
         let content_box_size = entry.content_box_size();
         let idx0 = content_box_size.at(0);
-        if idx0.is_undefined() {
-            // legacy
-            let size = JsValue::clone(content_box_size.as_ref());
-            let size: web_sys::ResizeObserverSize = size.dyn_into()?;
-            width = size.inline_size();
-            height = size.block_size();
+        let size: web_sys::ResizeObserverSize = if idx0.is_undefined() {
+            JsValue::clone(content_box_size.as_ref()).dyn_into()?
         } else {
-            let size: web_sys::ResizeObserverSize = idx0.dyn_into()?;
-            width = size.inline_size();
-            height = size.block_size();
-        }
-        if DEBUG_RESIZE {
-            log::info!("contentBoxSize {width}x{height}");
-        }
+            idx0.dyn_into()?
+        };
+        (size.inline_size(), size.block_size())
     } else {
-        // legacy
         let content_rect = entry.content_rect();
-        width = content_rect.width();
-        height = content_rect.height();
+        (content_rect.width(), content_rect.height())
+    };
+    let scaled_w = (css_w * dpr).round().max(1.0);
+    let scaled_h = (css_h * dpr).round().max(1.0);
+
+    if JsValue::from_str("devicePixelContentBoxSize").js_in(entry.as_ref()) {
+        let size: web_sys::ResizeObserverSize =
+            entry.device_pixel_content_box_size().at(0).dyn_into()?;
+        let dp_w = size.inline_size();
+        let dp_h = size.block_size();
+        // Use exact devicePixelContentBoxSize only when it agrees with `css * dpr` within subpixel rounding.
+        // Headless Chromium / emulated DPR can report unscaled CSS pixels in devicePixelContentBoxSize.
+        if (dp_w - scaled_w).abs() <= 2.0 && (dp_h - scaled_h).abs() <= 2.0 {
+            return Ok((dp_w.round().max(1.0) as u32, dp_h.round().max(1.0) as u32));
+        }
     }
 
-    Ok(((width.round() * dpr) as u32, (height.round() * dpr) as u32))
+    Ok((scaled_w as u32, scaled_h as u32))
 }

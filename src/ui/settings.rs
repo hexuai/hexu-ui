@@ -150,8 +150,15 @@ impl SettingsSection {
         }
     }
 
+    pub(super) const fn is_supported(self) -> bool {
+        !(cfg!(target_arch = "wasm32")
+            && matches!(self, Self::LocalDaemon | Self::Updates | Self::Voice))
+    }
+
     fn visible(level: SettingsLevel) -> impl Iterator<Item = Self> {
-        Self::ALL.into_iter().filter(move |item| item.minimum() <= level)
+        Self::ALL.into_iter().filter(move |item| {
+            item.is_supported() && item.minimum() <= level
+        })
     }
 
     const fn category(self) -> (&'static str, &'static str) {
@@ -1308,9 +1315,16 @@ fn show_experimental_section(
         ("Agents and resources", "How and where agents run.", agents),
         ("Plugin interfaces", "How hexu loads the interfaces of plugins.", for_plugins),
     ] {
+        let visible_features: Vec<&ExperimentalFeature> = features
+            .iter()
+            .filter(|f| !(cfg!(target_arch = "wasm32") && f.id == "microvm"))
+            .collect();
+        if visible_features.is_empty() {
+            continue;
+        }
         section_heading(ui, p, title, detail);
         card(ui, p, |ui| {
-            for (idx, feature) in features.iter().enumerate() {
+            for (idx, feature) in visible_features.iter().enumerate() {
                 if idx > 0 {
                     row_rule(ui, p);
                 }
@@ -1605,7 +1619,7 @@ fn show_appearance_section(
             });
         });
     });
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
     if config.settings_level >= SettingsLevel::Standard {
         section_gap(ui);
         section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
@@ -2654,30 +2668,33 @@ fn show_chat_section(
         });
     });
 
-    section_gap(ui);
-    section_heading(ui, p, "Links", "Choose where web links open when you click them.");
-    let focus_links = take_focus_links_setting(ui.ctx());
-    card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Open links in",
-            config.link_open_target.description(),
-            |ui| {
-                let choices = LinkOpenTarget::ALL.map(|c| (c, c.label()));
-                if let Some(next) = segmented_control_focus(
-                    ui,
-                    p,
-                    &choices,
-                    config.link_open_target,
-                    focus_links,
-                ) {
-                    config.link_open_target = next;
-                    changed = true;
-                }
-            },
-        );
-    });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        section_gap(ui);
+        section_heading(ui, p, "Links", "Choose where web links open when you click them.");
+        let focus_links = take_focus_links_setting(ui.ctx());
+        card(ui, p, |ui| {
+            setting_row(
+                ui,
+                p,
+                "Open links in",
+                config.link_open_target.description(),
+                |ui| {
+                    let choices = LinkOpenTarget::ALL.map(|c| (c, c.label()));
+                    if let Some(next) = segmented_control_focus(
+                        ui,
+                        p,
+                        &choices,
+                        config.link_open_target,
+                        focus_links,
+                    ) {
+                        config.link_open_target = next;
+                        changed = true;
+                    }
+                },
+            );
+        });
+    }
 
     if config.settings_level < SettingsLevel::Standard {
         action.config_changed |= changed;

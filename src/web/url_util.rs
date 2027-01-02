@@ -128,14 +128,18 @@ pub fn resolve_renderer_preference(search: &str) -> RendererPreference {
     }
 }
 
-/// Parses an optional `?theme=...` query parameter using every desktop `ThemeKind` alias.
-/// Defaults to `ThemeKind::Light` so the hosted web demo matches the default showcase look.
-pub fn resolve_initial_theme(search: &str) -> ThemeKind {
+/// Parses an explicit `?theme=...` query parameter if present and valid.
+pub fn resolve_explicit_theme(search: &str) -> Option<ThemeKind> {
     query_param(search, "theme")
         .as_deref()
         .map(str::trim)
         .and_then(ThemeKind::from_name)
-        .unwrap_or(ThemeKind::Light)
+}
+
+/// Parses an optional `?theme=...` query parameter using every desktop `ThemeKind` alias.
+/// Defaults to `ThemeKind::Light` so the hosted web demo matches the default showcase look.
+pub fn resolve_initial_theme(search: &str) -> ThemeKind {
+    resolve_explicit_theme(search).unwrap_or(ThemeKind::Light)
 }
 
 /// Validates and normalizes a user-supplied Paseo daemon URL into `ws://` or `wss://`.

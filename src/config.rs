@@ -2762,11 +2762,48 @@ impl AppConfig {
         }
     }
 
-    /// Queues the latest config for an atomic write on a background thread.
+    /// Loads saved preferences from browser `localStorage` on `wasm32`, falling back to defaults.
+    #[cfg(target_arch = "wasm32")]
+    pub fn load_web() -> Self {
+        let mut cfg = crate::web::browser_api::load_config_json()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default();
+        cfg.clamp();
+        cfg
+    }
+
+    /// Queues the latest config for an atomic write on a background thread (or saves to `localStorage` on web).
     pub fn save(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Ok(json) = serde_json::to_string(&self.without_host_secrets()) {
+                crate::web::browser_api::save_config_json(&json);
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = Self::save_path() {
             self.queue_save(path);
         }
+    }
+
+    /// What `localStorage` may hold, since every script of the page's origin can read it. A relay
+    /// address has the key of the host, so hosts that are known by one alone are left out.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn without_host_secrets(&self) -> Self {
+        let keeps = |url: &str| {
+            crate::connection::Connection::parse(url).is_ok_and(|target| target.rememberable())
+        };
+        let mut config = self.clone();
+        if !keeps(&config.daemon_url) {
+            config.daemon_url = default_daemon_url();
+        }
+        config.hosts.retain(|host| keeps(&host.ws_url));
+        for host in &mut config.hosts {
+            host.password = None;
+            host.relay_url = None;
+        }
+        config
     }
 
     /// Where [`Self::save`] writes. Tests get `None`: they run as the user and would replace the
@@ -3606,6 +3643,29 @@ mod tests {
         for shown in [None, Some(AgentStepsLevel::Detailed)] {
             assert_eq!(ChatDisplay::Full.hint(shown), ChatDisplay::Full.description());
         }
+    }
+
+    #[test]
+    fn browser_storage_gets_no_passwords_or_relay_keys() {
+        let link = "relay://192.168.1.20:46768/srv_b?key=daemon-secret&ssl=false";
+        let mut config = AppConfig { daemon_url: link.into(), ..AppConfig::default() };
+        let host = |id: &str, ws_url: &str| SavedHost {
+            id: id.into(),
+            label: id.into(),
+            ws_url: ws_url.into(),
+            password: Some("hunter2".into()),
+            relay_url: Some("https://app.paseo.sh/#offer=relay-secret".into()),
+            ..SavedHost::default()
+        };
+        config.upsert_saved_host(host("lan", "ws://192.168.1.20:6767/ws"));
+        config.upsert_saved_host(host("relay", "relay://192.168.1.20:46768/srv_b?key=relay-secret&ssl=false"));
+        config.upsert_saved_host(host("offer", "https://app.paseo.sh/#offer=relay-secret"));
+        let stored = serde_json::to_string(&config.without_host_secrets()).unwrap();
+        for secret in ["hunter2", "relay-secret", "daemon-secret"] {
+            assert!(serde_json::to_string(&config).unwrap().contains(secret));
+            assert!(!stored.contains(secret), "{secret}");
+        }
+        assert!(stored.contains("192.168.1.20:6767"));
     }
 
     #[test]

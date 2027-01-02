@@ -401,6 +401,11 @@ impl AppState {
                     log::warn!("no file dialog: {reason}");
                     self.show_toast(Toast::warning("This desktop has no file dialog").detail("Drop files here instead"));
                 }
+                DaemonEvent::BrowserFilesPicked(files) => {
+                    let terminal_target = self.active_terminal_id(Some(ctx));
+                    let board_target = self.board_attachment_target(ctx, false);
+                    self.handle_browser_files_for_target(&files, terminal_target, board_target, ctx);
+                }
                 DaemonEvent::BoardAvatarPicked(Ok(Some(png_base64))) => {
                     self.config.owner_avatar = crate::config::OwnerAvatarConfig::Image { png_base64 };
                     self.config.save();

@@ -31,7 +31,7 @@ mod sidebar_prefetch;
 mod tab_prefetch;
 pub(crate) use sidebar_prefetch::SidebarHoverTarget;
 mod microvm_install;
-mod terminal;
+pub(crate) mod terminal;
 mod terminal_launch;
 mod file_tabs;
 pub(crate) use file_tabs::{FileTab, FileTabs};

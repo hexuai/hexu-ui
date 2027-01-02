@@ -1,9 +1,11 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::now_millis;
 use crate::protocol::{AgentSnapshot, WorkspaceDescriptor};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 /// The writer shares the last complete lists while a reconnect can replace either one.
@@ -134,6 +136,7 @@ impl CachedWorkspaceRow {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn snapshot_cache_db_path() -> Option<std::path::PathBuf> {
     if cfg!(test) || std::env::var("HEXU_UI_RESUME_CACHE").as_deref() == Ok("0") {
         return None;
@@ -142,6 +145,7 @@ fn snapshot_cache_db_path() -> Option<std::path::PathBuf> {
     Some(home.join("tp3-snapshot-cache.db"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_snapshot_cache_db() -> Option<rusqlite::Connection> {
     let path = snapshot_cache_db_path()?;
     if let Some(parent) = path.parent() {
@@ -175,6 +179,7 @@ fn open_snapshot_cache_db() -> Option<rusqlite::Connection> {
     Some(conn)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn open_snapshot_cache_db_ro() -> Option<rusqlite::Connection> {
     let path = snapshot_cache_db_path()?;
     let flags =
@@ -185,6 +190,7 @@ fn open_snapshot_cache_db_ro() -> Option<rusqlite::Connection> {
     Some(conn)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn deflate_rows<T: serde::Serialize>(rows: &[T]) -> Option<Vec<u8>> {
     let enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut out = std::io::BufWriter::with_capacity(64 * 1024, enc);
@@ -192,6 +198,7 @@ fn deflate_rows<T: serde::Serialize>(rows: &[T]) -> Option<Vec<u8>> {
     out.into_inner().ok()?.finish().ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn inflate_rows<T: serde::de::DeserializeOwned>(z: &[u8], raw: &mut Vec<u8>) -> Option<Vec<T>> {
     use std::io::Read as _;
     let mut dec = flate2::read::DeflateDecoder::new(z);
@@ -200,6 +207,7 @@ fn inflate_rows<T: serde::de::DeserializeOwned>(z: &[u8], raw: &mut Vec<u8>) -> 
     serde_json::from_slice(raw).ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load_sqlite_snapshot(
     url: &str,
 ) -> Option<(String, u64, Vec<CachedAgentRow>, Vec<CachedWorkspaceRow>)> {
@@ -220,6 +228,7 @@ pub(super) fn load_sqlite_snapshot(
     Some((epoch, seq.max(0) as u64, agents, workspaces))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn save_sqlite_snapshot_async(
     url: String,
     epoch: Option<String>,

@@ -1,7 +1,9 @@
 use super::DaemonEvent;
 use super::requests::Requests;
 use super::session::handle_inbound_session_value;
-use crate::protocol::{build_browser_automation_response, build_hello_proof, hello_rejection_message};
+use crate::protocol::hello_rejection_message;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::protocol::{build_browser_automation_response, build_hello_proof};
 use crossbeam_channel::Sender;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -16,7 +18,7 @@ pub(super) fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     Some(list.as_array()?.iter().filter_map(read).collect())
 }
 
-pub(super) fn handle_inbound_text(
+pub(crate) fn handle_inbound_text(
     text: &str,
     tx: &Sender<DaemonEvent>,
     ctx: &egui::Context,
@@ -37,6 +39,8 @@ pub(super) fn handle_inbound_value(
     if requests.handshake_failure.is_some() {
         return None;
     }
+    // The browser sends no device key in its hello, so the daemon has no reason to challenge it.
+    #[cfg(not(target_arch = "wasm32"))]
     if top_type == "hello.challenge" {
         let (Some(nonce), Some(daemon_pub)) = (val["nonce"].as_str(), val["daemonPublicKeyB64"].as_str()) else {
             requests.handshake_failure = Some("The daemon sent an incomplete sign-in challenge. Check for updates on the host and retry.".into());
@@ -68,6 +72,7 @@ pub(super) fn handle_inbound_value(
     let message = val.get("message")?;
     let msg_type = message.get("type")?.as_str()?;
     let payload = message.get("payload").unwrap_or(&Value::Null);
+    #[cfg(not(target_arch = "wasm32"))]
     if msg_type == "browser.automation.execute.request" {
         if let (Some(host), Some(reply_tx)) =
             (requests.browser_host.clone(), requests.browser_reply_tx.clone())

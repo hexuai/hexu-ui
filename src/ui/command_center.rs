@@ -105,6 +105,8 @@ enum Command {
     ToggleOverview,
     ToggleActivityInspector,
     OpenAgentProfiler,
+    ExportProfilerTrace,
+    ExportTranscript,
     CycleTheme,
     ToggleZen,
     Density(DensityPreset),
@@ -115,6 +117,8 @@ enum Command {
     ZoomReset,
     Refresh,
     Settings,
+    OpenConnectors,
+    OpenPlugins,
     ExperimentalSettings,
     SetupWizard,
     FeatureTour,
@@ -311,7 +315,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 92] = [
+    const ALL: [Self; 94] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -386,6 +390,8 @@ impl Command {
         Self::ToggleOverview,
         Self::ToggleActivityInspector,
         Self::OpenAgentProfiler,
+        Self::ExportProfilerTrace,
+        Self::ExportTranscript,
         Self::CycleTheme,
         Self::ToggleZen,
         Self::Density(DensityPreset::Compact),
@@ -407,8 +413,10 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 14] = [
+    const SYSTEM: [Self; 16] = [
         Self::Settings,
+        Self::OpenConnectors,
+        Self::OpenPlugins,
         Self::ExperimentalSettings,
         Self::SetupWizard,
         Self::FeatureTour,
@@ -435,9 +443,18 @@ impl Command {
 
     fn is_available(self, state: &AppState) -> bool {
         match self {
-            Self::LocalDaemonStart | Self::LocalDaemonStop | Self::LocalDaemonRestart => {
-                !standard_local_daemon(state)
+            Self::LocalDaemonControl
+            | Self::LocalDaemonLogs
+            | Self::LocalDaemonDoctor
+            | Self::Restart
+                if cfg!(target_arch = "wasm32") =>
+            {
+                false
             }
+            Self::LocalDaemonStart | Self::LocalDaemonStop | Self::LocalDaemonRestart => {
+                !cfg!(target_arch = "wasm32") && !standard_local_daemon(state)
+            }
+            Self::BrowserTabs if cfg!(target_arch = "wasm32") => false,
             Self::Open(page) => page.is_available(state),
             Self::ExplorerTab(ExplorerTab::Subagents) => state.selected_subagent_count() > 0,
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
@@ -478,7 +495,7 @@ impl Command {
                 matches!(state.connection, crate::state::ConnectionState::Connected(_))
             }
             Self::SplitWithTerminal => {
-                cfg!(hexu_ui_ghostty)
+                crate::state::terminal::TERMINAL_SUPPORTED
                     && matches!(state.connection, crate::state::ConnectionState::Connected(_))
                     && state.selected_directory().is_some()
             }
@@ -503,6 +520,13 @@ impl Command {
             Self::CopyWorkspacePath => state.selected_directory().is_some(),
             Self::ToggleActivityInspector | Self::OpenAgentProfiler => {
                 super::activity_inspector::command_target(state).is_some()
+            }
+            Self::ExportProfilerTrace => {
+                cfg!(all(not(target_os = "ios"), not(target_os = "android")))
+                    && state.selected_agent_id.is_some()
+            }
+            Self::ExportTranscript => {
+                crate::transcript_export::SUPPORTED && state.selected_agent_id.is_some()
             }
             Self::ToggleOverview => {
                 state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some()
@@ -612,6 +636,8 @@ impl Command {
             Self::ToggleOverview => "Toggle conversation overview",
             Self::ToggleActivityInspector => "Activity inspector",
             Self::OpenAgentProfiler => "Open agent profiler",
+            Self::ExportProfilerTrace => "Export profiler Chrome Trace JSON",
+            Self::ExportTranscript => "Export conversation transcript",
             Self::CycleTheme => "Cycle theme",
             Self::ToggleZen => "Zen Mode",
             Self::Density(DensityPreset::Compact) => "Layout density: compact",
@@ -631,6 +657,8 @@ impl Command {
             Self::ZoomReset => "Reset zoom",
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
+            Self::OpenConnectors => "Open Connectors settings",
+            Self::OpenPlugins => "Open Plugins settings",
             Self::ExperimentalSettings => "Open Experimental settings",
             Self::SetupWizard => "Setup wizard",
             Self::FeatureTour => "Feature tour",
@@ -725,6 +753,8 @@ impl Command {
             Self::ToggleOverview => "outline summary toc",
             Self::ToggleActivityInspector => "session activity logs tool results metrics background jobs",
             Self::OpenAgentProfiler => "agent profiler flamegraph waterfall latency bottleneck spans trace speedscope timing performance",
+            Self::ExportProfilerTrace => "export download save profiler chrome trace json speedscope flamegraph spans",
+            Self::ExportTranscript => "export download save conversation transcript markdown md history",
             Self::CycleTheme => "appearance colors dark light next",
             Self::ToggleZen => "calm focus low dopamine greyscale grayscale monochrome colors animations motion effects",
             Self::Density(_) => "spacing padding row height",
@@ -735,6 +765,8 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
+            Self::OpenConnectors => "connectors integrations mcp oauth gmail github linear slack discord",
+            Self::OpenPlugins => "plugins extensions catalog installed compiled",
             Self::ExperimentalSettings => "experimental preview beta labs flags aot porffor compiled plugins catalog settings",
             Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
             Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes hive graph arena cua sortie vibe voice resources statistics onboarding",
@@ -825,6 +857,7 @@ impl Command {
             Self::ToggleOverview => Icon::Summary,
             Self::ToggleActivityInspector => Icon::Activity,
             Self::OpenAgentProfiler => Icon::Gauge,
+            Self::ExportProfilerTrace | Self::ExportTranscript => Icon::FolderOutput,
             Self::CycleTheme => Icon::Palette,
             Self::ToggleZen => Icon::Leaf,
             Self::Density(_) => Icon::ListChevronsDownUp,
@@ -833,6 +866,8 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
+            Self::OpenConnectors => Icon::Link,
+            Self::OpenPlugins => Icon::Puzzle,
             Self::ExperimentalSettings | Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
@@ -3979,6 +4014,17 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                 super::activity_inspector::open_profiler(ctx, state, pane, &id);
             }
         }
+        Command::ExportProfilerTrace => {
+            #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
+            if let Some(id) = state.selected_agent_id.clone() {
+                super::activity_inspector::export_profiler_chrome_trace(ctx, state, &id);
+            }
+        }
+        Command::ExportTranscript => {
+            if let Some(id) = state.selected_agent_id.clone() {
+                crate::transcript_export::start(state, ctx, id);
+            }
+        }
         Command::ToggleOverview => {
             let open = super::overview::is_open(state);
             super::overview::set_open(state, !open);
@@ -4024,6 +4070,22 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
+        Command::OpenConnectors => {
+            if state.config.settings_level < crate::config::SettingsLevel::Standard {
+                state.config.settings_level = crate::config::SettingsLevel::Standard;
+                state.config.save();
+            }
+            crate::ui::settings::open_connectors_section();
+            state.active_view = ActiveView::Settings;
+        }
+        Command::OpenPlugins => {
+            if state.config.settings_level < crate::config::SettingsLevel::Standard {
+                state.config.settings_level = crate::config::SettingsLevel::Standard;
+                state.config.save();
+            }
+            crate::ui::settings::open_plugins_section();
+            state.active_view = ActiveView::Settings;
+        }
         Command::ExperimentalSettings => {
             if state.config.settings_level < crate::config::SettingsLevel::Experimental {
                 state.config.settings_level = crate::config::SettingsLevel::Experimental;

@@ -3690,14 +3690,6 @@ pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
 
 /// Builds a `session.events.set_subscription.request`, opting into `"clipboard.sync.update"` only
 /// when the daemon advertises `features.clipboardSync` and the user enabled clipboard sync.
-pub fn build_set_event_subscriptions_with_clipboard(
-    request_id: &str,
-    alerts: bool,
-    clipboard_sync: bool,
-) -> String {
-    build_set_event_subscriptions_with_options(request_id, alerts, clipboard_sync, false)
-}
-
 /// Builds a `session.events.set_subscription.request`, gating optional Hexu event channels on
 /// server feature flags so stock Paseo daemons never receive unknown subscription names.
 pub fn build_set_event_subscriptions_with_options(
@@ -6340,7 +6332,7 @@ mod tests {
         assert!(!events.iter().any(|v| v.as_str() == Some("clipboard.sync.update")));
 
         let subs_cb: Value = serde_json::from_str(
-            &build_set_event_subscriptions_with_clipboard("sub-2", true, true),
+            &build_set_event_subscriptions_with_options("sub-2", true, true, false),
         )
         .unwrap();
         let cb_events = subs_cb["message"]["events"].as_array().unwrap();
