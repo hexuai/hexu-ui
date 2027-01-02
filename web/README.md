@@ -82,19 +82,25 @@ Or directly:
 cargo test --locked web::
 ```
 
-Build the bundle with `make web` before running the smoke test. The test uses
-headless Chromium on Linux with SwiftShader. It checks startup
-recovery, both renderers, fallback, and WebSocket connections.
+Build the bundle with `make web` before running the browser tests. They use
+headless Chromium on Linux with SwiftShader. `smoke.ts` checks startup
+recovery, both renderers, fallback, and WebSocket connections. `e2e.ts` uses the
+app against a mock daemon: chat, approvals, Explorer, terminals, uploads,
+reconnects, a relay connection, and what the browser saves.
 
 ```sh
 npm install --no-save --no-package-lock playwright@1.60.0 @getpaseo/relay@0.23.3
 npx playwright install --with-deps --no-shell chromium
-PLAYWRIGHT_MODULE="$PWD/node_modules/playwright/index.mjs" \
-HEXU_RELAY_MODULE="$PWD/node_modules/@getpaseo/relay/dist/e2ee.js" bun web/smoke.ts
+export PLAYWRIGHT_MODULE="$PWD/node_modules/playwright/index.mjs"
+export HEXU_RELAY_MODULE="$PWD/node_modules/@getpaseo/relay/dist/e2ee.js"
+bun web/smoke.ts
+bun web/e2e.ts
 ```
 
 ## Current limitations
 
 - The browser uses the Paseo adapter's JSON WebSocket protocol through the gateway. Protected relay connections carry the same JSON protocol inside encrypted WebSocket frames.
-- Desktop OS subsystems (local SQLite caches, PTY/Ghostty terminals, embedded Chromium CDP browser, local MicroVMs, native dictation/audio, compiled AOT plugins, and self-updates) are stubbed in the browser build.
-- Daemon passwords entered in the browser stay in memory for the current tab only and are never persisted or logged.
+- The browser build leaves out what needs the desktop: local SQLite caches, the embedded Chromium browser, local MicroVMs, compiled AOT plugins, and self-updates. A command that needs the desktop app says so.
+- Terminals use a [small VT parser](../src/web/terminal_vt.rs) instead of Ghostty. Every character takes one column, so wide characters are misaligned, and programs get no mouse events.
+- An attached file can have at most 32 MiB.
+- Daemon passwords and relay keys stay in the memory of the current tab and are never persisted or logged. Hosts added by a relay address are not remembered after a reload.

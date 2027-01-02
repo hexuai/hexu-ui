@@ -13,6 +13,16 @@ type Transport = import("@getpaseo/relay/e2ee").Transport;
 const SAMPLE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwyZGBgY/gMABBsBA6p3u4UAAAAASUVORK5CYII=";
 
+// The frames of one diff revision for slot 7, as the daemon encodes them (src/diff_stream.rs has the same).
+const DIFF_SLOT = 7;
+const DIFF_FRAMES = [
+  "400701ac0200026162026364000404612e7273000100010101066e65772e7273000000ac02000105622e706e6700020100000003626967036f6c640300090901",
+  "410701ac020104612e727301c80102c901020403024040000002c3a900820178010101010000",
+  "420701ac020101036269670000",
+].map((hex) => Uint8Array.fromHex(hex));
+const FILE_TRANSFER = { begin: 0x10, chunk: 0x11, end: 0x12 };
+const SAVED_AT = "2027-01-02T05:00:00.000Z";
+
 export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.ts")) {
   const workspaces = [
     {
@@ -155,15 +165,39 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
   let receivedDiffRequest = false;
   let receivedTerminalInput = "";
   let receivedUploadName = "";
+  let terminalSubscriptions = 0;
+  let refusedConnections = 0;
+  let refuseConnections = false;
+  const uploads = new Map<string, { message: any; text: string; finish: (file: object) => void }>();
   let activeDirectSockets: Array<import("bun").ServerWebSocket<{ relay: boolean; transport?: Transport }>> = [];
 
   type ReplyText = (value: object) => void;
   type ReplyBinary = (bytes: Uint8Array) => void;
 
-  const receive = (reply: ReplyText, replyBin: ReplyBinary, frame: string | ArrayBuffer) => {
+  // Files come as an opcode, the length of the request ID, the ID and the data.
+  const receiveUpload = (frame: Uint8Array) => {
+    const data = 2 + frame[1];
+    const upload = uploads.get(new TextDecoder().decode(frame.subarray(2, data)));
+    assert.ok(upload, "file data without a file.upload.request");
+    if (frame[0] === FILE_TRANSFER.chunk) {
+      upload.text += new TextDecoder().decode(frame.subarray(data));
+    } else if (frame[0] === FILE_TRANSFER.end) {
+      const { fileName, mimeType, size } = upload.message;
+      assert.equal(new TextEncoder().encode(upload.text).length, size);
+      receivedUploadName = fileName;
+      upload.finish({ type: "uploaded_file", id: "file-e2e-1", fileName, mimeType, size, path: `/tmp/uploads/${fileName}` });
+    } else {
+      assert.equal(frame[0], FILE_TRANSFER.begin);
+    }
+  };
+
+  const receive = (reply: ReplyText, replyBin: ReplyBinary, frame: string | Uint8Array | ArrayBuffer) => {
     try {
-      assert.equal(typeof frame, "string");
-      const root = JSON.parse(frame as string);
+      if (typeof frame !== "string") {
+        receiveUpload(new Uint8Array(frame));
+        return;
+      }
+      const root = JSON.parse(frame);
       if (root.type === "hello") {
         helloCount += 1;
         assert.equal(root.protocolVersion, 1);
@@ -266,32 +300,27 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
         }
         case "agent_permission_response":
           permissionApproved = true;
-          reply({
-            type: "session",
-            message: {
-              type: "agent_stream",
-              payload: {
-                agentId: message.agentId,
-                event: { type: "permission_resolved", requestId: message.requestId },
-              },
-            },
-          });
+          respond("agent_permission_resolved", { agentId: message.agentId, resolution: message.response });
           break;
-        case "file_explorer_request":
+        case "file_explorer_request": {
+          const at = { cwd: message.cwd, path: message.path ?? ".", mode: message.mode, error: null };
           if (message.mode === "file") {
+            const content = "[package]\nname = \"hexu-ui\"\n";
             respond("file_explorer_response", {
-              content: "[package]\nname = \"hexu-ui\"\n",
+              ...at,
+              directory: null,
+              file: { path: at.path, kind: "text", encoding: "utf-8", content, size: content.length, modifiedAt: SAVED_AT },
             });
           } else {
             receivedFileListRequest = true;
-            respond("file_explorer_response", {
-              entries: [
-                { name: "src", path: "src", isDirectory: true },
-                { name: "Cargo.toml", path: "Cargo.toml", isDirectory: false, size: 8192 },
-              ],
-            });
+            const entries = [
+              { name: "src", path: "src", kind: "directory", size: 0, modifiedAt: SAVED_AT },
+              { name: "Cargo.toml", path: "Cargo.toml", kind: "file", size: 8192, modifiedAt: SAVED_AT },
+            ];
+            respond("file_explorer_response", { ...at, directory: { path: at.path, entries }, file: null });
           }
           break;
+        }
         case "checkout_status_request":
           respond("checkout_status_response", {
             cwd: message.cwd,
@@ -300,30 +329,15 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
             isDirty: true,
           });
           break;
-        case "checkout_diff_request":
+        case "diff.subscribe.request":
           receivedDiffRequest = true;
-          respond("checkout_diff_response", {
-            files: [
-              {
-                path: "src/web/app.rs",
-                status: "modified",
-                additions: 12,
-                deletions: 2,
-                hunks: [
-                  {
-                    header: "@@ -1,3 +1,4 @@",
-                    lines: [
-                      { kind: "context", content: "use crate::web::browser_api;" },
-                      { kind: "add", content: "// browser parity enabled" },
-                    ],
-                  },
-                ],
-              },
-            ],
-          });
+          respond("diff.subscribe.response", { subscriptionId: "sub-diff-1", slot: DIFF_SLOT, error: null });
+          for (const bytes of DIFF_FRAMES) replyBin(bytes);
           break;
-        case "list_terminals_request":
-          respond("list_terminals_response", {
+        case "subscribe_terminals_request":
+          respond("terminals_changed", {
+            subscriptionId: "sub-terminals-1",
+            workspaceId: message.workspaceId,
             cwd: message.cwd ?? "/workspace/hexu-core",
             terminals: [
               {
@@ -343,13 +357,17 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
               cwd: message.cwd ?? "/workspace/hexu-core",
               workspaceId: message.workspaceId ?? "ws-e2e-main",
             },
+            error: null,
           });
           break;
         case "subscribe_terminal_request": {
+          terminalSubscriptions += 1;
           respond("subscribe_terminal_response", {
-            subscriptionId: "sub-term-1",
+            terminalId: message.terminalId,
+            subscriptionId: `sub-term-${terminalSubscriptions}`,
             slot: 1,
             resumed: false,
+            error: null,
           });
           // Send binary opcode 0x05 (Restore) on slot 1 with ANSI prompt.
           const prompt = new TextEncoder().encode(
@@ -363,7 +381,7 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
           break;
         }
         case "terminal_input": {
-          const text = String(message.message?.data ?? message.data ?? "");
+          const text = String(message.message.data);
           receivedTerminalInput += text;
           const echo = new TextEncoder().encode(text);
           const frameBytes = new Uint8Array(2 + echo.length);
@@ -398,24 +416,15 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
           });
           break;
         case "file.upload.request":
-          receivedUploadName = String(message.fileName ?? "");
-          respond("file.upload.response", {
-            path: `/tmp/uploads/${receivedUploadName}`,
-            fileName: receivedUploadName,
-            mimeType: message.mimeType ?? "text/plain",
-            sizeBytes: 32,
+          assert.ok(Number.isInteger(message.size) && message.mimeType && Date.parse(message.modifiedAt));
+          uploads.set(reqId, {
+            message,
+            text: "",
+            finish: (file) => respond("file.upload.response", { file, error: null }),
           });
           break;
-        case "workspace.board.read.request":
-          respond("workspace.board.read.response", {
-            posts: [],
-            members: [],
-            pinnedIds: [],
-            replace: true,
-          });
-          break;
-        case "schedule/list/request":
-          respond("schedule/list/response", { schedules: [] });
+        case "schedule/list":
+          respond("schedule/list/response", { schedules: [], error: null });
           break;
       }
     } catch (error) {
@@ -429,6 +438,10 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
     fetch(req, server) {
       const url = new URL(req.url);
       const relay = url.searchParams.get("role") === "client";
+      if (refuseConnections) {
+        refusedConnections += 1;
+        return new Response("Restarting", { status: 503 });
+      }
       if (server.upgrade(req, { data: { relay } })) return;
       return new Response("Expected WebSocket", { status: 400 });
     },
@@ -450,7 +463,7 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
           daemonKeyPair: keyPair,
           minimumMode: "protected",
           events: {
-            onmessage(frame: string | ArrayBuffer) {
+            onmessage(frame: string | Uint8Array | ArrayBuffer) {
               receive(
                 (value) => {
                   void channel.then((ready) => ready.send(JSON.stringify(value)));
@@ -474,7 +487,7 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
           receive(
             (value) => socket.send(JSON.stringify(value)),
             (bytes) => socket.sendBinary(bytes),
-            frame.toString(),
+            frame,
           );
           return;
         }
@@ -536,6 +549,9 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
       gotDiffRequest: () => receivedDiffRequest,
       getTerminalInput: () => receivedTerminalInput,
       getUploadName: () => receivedUploadName,
+      getTerminalSubscriptions: () => terminalSubscriptions,
+      getRefusedConnections: () => refusedConnections,
+      refuseConnections: (refuse) => { refuseConnections = refuse; },
       triggerWarmHandover: () => {
         for (const sock of [...activeDirectSockets]) {
           sock.close(1012, "daemon restarting");
@@ -544,8 +560,9 @@ export async function runWebE2E(buildScript = path.join(import.meta.dir, "build.
     });
 
     // 2. Protected Relay E2EE pairing connection E2E.
-    const relayUrl = `relay://127.0.0.1:${daemon.port}/srv_web_e2e?key=${encodeURIComponent(exportPublicKey(keyPair.publicKey))}`;
-    await verifyRelayConnect(browser, address, relayUrl, () => helloCount);
+    const relayKey = exportPublicKey(keyPair.publicKey);
+    const relayUrl = `relay://127.0.0.1:${daemon.port}/srv_web_e2e?key=${encodeURIComponent(relayKey)}`;
+    await verifyRelayConnect(browser, address, relayUrl, relayKey, () => helloCount);
 
     // 3. Demo mode full surface tour + all themes + Profiler download + localStorage + Mobile viewport.
     await verifyDemoSurfacesAndThemes(browser, address);
@@ -626,6 +643,9 @@ async function verifyLiveDaemonE2E(
     gotDiffRequest: () => boolean;
     getTerminalInput: () => string;
     getUploadName: () => string;
+    getTerminalSubscriptions: () => number;
+    getRefusedConnections: () => number;
+    refuseConnections: (refuse: boolean) => void;
     triggerWarmHandover: () => void;
   },
 ) {
@@ -657,6 +677,18 @@ async function verifyLiveDaemonE2E(
       `Expected ~0 Hz idle repaint discipline, observed ${idleRafs} rAF calls in 2s`,
     );
     console.log(`live idle repaint discipline: ${idleRafs} rAF calls in 2.0s`);
+
+    // Ctrl+K belongs to the app. The browser would open its search field.
+    const prevented = await page.evaluate(() => {
+      const target = document.activeElement ?? document.body;
+      const press = new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true });
+      target.dispatchEvent(press);
+      return press.defaultPrevented;
+    });
+    assert.ok(prevented, "the browser also acts on Ctrl+K");
+    await page.waitForTimeout(220);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(220);
 
     // Verify Explorer git diff request works live.
     await runPaletteCommand(page, "Explorer: git changes");
@@ -759,16 +791,39 @@ async function verifyLiveDaemonE2E(
       () => hooks.getTerminalInput().includes("echo web-e2e"),
       "browser terminal sends input to live daemon",
     );
+    for (const [key, bytes] of [["Tab", "\t"], ["ArrowUp", "\x1b[A"], ["Escape", "\x1b"], ["Control+r", "\x12"]]) {
+      await page.keyboard.press(key);
+      await waitFor(() => hooks.getTerminalInput().endsWith(bytes), `the terminal gets ${key}`);
+    }
     console.log("live pure-Rust browser Terminal (binary VT + input): PASS");
 
     // Verify automatic silent reconnect on daemon warm handover (close code 1012).
     const beforeHellos = hooks.getHelloCount();
+    const beforeSubscriptions = hooks.getTerminalSubscriptions();
     hooks.triggerWarmHandover();
     await waitFor(
       () => hooks.getHelloCount() > beforeHellos,
       "browser auto-reconnects after daemon warm handover",
     );
-    console.log("live warm-handover auto-reconnect: PASS");
+    await waitFor(
+      () => hooks.getTerminalSubscriptions() > beforeSubscriptions,
+      "the open terminal subscribes again after a reconnect",
+    );
+    await page.keyboard.insertText("still here");
+    await waitFor(() => hooks.getTerminalInput().endsWith("still here"), "the terminal takes input again");
+    console.log("live warm-handover auto-reconnect + terminal: PASS");
+
+    // A daemon that stays away for several attempts is found again.
+    const helloBeforeOutage = hooks.getHelloCount();
+    hooks.refuseConnections(true);
+    hooks.triggerWarmHandover();
+    await waitFor(() => hooks.getRefusedConnections() >= 3, "the browser tries again after failed attempts");
+    hooks.refuseConnections(false);
+    await waitFor(() => hooks.getHelloCount() > helloBeforeOutage, "the browser reconnects after an outage");
+    // The browser itself logs each refused connection.
+    const unexpected = errors.filter((error) => !/WebSocket connection to .* failed/.test(error));
+    errors.splice(0, errors.length, ...unexpected);
+    console.log("live reconnect after failed attempts: PASS");
 
     assert.deepEqual(errors, [], `Browser errors in live E2E: ${errors.join("\n")}`);
   } finally {
@@ -780,6 +835,7 @@ async function verifyRelayConnect(
   browser: Browser,
   address: string,
   relayUrl: string,
+  relayKey: string,
   getHelloCount: () => number,
 ) {
   const { page, errors } = await openMonitoredPage(browser, { width: 1100, height: 750 }, 1);
@@ -789,6 +845,12 @@ async function verifyRelayConnect(
     await waitForBoot(page, "WebGL2");
     await waitFor(() => getHelloCount() > before, "protected relay E2EE handshake completes");
     assert.equal(new URL(page.url()).searchParams.has("url"), false, "relay key scrubbed from URL");
+    await runPaletteCommand(page, "Light");
+    const stored = await page.evaluate(() => JSON.stringify(window.localStorage));
+    assert.ok(stored.includes("theme"), "config persisted to localStorage");
+    for (const secret of [relayKey, encodeURIComponent(relayKey)]) {
+      assert.equal(stored.includes(secret), false, "relay key persisted to localStorage");
+    }
     assert.deepEqual(errors, [], `Relay E2E errors: ${errors.join("\n")}`);
     console.log("protected relay E2EE + URL scrubbing: PASS");
   } finally {
