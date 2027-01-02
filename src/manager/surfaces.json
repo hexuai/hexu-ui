@@ -471,6 +471,7 @@
     "ui/settings/pairing::View": "Pairing needs a secret of the user.",
     "ui/setup/daemon::Action": "First setup, before Manager runs.",
     "ui/sidebar::NavMenu": "Kinds of menu. ToolMenuAction is checked.",
+    "ui/skills::UpdateAction": "manager_system_action skills refreshes the catalog. Reviewing and approving updates or duplicate symlinks stays with the user.",
     "ui/skills/usage::View": "manager_system_action skills.",
     "ui/spydr::Screen": "manager_hive_action new_run, focus_run and open_settings.",
     "ui/spydr::SettingsTab": "manager_hive_action update_settings.",

@@ -530,6 +530,7 @@ mod tests {
                 instruction_tokens: Some(tokens),
                 source: None,
                 status: Status::Local,
+                verification_error: None,
                 update: None,
             });
         }
