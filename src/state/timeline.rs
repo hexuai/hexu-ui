@@ -1021,7 +1021,7 @@ impl AgentTimeline {
             TimelineRowKind::Todo { .. } => (previous, "todo", ""),
             TimelineRowKind::Error { message } => (previous, "error", message.as_str()),
             TimelineRowKind::Notification { message, .. } => (previous, "note", message.as_str()),
-            TimelineRowKind::LocalCommand(run) => (previous, "local-command", &run.command),
+            TimelineRowKind::LocalCommand(run) => (previous, "local-command", run.command.as_str()),
             TimelineRowKind::Marker { .. } => (previous, "marker", ""),
             TimelineRowKind::Compaction { .. } => (previous, "compaction", ""),
         };

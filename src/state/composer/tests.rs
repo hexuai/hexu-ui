@@ -717,12 +717,12 @@ fn local_shell_submit_skips_the_daemon_and_keeps_the_result_on_history_reload() 
     }, None));
     state.selected_agent_id = Some("a1".into());
     state.composer_text = "!".into();
-    state.submit_chat_composer(crate::config::SendBehavior::Steer);
+    state.submit_chat_composer(&egui::Context::default(), crate::config::SendBehavior::Steer);
     assert!(state.toast_text().unwrap().contains("Type a command"));
     assert!(sent.try_recv().is_err());
 
     state.composer_text = "!printf '%s\\n' \"$PWD\"; test -z \"$OPENAI_API_KEY\" && test -z \"$ANTHROPIC_API_KEY\"".into();
-    state.submit_chat_composer(crate::config::SendBehavior::Steer);
+    state.submit_chat_composer(&egui::Context::default(), crate::config::SendBehavior::Steer);
     assert!(state.composer_text.is_empty());
     assert!(sent.try_recv().is_err());
     assert!(state.unanswered.is_empty());

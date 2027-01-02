@@ -109,7 +109,7 @@ mod native {
 }
 
 impl crate::state::AppState {
-    pub(super) fn send_local_command(&mut self, command: String) {
+    pub(super) fn send_local_command(&mut self, ctx: &egui::Context, command: String) {
         use crate::toast::Toast;
 
         if command.is_empty() {
@@ -117,7 +117,10 @@ impl crate::state::AppState {
             return;
         }
         #[cfg(target_arch = "wasm32")]
-        self.show_toast(Toast::note("Local shell commands require the desktop app"));
+        {
+            let _ = ctx;
+            self.show_toast(Toast::note("Local shell commands require the desktop app"));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             use crate::state::{AgentTimeline, ConnectionState, TimelineRowKind};
@@ -145,9 +148,11 @@ impl crate::state::AppState {
             let process = native::command(cwd, &command);
             let result = Arc::new(OnceLock::new());
             let worker_result = Arc::clone(&result);
+            let ctx = ctx.clone();
             let started = std::thread::Builder::new().name("hexu-local-command".into()).spawn(move || {
                 let result = native::run(process).unwrap_or_else(|err| ("Command failed".into(), err));
                 let _ = worker_result.set(result);
+                crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Conversation]);
             });
             if let Err(err) = started {
                 self.show_toast(Toast::warning("Could not start command").detail(err.to_string()));

@@ -662,7 +662,10 @@ fn show_next_row(
         }
     }
     let measured = !rows[i].turn_metrics.is_empty();
-    let ends_turn = measured || !rows.get(i + 1).is_some_and(|next| {
+    let next = matches!(rows[i].kind, TimelineRowKind::Assistant { .. })
+        .then(|| rows[i + 1..].iter().find(|row| !matches!(row.kind, TimelineRowKind::LocalCommand(_))))
+        .flatten();
+    let ends_turn = measured || !next.is_some_and(|next| {
         matches!(
             next.kind,
             TimelineRowKind::Assistant { .. }
@@ -671,7 +674,7 @@ fn show_next_row(
                 | TimelineRowKind::Reasoning { .. }
         )
     });
-    let last = i + 1 == rows.len();
+    let last = next.is_none();
     let row = &mut rows[i];
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
@@ -854,23 +857,25 @@ fn show_row(
             notice(ui, p, icon, tone, message);
         }
         TimelineRowKind::LocalCommand(run) => {
-            let (status, output) = run.result.get().map_or(("Running", ""), |(status, output)| {
-                (status.as_str(), output.as_str())
+            let result = run.result.get();
+            let (status, output) = result.map_or(("Running", ""), |(status, output)| {
+                (status.as_str(), output.trim_end())
             });
-            if run.result.get().is_none() {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-            }
+            let command = crate::display::single_line_summary(&run.command, 80);
             egui::Frame::new()
                 .fill(p.surface1)
                 .corner_radius(6)
                 .inner_margin(egui::Margin::symmetric(10, 5))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::CollapsingHeader::new(egui::RichText::new(format!("!{} · {status}", run.command)).monospace())
+                    egui::CollapsingHeader::new(egui::RichText::new(format!("!{command} · {status}")).monospace())
                         .id_salt(("local-command", row.id))
                         .show(ui, |ui| {
+                            if command != run.command {
+                                ui.add(egui::Label::new(egui::RichText::new(&run.command).monospace()).wrap().selectable(true));
+                            }
                             if output.is_empty() {
-                                ui.colored_label(p.foreground_muted, if status == "Running" {
+                                ui.colored_label(p.foreground_muted, if result.is_none() {
                                     "Waiting for output…"
                                 } else {
                                     "No output"

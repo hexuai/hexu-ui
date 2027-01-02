@@ -551,7 +551,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         if state.dictation.is_transcribing() && !dictation_other {
             if clicked_send {
                 state.cancel_dictation(ui.ctx());
-                state.submit_chat_composer(behavior);
+                state.submit_chat_composer(ui.ctx(), behavior);
             } else if !state.composer_text.trim().is_empty() || !state.pasted_images.is_empty() {
                 state.show_toast(
                     Toast::note("Waiting for transcription")
@@ -560,7 +560,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             }
         } else {
             let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with(['/', '!']);
-            state.submit_chat_composer(behavior);
+            state.submit_chat_composer(ui.ctx(), behavior);
             if advance && has_text && state.composer_text.is_empty() {
                 crate::ui::sidebar::next_attention(state);
             }

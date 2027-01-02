@@ -221,12 +221,12 @@ pub(super) fn show_compaction(
     let key = ui.make_persistent_id(("compaction", row_id));
     let mut open = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
     let count = match tokens {
-        (Some(before), Some(after)) => format!(" · {before} → {after} tokens"),
-        (Some(before), None) => format!(" · {before} tokens before"),
-        (None, Some(after)) => format!(" · {after} tokens after"),
+        (Some(before), Some(after)) => format!("{before} → {after} tokens"),
+        (Some(before), None) => format!("{before} tokens before"),
+        (None, Some(after)) => format!("{after} tokens after"),
         (None, None) => String::new(),
     };
-    let label = format!("Compaction notice · {}{count}", compaction_label(status));
+    let detail = compaction_label(status);
     let tone = if matches!(status, "failed" | "error") {
         crate::ui::widgets::Tone::Warning
     } else {
@@ -238,7 +238,10 @@ pub(super) fn show_compaction(
         .inner_margin(egui::Margin::symmetric(4, 3))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            TextButton::new(ButtonKind::Secondary, &label).show(ui, palette).clicked()
+            let clicked = TextButton::new(ButtonKind::Secondary, "Compaction notice").show(ui, palette).clicked();
+            let detail = if count.is_empty() { detail.to_owned() } else { format!("{detail} · {count}") };
+            ui.colored_label(palette.foreground_muted, egui::RichText::new(detail).small());
+            clicked
         }).inner;
     if clicked {
         open = !open;

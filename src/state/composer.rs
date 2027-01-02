@@ -186,9 +186,9 @@ impl AppState {
     }
 
     /// Sends composer contents (`behavior` controls active-turn handling).
-    pub(crate) fn submit_chat_composer(&mut self, behavior: SendBehavior) {
+    pub(crate) fn submit_chat_composer(&mut self, ctx: &egui::Context, behavior: SendBehavior) {
         if let Some(command) = self.composer_text.trim_start().strip_prefix('!') {
-            self.send_local_command(command.trim().to_owned());
+            self.send_local_command(ctx, command.trim().to_owned());
         } else {
             self.send_composer_message_as(behavior);
         }
