@@ -205,8 +205,40 @@ pub struct SidebarLayout {
     pub row_tops: Vec<f32>,
     pub row_bottoms: Vec<f32>,
     pub total: f32,
-    pub pinned_workspace_rows: Vec<usize>,
-    pub pinned_section_bottom: f32,
+}
+
+/// A drag moves one whole subtree between siblings. The end includes expanded children.
+#[derive(Clone, Debug, Default)]
+pub struct ReorderGroup {
+    pub rows: Vec<usize>,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReorderItem {
+    pub project: Option<String>,
+    pub pinned: bool,
+    pub group: usize,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReorderRows {
+    pub items: HashMap<usize, ReorderItem>,
+    pub groups: Vec<ReorderGroup>,
+}
+
+impl ReorderRows {
+    fn new_group(&mut self) -> usize {
+        self.groups.push(ReorderGroup::default());
+        self.groups.len() - 1
+    }
+
+    fn push(&mut self, group: usize, row: usize, project: Option<String>, pinned: bool) {
+        let siblings = &mut self.groups[group].rows;
+        self.items.insert(row, ReorderItem { project, pinned, group, index: siblings.len() });
+        siblings.push(row);
+    }
 }
 
 /// Location of a workspace row inside a contiguous sorted slice of `SidebarTree::rows`.
@@ -235,7 +267,7 @@ pub struct SidebarTree {
     ws_group_ranges: HashMap<String, (Range<usize>, Naming)>,
     /// Cached vertical row layout for O(log R) viewport binary search.
     layout: Option<SidebarLayout>,
-    pinned_section: Range<usize>,
+    reorder: ReorderRows,
 }
 
 impl SidebarTree {
@@ -255,9 +287,9 @@ impl SidebarTree {
         row_spacing: f32,
         group_gap: f32,
         tail_pad: f32,
-    ) -> (&[SidebarRow], &SidebarLayout) {
+    ) -> (&[SidebarRow], &SidebarLayout, &ReorderRows) {
         let _ = self.layout_for(row_h, header_h, row_spacing, group_gap, tail_pad);
-        (&self.rows, self.layout.as_ref().expect("layout initialized"))
+        (&self.rows, self.layout.as_ref().expect("layout initialized"), &self.reorder)
     }
 
     /// Returns cached row tops/bottoms/total height for the current row geometry.
@@ -298,16 +330,11 @@ impl SidebarTree {
                 row_bottoms.push(y + h);
                 y += h + row_spacing;
             }
-            let pinned_section_bottom = row_bottoms[..self.pinned_section.end].last().copied().unwrap_or(0.0);
             self.layout = Some(SidebarLayout {
                 key,
                 row_tops,
                 row_bottoms,
                 total: y + tail_pad,
-                pinned_workspace_rows: self.pinned_section.clone()
-                    .filter(|&i| matches!(self.rows[i].kind, SidebarRowKind::Workspace { .. }))
-                    .collect(),
-                pinned_section_bottom,
             });
         }
         self.layout.as_ref().expect("layout initialized")
@@ -627,7 +654,8 @@ impl SidebarTree {
                 .filter(|ws| !state.is_internal_manager_workspace(&ws.id))
                 .map(|ws| (ws.id.as_str(), ws.sidebar_name(state.config.workspace_names), ws.directory())),
         );
-        self.pinned_section = 0..0;
+        self.reorder.items.clear();
+        self.reorder.groups.clear();
         self.project_parents.clear();
         self.ws_group_ranges.clear();
         self.layout = None;
@@ -799,6 +827,34 @@ impl SidebarTree {
         }
     }
 
+    /// Capture the complete order only on a move, including projects hidden by search or focus.
+    pub(crate) fn move_project(state: &mut AppState, key: &str, anchor: &str, after: bool) -> bool {
+        let order = &state.project_order;
+        if key == anchor || order.pinned.contains(key) != order.pinned.contains(anchor) {
+            return false;
+        }
+        let mut keys = order.manual.clone();
+        if !keys.iter().any(|k| k == key) || !keys.iter().any(|k| k == anchor) {
+            let known: HashSet<_> = order.manual.iter().collect();
+            let all = state.workspaces.values()
+                .filter(|ws| !state.is_internal_manager_workspace(&ws.id))
+                .map(|ws| (ws, ()));
+            let others: Vec<_> = state.host_workspaces().collect();
+            let (projects, _, _) = Self::collect_projects(state, all, &others, true, None);
+            keys.extend(projects.into_iter().map(|p| p.collapse_key).filter(|k| !known.contains(k)));
+        }
+        let Some(from) = keys.iter().position(|k| k == key) else { return false };
+        let moved = keys.remove(from);
+        let Some(at) = keys.iter().position(|k| k == anchor) else { return false };
+        let to = at + usize::from(after);
+        if from == to {
+            return false;
+        }
+        keys.insert(to, moved);
+        state.project_order.manual = keys;
+        true
+    }
+
     pub(crate) fn workspace_projects<'a>(
         state: &'a AppState,
         mut matches_ws: impl FnMut(&str) -> bool,
@@ -814,13 +870,13 @@ impl SidebarTree {
         Self::group_workspaces(state, visible, &[], include_empty, nested)
     }
 
-    fn group_workspaces<'a, T>(
+    fn collect_projects<'a, T>(
         state: &AppState,
         visible: impl Iterator<Item = (&'a WorkspaceDescriptor, T)>,
         others: &[HostWorkspace<'_>],
         include_empty: bool,
-        nested: bool,
-    ) -> WorkspaceProjects<T> {
+        focus: Option<&crate::navigate::FocusSet>,
+    ) -> (Vec<ProjectGroup<T>>, Vec<T>, Vec<usize>) {
         let mut group_map: HashMap<String, usize> = HashMap::new();
         let mut projects: Vec<ProjectGroup<T>> = Vec::new();
         let mut unowned = Vec::new();
@@ -867,7 +923,6 @@ impl SidebarTree {
         }
 
         if include_empty {
-            let focus = state.active_focus_set();
             let occupied = occupied_projects(state.workspaces.values());
             let shown = |prj: &&ProjectDescriptor| focus.is_none_or(|set| set.members.contains(&prj.project_id));
             for prj in state.empty_projects.iter().filter(shown).filter(|_| state.lists_current_host()) {
@@ -930,7 +985,6 @@ impl SidebarTree {
             projects[idx].others.push(at);
         }
         if include_empty {
-            let focus = state.active_focus_set();
             for prj in state.host_empty_projects() {
                 let dir = home_relative_key(&normalize_folder_path_cow(&prj.project_root_path)).into_owned();
                 if dir.is_empty() || focus.is_some_and(|set| !set.members.contains(&prj.project_id)) {
@@ -949,8 +1003,29 @@ impl SidebarTree {
                 .then_with(|| a.collapse_key.cmp(&b.collapse_key))
         });
 
+        (projects, unowned, unowned_others)
+    }
+
+    fn group_workspaces<'a, T>(
+        state: &AppState,
+        visible: impl Iterator<Item = (&'a WorkspaceDescriptor, T)>,
+        others: &[HostWorkspace<'_>],
+        include_empty: bool,
+        nested: bool,
+    ) -> WorkspaceProjects<T> {
+        let (mut projects, unowned, unowned_others) =
+            Self::collect_projects(state, visible, others, include_empty, state.active_focus_set());
+        // Keep the alphabetical tie-breakers for new projects and untouched hosts.
+        let order = &state.project_order;
+        if !order.is_empty() {
+            let ranks: HashMap<_, _> = order.manual.iter().enumerate().map(|(i, key)| (key, i)).collect();
+            projects.sort_by_cached_key(|p| (
+                !order.pinned.contains(&p.collapse_key),
+                ranks.get(&p.collapse_key).copied().unwrap_or(usize::MAX),
+            ));
+        }
         let ordered_nodes: Vec<(usize, u8)> = if nested {
-            nest_projects(&projects)
+            nest_projects(&projects, |key| state.project_order.pinned.contains(key))
         } else {
             (0..projects.len()).map(|i| (i, 0u8)).collect()
         };
@@ -998,6 +1073,8 @@ impl SidebarTree {
         let mut hidden_above_depth: Option<u8> = None;
         // Whether the rows above belong to a header, from which a row of its own is set apart.
         let mut below_header = !first_section;
+        let mut open_groups: Vec<usize> = Vec::new();
+        let mut pinned_roots = false;
         for (at, &(proj_idx, depth)) in ordered_nodes.iter().enumerate() {
             if let Some(fold_depth) = hidden_above_depth {
                 if depth > fold_depth {
@@ -1007,6 +1084,20 @@ impl SidebarTree {
             }
             let proj = &projects[proj_idx];
             let has_children = ordered_nodes.get(at + 1).is_some_and(|&(_, next)| next > depth);
+            let pinned = state.project_order.pinned.contains(&proj.collapse_key);
+            let level = usize::from(depth);
+            // Close child lists before their parent's next sibling. Pinned roots have their own list.
+            let keep = if level == 0 && pinned != pinned_roots { 0 } else { level + 1 };
+            while open_groups.len() > keep {
+                self.reorder.groups[open_groups.pop().unwrap()].end = self.rows.len();
+            }
+            if level == 0 {
+                pinned_roots = pinned;
+            }
+            if open_groups.len() == level {
+                open_groups.push(self.reorder.new_group());
+            }
+            self.reorder.push(open_groups[level], self.rows.len(), Some(proj.collapse_key.clone()), pinned);
             if proj.item_ids.len() + proj.others.len() == 1 && !has_children {
                 let start = self.rows.len();
                 let identity = (identity_color(&proj.label), identity_initial(&proj.label));
@@ -1067,6 +1158,9 @@ impl SidebarTree {
             );
         }
 
+        for group in open_groups {
+            self.reorder.groups[group].end = self.rows.len();
+        }
         if !unowned.is_empty() || !unowned_others.is_empty() {
             let label = "Other workspaces";
             let collapsed = is_folded(state, label);
@@ -1201,8 +1295,14 @@ impl SidebarTree {
         };
         let (pins, ids) = ids.split_at(pin_count);
         self.push_workspace_rows(state, pins, naming, guide_depth, Some(true), group_identity);
-        if known_pinned == Some(true) || state.sidebar_grouping == SidebarGrouping::Flat {
-            self.pinned_section = start..self.rows.len();
+        if pins.len() > 1 && (known_pinned == Some(true) || state.sidebar_grouping == SidebarGrouping::Flat) {
+            let group = self.reorder.new_group();
+            for row in start..self.rows.len() {
+                if matches!(self.rows[row].kind, SidebarRowKind::Workspace { .. }) {
+                    self.reorder.push(group, row, None, true);
+                }
+            }
+            self.reorder.groups[group].end = self.rows.len();
         }
         // Rows of other hosts are not bundled, so bundles would open and fold as hosts are switched.
         let bundled = if state.config.bundle_workspaces && !state.combines_hosts() && state.sidebar_filter.trim().is_empty() {
@@ -1650,7 +1750,7 @@ impl SidebarTree {
                 .then_with(|| a.scope.cmp(&b.scope))
         });
 
-        let nested_nodes = nest_projects(&projects);
+        let nested_nodes = nest_projects(&projects, |_| false);
 
         let mut subtree_counts: Vec<usize> = projects.iter().map(|p| p.item_ids.len()).collect();
         let mut depth_stack: Vec<(usize, u8)> = Vec::new();
@@ -2062,7 +2162,7 @@ fn occupied_projects<'a>(
 }
 
 /// Depth-first directory containment nesting matching the `nested-workspaces` plugin.
-fn nest_projects<T>(projects: &[ProjectGroup<T>]) -> Vec<(usize, u8)> {
+fn nest_projects<T>(projects: &[ProjectGroup<T>], pinned: impl Fn(&str) -> bool) -> Vec<(usize, u8)> {
     let mut scopes: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for (idx, proj) in projects.iter().enumerate() {
         if proj.norm_dir.is_empty() {
@@ -2079,7 +2179,7 @@ fn nest_projects<T>(projects: &[ProjectGroup<T>]) -> Vec<(usize, u8)> {
     let mut children_of: HashMap<usize, Vec<usize>> = HashMap::new();
 
     for (idx, proj) in projects.iter().enumerate() {
-        let parent = if proj.norm_dir.is_empty() {
+        let parent = if proj.norm_dir.is_empty() || pinned(&proj.collapse_key) {
             None
         } else {
             scopes.get(proj.scope.as_str()).and_then(|owners| {
@@ -2618,6 +2718,15 @@ mod tests {
     }
 
     #[test]
+    fn a_project_moves_past_one_that_only_another_host_has() {
+        let mut state = two_hosts();
+        let order = |state: &AppState| outline(state).into_iter().filter(|row| !row.starts_with(' ')).collect::<Vec<_>>();
+        assert_eq!(order(&state), ["gust · x570", "# gust 4", "Solo"]);
+        assert!(SidebarTree::move_project(&mut state, "~/Solo", "/srv/gust", false));
+        assert_eq!(order(&state), ["Solo", "gust · x570", "# gust 4"]);
+    }
+
+    #[test]
     fn each_host_can_be_left_out_of_the_combined_list() {
         let mut state = two_hosts();
         let mut tree = SidebarTree::default();
@@ -2903,6 +3012,68 @@ mod tests {
         state.next_focus_set();
         state.delete_focus_set("Tools");
         assert_eq!((state.focus_set.as_deref(), outline(&state).len()), (None, 5));
+    }
+
+    #[test]
+    fn moving_projects_keeps_hidden_rows_and_independent_workspace_pins() {
+        let mut state = make_named_state(&[
+            ("App", "Main"), ("Bot", "Main"), ("Cat", "Main"), ("Cat", "Dev"),
+        ]);
+        state.empty_projects.push(crate::protocol::ProjectDescriptor {
+            project_id: "id_Dog".into(),
+            project_display_name: "Dog".into(),
+            project_root_path: "/home/u/Dog".into(),
+            ..Default::default()
+        });
+        state.toggle_workspace_pin("Cat/Dev".into());
+        state.sidebar_filter = "a".into();
+        assert!(SidebarTree::move_project(&mut state, "prj:id_Cat", "prj:id_App", false));
+        state.sidebar_filter.clear();
+        assert_eq!(&outline(&state)[2..], ["Cat", "App", "Bot", "# Dog 0"]);
+        state.project_order.pinned.extend(["prj:id_Dog".into(), "prj:id_Bot".into()]);
+        assert_eq!(&outline(&state)[2..], ["Bot", "# Dog 0", "Cat", "App"]);
+        assert!(SidebarTree::move_project(&mut state, "prj:id_Dog", "prj:id_Bot", false));
+        assert!(!SidebarTree::move_project(&mut state, "prj:id_Cat", "prj:id_Dog", false));
+        assert_eq!(&outline(&state)[2..], ["# Dog 0", "Bot", "Cat", "App"]);
+        assert_eq!(state.pinned_workspace_ids(), ["Cat/Dev"]);
+        state.project_order.manual.clear();
+        assert_eq!(&outline(&state)[2..], ["Bot", "# Dog 0", "App", "Cat"]);
+        state.project_order.forget("id_Dog");
+        assert_eq!(&outline(&state)[2..], ["Bot", "App", "Cat", "# Dog 0"]);
+    }
+
+    #[test]
+    fn the_first_move_preserves_the_slots_of_pinned_and_hidden_projects() {
+        let mut state = make_named_state(&[("A", "Main"), ("B", "Main"), ("C", "Main"), ("D", "Main")]);
+        state.project_order.pinned.insert("prj:id_D".into());
+        state.toggle_workspace_pin("B/Main".into());
+        assert!(SidebarTree::move_project(&mut state, "prj:id_A", "prj:id_C", true));
+        state.project_order.pinned.clear();
+        state.toggle_workspace_pin("B/Main".into());
+        assert_eq!(outline(&state), ["B", "C", "A", "D"]);
+    }
+
+    #[test]
+    fn pinned_child_leaves_its_parent_and_unpinning_restores_nesting() {
+        let mut state = make_named_state(&[
+            ("App", "Main"), ("Lib", "Main"), ("Web", "Main"), ("Bot", "Main"),
+        ]);
+        for name in ["Lib", "Web"] {
+            state.workspaces.get_mut(&format!("{name}/Main")).unwrap().project_root_path =
+                Some(format!("/home/u/App/{name}"));
+        }
+        assert!(SidebarTree::move_project(&mut state, "prj:id_Web", "prj:id_Lib", false));
+        assert_eq!(outline(&state), ["# App 1", " Main", " Web", " Lib", "Bot"]);
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        assert_eq!(tree.reorder.groups[0].rows, [0, 4]);
+        assert_eq!(tree.reorder.groups[1].rows, [2, 3]);
+        assert_eq!(tree.reorder.groups[1].end, 4);
+        state.collapsed_groups.insert("prj:id_App".into());
+        state.project_order.pinned.insert("prj:id_Lib".into());
+        assert_eq!(outline(&state), ["Lib", "# App 2", "Bot"]);
+        state.project_order.pinned.clear();
+        assert_eq!(outline(&state), ["# App 3", "Bot"]);
     }
 
     #[test]

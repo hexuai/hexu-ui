@@ -428,6 +428,8 @@
     },
     "ui/sidebar::ListActions": {
       "toggle_group": "Changes only what this list or menu shows.",
+      "toggle_pin_project": "Personal sidebar layout for this host.",
+      "reorder_project": "Personal sidebar layout for this host.",
       "copy_dir": "Copies to the clipboard. Manager reads the value itself.",
       "copy_id": "Copies to the clipboard. Manager reads the value itself.",
       "copy_branch": "Copies to the clipboard. Manager reads the value itself.",

@@ -400,6 +400,7 @@ pub struct AppState {
     pub viewing_provider_subagent: Option<(String, String)>,
     pub pinned_ids: HashSet<String>,
     pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
+    pub(crate) project_order: crate::host_layout::ProjectOrder,
     pub sidebar_grouping: SidebarGrouping,
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
@@ -870,6 +871,7 @@ impl AppState {
             viewing_provider_subagent: None,
             pinned_ids: HashSet::new(),
             pinned_workspace_order: Default::default(),
+            project_order: Default::default(),
             sidebar_grouping: SidebarGrouping::ByProject,
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
@@ -1864,6 +1866,7 @@ impl AppState {
         self.in_flight_switches.clear();
         self.pinned_ids.clear();
         self.pinned_workspace_order.clear();
+        self.project_order = Default::default();
         self.toast_undo = None;
         self.queue = Default::default();
         self.stopping_work.clear();
