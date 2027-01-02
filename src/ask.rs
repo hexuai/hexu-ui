@@ -23,6 +23,7 @@ pub enum CommandTarget {
 pub enum RenameTarget {
     Agent(String),
     Workspace(String),
+    Project(String),
     /// Gives a terminal a name that its programs cannot change.
     Terminal(String),
 }
