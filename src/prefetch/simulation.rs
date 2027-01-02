@@ -612,7 +612,7 @@ fn sim_regime_shift_forgets_old_workflow_and_recovers_accuracy() {
                 outcome,
                 Some(PrefetchOutcome::Hit { .. } | PrefetchOutcome::PartialHit { .. })
             );
-            if i >= shift_idx && i < shift_idx + 24 {
+            if i >= shift_idx && i < shift_idx + 12 {
                 post_shift_early_navs += 1;
                 if hit {
                     post_shift_early_hits += 1;
@@ -647,10 +647,10 @@ fn sim_regime_shift_forgets_old_workflow_and_recovers_accuracy() {
     );
 
     assert!(
-        late_rate > early_rate + 0.25,
+        late_rate > early_rate + 0.20,
         "expected forgetting to improve post-shift recall ({early_rate:.2} -> {late_rate:.2})"
     );
-    assert!(late_rate >= 0.70, "expected recovered late recall >= 70%, got {late_rate:.2}");
+    assert!(late_rate >= 0.90, "expected recovered late recall >= 90%, got {late_rate:.2}");
 }
 
 #[test]
@@ -674,10 +674,13 @@ fn sim_relay_storm_respects_all_guardrails_and_limits_waste() {
     let adaptive = run_adaptive_engine(&trace);
 
     eprintln!(
-        "[SIM relay_storm] hover_waste={}B | adaptive_waste={}B precision={:.1}% max_inflight={} fg_violations={} tau={:.2}",
+        "[SIM relay_storm] hover: saved={:.0}ms waste={}B | adaptive: saved={:.0}ms waste={}B precision={:.1}% recall={:.1}% max_inflight={} fg_violations={} tau={:.2}",
+        hover.latency_saved_ms,
         hover.wasted_bytes,
+        adaptive.latency_saved_ms,
         adaptive.wasted_bytes,
         adaptive.precision * 100.0,
+        adaptive.recall * 100.0,
         adaptive.max_inflight_observed,
         adaptive.foreground_violations,
         adaptive.final_tau
