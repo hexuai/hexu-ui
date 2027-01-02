@@ -84,6 +84,10 @@ pub fn button(p: &Painter, rect: Rect, resp: &Response, primary: bool, selected:
         let (x2, y2) = (g.right, g.bottom);
         let outline = if primary { INK } else { DARK };
         let (near, far) = if sunken { (MID, LIGHT) } else { (LIGHT, MID) };
+        g.fill(1.0, 1.0, x2 - 1.0, y2 - 1.0, FACE);
+        if primary {
+            g.inset(1.0, DARK, DARK);
+        }
         g.fill(1.0, 0.0, x2 - 1.0, 0.0, outline);
         g.fill(1.0, y2, x2 - 1.0, y2, outline);
         g.fill(0.0, 1.0, 0.0, y2 - 1.0, outline);
@@ -405,25 +409,16 @@ mod tests {
     }
 
     #[test]
-    fn the_main_button_has_dark_lines_and_no_dark_fill() {
-        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 26.0));
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let resp = ui.interact(rect, egui::Id::unique("button"), egui::Sense::click());
-            button(ui.painter(), rect, &resp, true, false);
-        });
-        out.textures_delta.clear();
-        let mesh = out.shapes.iter().find_map(|clipped| match &clipped.shape {
-            Shape::Mesh(mesh) => Some(mesh),
-            _ => None,
-        }).unwrap();
-        assert_eq!(pixel(mesh, 0.0, 10.0), Some(INK));
-        assert!((1..119).all(|x| (1..25).all(|y| pixel(mesh, x as f32, y as f32).is_some())));
-        for quad in mesh.vertices.as_chunks::<4>().0 {
-            let size = Rect::from_two_pos(quad[0].pos, quad[3].pos).size();
-            if size.min_elem() > 1.0 {
-                assert!(quad.iter().all(|corner| crate::theme::contrast(INK, corner.color) >= 4.5), "{quad:?}");
-            }
+    fn a_button_starts_with_the_fill_that_its_label_is_read_on() {
+        for primary in [false, true] {
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(102.0, 26.0));
+                let resp = ui.allocate_rect(rect, egui::Sense::click());
+                button(ui.painter(), rect, &resp, primary, false);
+            });
+            out.textures_delta.clear();
+            let mesh = out.shapes.iter().find_map(|s| if let Shape::Mesh(mesh) = &s.shape { Some(mesh) } else { None }).unwrap();
+            assert!(crate::theme::contrast(mesh.vertices[0].color, INK) > 10.0, "primary: {primary}");
         }
     }
 

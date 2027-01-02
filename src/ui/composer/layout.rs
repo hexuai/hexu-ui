@@ -54,12 +54,12 @@ pub fn composer_column(ui: &Ui, state: &AppState) -> Rect {
 
 /// The corner radius of the message box.
 pub(super) const fn box_radius(p: &Palette) -> u8 {
-    if p.macos9 { crate::macos9::RADIUS } else { 18 }
+    if p.classic_controls() { 0 } else { 18 }
 }
 
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
-    if p.is_square() {
+    if p.classic_controls() {
         // The text has a well of its own, see [`composer_text_well`].
         return egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6));
     }
@@ -110,15 +110,16 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
         })
 }
 
-/// Lays the text of the message box out. Windows 2000 and the workstation themes put it in a field
-/// above the buttons.
+/// Lays the text of the message box out. The classic themes put it in a field above the
+/// buttons.
 pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
-    if !p.is_square() {
+    if !p.classic_controls() {
         return content(ui);
     }
+    let border = if p.macos9 { crate::macos9::INK } else { p.border };
     let frame = egui::Frame::new()
-        .fill(p.block_fill())
-        .stroke(Stroke::new(1.0, p.border))
+        .fill(crate::ui::widgets::field_fill(p))
+        .stroke(Stroke::new(1.0, border))
         .inner_margin(egui::Margin { left: 5, right: 3, top: 5, bottom: 3 });
     frame.show(ui, content).inner
 }
@@ -126,7 +127,7 @@ pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut
 /// Space under the message box, more of it when the frame time counter sits there.
 pub fn space_below_composer(ui: &mut Ui, state: &AppState) {
     ui.add_space(match frame_stats::strip(state) {
-        0.0 if state.palette.is_square() => 2.0,
+        0.0 if state.palette.classic_controls() => 2.0,
         0.0 => SIDE_MARGIN,
         strip => strip,
     });

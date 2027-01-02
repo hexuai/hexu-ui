@@ -206,11 +206,13 @@ fn show_starters(
         ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, border), StrokeKind::Inside);
         let icon_center = Pos2::new(rect.left() + 22.0, rect.center().y);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        painter.rect_filled(
-            Rect::from_center_size(icon_center, Vec2::splat(26.0)),
-            CornerRadius::same(7),
-            p.accent_tint(0.13 + 0.10 * glow),
-        );
+        if !p.classic_controls() {
+            painter.rect_filled(
+                Rect::from_center_size(icon_center, Vec2::splat(26.0)),
+                CornerRadius::same(7),
+                p.accent_tint(0.13 + 0.10 * glow),
+            );
+        }
         paint_icon_at(ui.ctx(), &painter, icon, icon_center, 14.0, p.accent_bright);
         painter.text(
             Pos2::new(rect.left() + 43.0, rect.center().y),
@@ -242,6 +244,9 @@ pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate:
 
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let reach = (center.y - area.top()).min(area.bottom() - center.y).clamp(0.0, 190.0);
+    if p.classic_controls() {
+        return paint_logo(&painter, center, MARK, motion.angle, bend(center, motion.pointer, motion.lens), p.dark);
+    }
     paint_halo(&painter, p, center, reach);
     paint_stars(&painter, p, center);
     let grains: [_; DUST] = std::array::from_fn(|i| dust(i, &motion, center));

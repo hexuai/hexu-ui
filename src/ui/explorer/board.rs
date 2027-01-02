@@ -2200,7 +2200,7 @@ mod tests {
     #[test]
     fn board_shows_workspace_posts_and_filters_by_author() {
         let ctx = egui::Context::default();
-        ctx.set_fonts(crate::theme::fonts_of(false));
+        ctx.set_fonts(crate::theme::fonts_of(crate::theme::Face::Standard));
         let mut state = AppState::new(
             String::new(),
             None,

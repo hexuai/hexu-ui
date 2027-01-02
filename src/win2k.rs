@@ -6,6 +6,7 @@
 //! a bevel still has the right colour.
 
 use crate::icons::{BrandIcon, FileIcon, Icon};
+use crate::theme::Face;
 use crate::workstation::{self, Workstation};
 use crate::{macos9, winxp};
 use egui::emath::GuiRounding as _;
@@ -778,6 +779,14 @@ fn is_rounded_box(rect: &RectShape) -> bool {
     rect.corner_radius != CornerRadius::ZERO && rect.rect.size().min_elem() > 2.0 * rect.corner_radius.average()
 }
 
+/// Whether `rect` is a button with round ends. Meters are thinner, and discs and pictures keep their
+/// shape.
+fn is_capsule(rect: &RectShape) -> bool {
+    const THINNEST: f32 = 18.0;
+    let size = rect.rect.size();
+    rect.brush.is_none() && size.y >= THINNEST && size.x > size.y * 1.1
+}
+
 /// Where the border of `rect` ends.
 fn bordered(rect: &RectShape) -> Rect {
     match rect.stroke_kind {
@@ -796,7 +805,7 @@ struct Dresser {
     bars: Vec<Bar>,
     /// The track of a scroll bar whose handle comes next.
     track: Option<Rect>,
-    /// Whether this is the Windows XP theme, of which only the scroll bars are dressed.
+    /// Whether this is the Windows XP theme, of which the scroll bars and round corners are dressed.
     winxp: bool,
     macos9: bool,
     station: Option<Workstation>,
@@ -845,7 +854,7 @@ impl Dresser {
                     && let Some(track) = self.track.take()
                 {
                     *shape = self.scroll_bar(track, rect.rect, rect.fill);
-                } else if is_rounded_box(rect) {
+                } else if is_rounded_box(rect) || is_capsule(rect) {
                     let is_group = rect.stroke.width > 0.0
                         && rect.stroke.color == macos9::SHADOW
                         && rect.rect.size().min_elem() >= SMALLEST_GROUP;
@@ -865,6 +874,8 @@ impl Dresser {
                 {
                     let fill = rect.fill;
                     *shape = self.scroll_bar(track, rect.rect, fill);
+                } else if is_rounded_box(rect) || is_capsule(rect) {
+                    rect.corner_radius = rect.corner_radius.at_most(winxp::RADIUS);
                 }
             }
             _ if self.winxp || self.macos9 => {}
@@ -1350,9 +1361,9 @@ pub const fn file_drawing(icon: FileIcon) -> Win2kIcon {
     }
 }
 
-/// Tahoma where it is installed, or a face with its widths. None may be shipped with the app.
-fn faces() -> Option<[PathBuf; 2]> {
-    const DIRECTORIES: [&str; 12] = [
+/// The files of `face` where it is installed, or of one with its widths. None may be shipped with the app.
+fn faces(face: Face) -> Option<[PathBuf; 2]> {
+    const DIRECTORIES: [&str; 22] = [
         "C:/Windows/Fonts",
         "/System/Library/Fonts/Supplemental",
         "/usr/share/fonts/TTF",
@@ -1365,14 +1376,36 @@ fn faces() -> Option<[PathBuf; 2]> {
         "/usr/share/fonts/dejavu-sans-fonts",
         "/usr/share/fonts/dejavu",
         "/usr/local/share/fonts/dejavu",
+        "/usr/share/fonts/liberation",
+        "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/truetype/liberation2",
+        "/usr/share/fonts/liberation-sans",
+        "/usr/share/fonts/liberation-sans-fonts",
+        "/usr/share/fonts/liberation-fonts",
+        "/usr/local/share/fonts/Liberation",
+        "/usr/share/fonts/gsfonts",
+        "/usr/share/fonts/opentype/urw-base35",
+        "/usr/share/fonts/urw-base35",
     ];
-    const NAMES: [[&str; 2]; 4] = [
+    const TAHOMA: [[&str; 2]; 4] = [
         ["tahoma.ttf", "tahomabd.ttf"],
         ["Tahoma.ttf", "Tahoma Bold.ttf"],
         ["Tahoma.ttf", "Tahomabd.ttf"],
         ["DejaVuSansCondensed.ttf", "DejaVuSansCondensed-Bold.ttf"],
     ];
-    NAMES.into_iter().find_map(|names| {
+    const HELVETICA: [[&str; 2]; 5] = [
+        ["LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf"],
+        ["arial.ttf", "arialbd.ttf"],
+        ["Arial.ttf", "Arial Bold.ttf"],
+        ["Arial.ttf", "Arial_Bold.ttf"],
+        ["NimbusSans-Regular.otf", "NimbusSans-Bold.otf"],
+    ];
+    let names: &[[&str; 2]] = match face {
+        Face::Standard => &[],
+        Face::Tahoma => &TAHOMA,
+        Face::Helvetica => &HELVETICA,
+    };
+    names.iter().find_map(|names| {
         DIRECTORIES
             .iter()
             .map(|directory| names.map(|name| PathBuf::from(directory).join(name)))
@@ -1458,10 +1491,11 @@ fn split_ligatures(font: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// The interface fonts of this theme and of Windows XP: Tahoma in front of those of the other themes.
-pub fn fonts() -> FontDefinitions {
+/// The interface fonts of the classic themes: `face` in front of those of the other themes.
+pub fn fonts(face: Face) -> FontDefinitions {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = face;
         fastframe_fonts::FontSetup::default()
             .primary(fastframe_fonts::Primary::Inter)
             .system_fallbacks(false)
@@ -1477,12 +1511,12 @@ pub fn fonts() -> FontDefinitions {
         let _ = lower_middle_dot(&mut font);
         Some(Arc::new(egui::FontData::from_owned(font)))
     };
-    let Some([regular, bold]) = faces().and_then(|[regular, bold]| Some([read(&regular)?, read(&bold)?])) else {
+    let Some([regular, bold]) = faces(face).and_then(|[regular, bold]| Some([read(&regular)?, read(&bold)?])) else {
         return fonts;
     };
     for (name, data, weights) in [
-        ("tahoma", regular, [Weight::Regular, Weight::Medium]),
-        ("tahoma-bold", bold, [Weight::SemiBold, Weight::Bold]),
+        ("classic", regular, [Weight::Regular, Weight::Medium]),
+        ("classic-bold", bold, [Weight::SemiBold, Weight::Bold]),
     ] {
         fonts.font_data.insert(name.to_owned(), data);
         for weight in weights {
@@ -1493,7 +1527,7 @@ pub fn fonts() -> FontDefinitions {
     }
 }
 
-/// How text is drawn in this theme: sharp along the lines of text and evenly spaced in them.
+/// How text is drawn in the classic themes: sharp along the lines of text and evenly spaced in them.
 pub fn text_rendering(desktop: &fastframe_text::TextRendering) -> fastframe_text::TextRendering {
     fastframe_text::TextRendering {
         hinting: fastframe_text::Hinting::Slight,
@@ -1570,6 +1604,38 @@ mod tests {
         let mut shape = Shape::from(shadow.as_shape(Rect::from_min_size(Pos2::ZERO, Vec2::splat(40.0)), 8));
         dresser(Order::Middle).shape(&mut shape);
         assert_eq!(shape, Shape::Noop);
+    }
+
+    #[test]
+    fn windows_xp_has_small_round_corners() {
+        let mut d = dresser(Order::Background);
+        d.winxp = true;
+        for (size, radius, left) in [
+            (Vec2::new(200.0, 80.0), 12, winxp::RADIUS),
+            (Vec2::new(90.0, 24.0), 12, winxp::RADIUS),
+            (Vec2::new(90.0, 24.0), 2, 2),
+            (Vec2::splat(32.0), 16, 16),
+        ] {
+            let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), size);
+            let stroke = Stroke::new(1.0, winxp::BORDER);
+            let mut shape = Shape::Rect(RectShape::new(rect, radius, winxp::WINDOW, stroke, StrokeKind::Inside));
+            d.shape(&mut shape);
+            let Shape::Rect(shape) = shape else { panic!("{size:?} is no longer a rectangle") };
+            assert_eq!(shape.corner_radius, CornerRadius::same(left), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_classic_face_is_in_front_of_the_fonts_of_the_other_themes_where_it_is_installed() {
+        for face in [Face::Tahoma, Face::Helvetica] {
+            let installed = faces(face).is_some();
+            let fonts = fonts(face);
+            assert_eq!(fonts.font_data.contains_key("classic"), installed, "{face:?}");
+            if installed {
+                assert_eq!(fonts.families[&egui::FontFamily::Proportional][0], "classic", "{face:?}");
+            }
+        }
+        assert!(faces(Face::Standard).is_none());
     }
 
     #[test]
@@ -1665,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_are_group_boxes_in_mac_os_9_and_pills_stay_round() {
+    fn cards_are_group_boxes_in_mac_os_9_and_discs_stay_round() {
         let mut d = dresser(Order::Background);
         d.macos9 = true;
         let mut drawn = |size: Vec2, radius: u8, outline: Color32| {
@@ -1683,7 +1749,8 @@ mod tests {
             (Vec2::new(200.0, 80.0), 18, macos9::INK, macos9::RADIUS),
             (Vec2::new(120.0, 26.0), 8, macos9::SHADOW, macos9::RADIUS),
             (Vec2::new(18.0, 18.0), 3, macos9::SHADOW, 3),
-            (Vec2::new(90.0, 24.0), 12, macos9::INK, 12),
+            (Vec2::new(90.0, 24.0), 12, macos9::INK, macos9::RADIUS),
+            (Vec2::new(90.0, 6.0), 3, macos9::INK, 3),
             (Vec2::splat(32.0), 16, macos9::SHADOW, 16),
         ] {
             let Shape::Rect(shape) = drawn(size, radius, outline) else { panic!("{size:?} is no longer a rectangle") };

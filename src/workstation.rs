@@ -579,7 +579,7 @@ pub(crate) mod tests {
             let p = Palette::for_theme(kind);
             let look = station.look();
             assert_eq!(p.workstation, Some(station));
-            assert!(p.classic_controls() && !p.has_classic_font());
+            assert!(p.classic_controls() && p.face() == crate::theme::Face::Helvetica && kind.face() == p.face());
             assert!(!p.dark && !p.win2k && !p.winxp && !p.macos9);
             for p in [p, p.on_face(), p.on_own_surface()] {
                 let text = [

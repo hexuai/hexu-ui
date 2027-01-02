@@ -413,6 +413,8 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
             winxp::paint_tab(painter, tab, true, false, winxp::WINDOW);
         } else if p.macos9 {
             macos9::tab(painter, tab, true, false);
+        } else if let Some(station) = p.workstation {
+            station.tab(painter, tab, true, false);
         } else {
             win2k::paint_tab(painter, tab, true);
         }

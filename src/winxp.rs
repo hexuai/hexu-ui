@@ -24,6 +24,8 @@ pub const START_GREEN_MID: Color32 = rgb(0x3C_9A_3C);
 pub const START_GREEN_BOT: Color32 = rgb(0x27_72_27);
 pub const START_GREEN_BORDER: Color32 = rgb(0x1C_58_1C);
 pub const BORDER: Color32 = rgb(0x7F_9D_B9);
+/// The roundest corner of a control or a box.
+pub const RADIUS: u8 = 4;
 pub const BORDER_DARK: Color32 = rgb(0x00_3C_74);
 pub const BORDER_SOFT: Color32 = rgb(0xAC_A8_99);
 pub const BORDER_LIGHT: Color32 = rgb(0xD0_CC_C0);
