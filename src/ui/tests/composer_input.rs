@@ -889,3 +889,62 @@ fn profile_picker_configures_the_first_agent_without_replacing_the_message() {
     assert_eq!(agent.system_prompt.as_deref(), Some("Check the diff."));
     assert_eq!(agent.initial_prompt.as_deref(), Some("Keep this"));
 }
+
+#[test]
+fn up_and_down_leave_a_message_only_from_its_edges() {
+    let (ctx, mut state) = test_ctx_and_state();
+    let sent = state.sent_history.entry("agent-0".into()).or_default();
+    for text in ["oldest", "first\nsecond", "newest"] {
+        sent.push(text);
+    }
+    state.focus_composer = true;
+    for _ in 0..3 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let mut press = |key| {
+        run_pass(&ctx, &mut state, key_press(key));
+        run_pass(&ctx, &mut state, Vec::new());
+        let cursor = composer::cursor_char_index(&ctx, composer::composer_id()).unwrap();
+        (state.composer_text.clone(), cursor)
+    };
+    let at = |text: &str, cursor: usize| (text.to_owned(), cursor);
+    // One press steps over a recalled message while the cursor stays behind it.
+    assert_eq!(press(Key::ArrowUp), at("newest", 6));
+    assert_eq!(press(Key::ArrowUp), at("first\nsecond", 12));
+    assert_eq!(press(Key::ArrowDown), at("newest", 6));
+    assert_eq!(press(Key::ArrowUp), at("first\nsecond", 12));
+    // Anywhere else the arrows move through the message first.
+    assert_eq!(press(Key::ArrowLeft), at("first\nsecond", 11));
+    let (text, cursor) = press(Key::ArrowUp);
+    assert_eq!(text, "first\nsecond");
+    assert!((1..=5).contains(&cursor), "{cursor}");
+    assert_eq!(press(Key::ArrowUp), at("first\nsecond", 0));
+    assert_eq!(press(Key::ArrowUp), at("oldest", 6));
+    assert_eq!(press(Key::ArrowLeft), at("oldest", 5));
+    assert_eq!(press(Key::ArrowDown), at("oldest", 6));
+    assert_eq!(press(Key::ArrowDown), at("first\nsecond", 12));
+    assert_eq!(press(Key::ArrowDown), at("newest", 6));
+    assert_eq!(press(Key::ArrowDown), at("", 0));
+}
+
+#[test]
+fn up_moves_through_a_wrapped_draft_before_it_recalls() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.sent_history.entry("agent-0".into()).or_default().push("sent");
+    state.focus_composer = true;
+    for _ in 0..3 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("short".into())]);
+    run_pass(&ctx, &mut state, key_press(Key::ArrowUp));
+    assert_eq!(state.composer_text, "sent");
+    run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
+    assert_eq!(state.composer_text, "short");
+
+    let rest = " word".repeat(100);
+    run_pass(&ctx, &mut state, vec![egui::Event::Text(rest.clone())]);
+    run_pass(&ctx, &mut state, key_press(Key::ArrowUp));
+    assert_eq!(state.composer_text, format!("short{rest}"));
+    let cursor = composer::cursor_char_index(&ctx, composer::composer_id()).unwrap();
+    assert!(cursor > 0 && cursor < state.composer_text.len(), "{cursor}");
+}

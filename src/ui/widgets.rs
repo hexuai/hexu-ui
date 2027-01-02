@@ -4899,6 +4899,11 @@ pub fn message_editor(
     message_editor_inner(ui, p, text, id, font, hint, rows, None, None).0
 }
 
+/// How many rows, wrapped ones included, the message editor `id` last showed.
+pub fn message_editor_rows(ctx: &egui::Context, id: egui::Id) -> usize {
+    ctx.data(|data| data.get_temp(id.with("rows"))).unwrap_or(1)
+}
+
 /// Message textarea that also attaches clipboard images on context-menu Paste.
 #[allow(clippy::too_many_arguments)]
 pub fn message_editor_for_chat(
@@ -5015,6 +5020,7 @@ fn message_editor_inner(
                 .min_size(Vec2::new(0.0, min_height))
                 .desired_width(f32::INFINITY)
                 .show(ui);
+            ui.data_mut(|data| data.insert_temp(id.with("rows"), out.galley.rows.len()));
             let menu = spelling::paint(ui, p, &out);
             (out.response.response, menu)
         },
